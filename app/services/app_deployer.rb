@@ -783,7 +783,7 @@ class AppDeployer
   def run_configured_migration
     menv = DeployEnv.new(app, server: app.server, deployment_id: deployment.id, migration: true)
     started = Time.current
-    log "=== pre-swap migration: #{app.migrate_command} (one-off container, incumbent untouched) ==="
+    log "=== pre-swap migration: #{migration_scrubber.command(app.migrate_command)} (one-off container, incumbent untouched) ==="
     unless menv.upload!(ssh)
       record_migration(started, status: "failed", exit_code: nil, output: "could not write the migration env file")
       return fail_with("could not write the migration env file to #{app.server.name} — nothing was migrated " \
@@ -792,22 +792,25 @@ class AppDeployer
 
     words = Shellwords.split(app.migrate_command).map { |w| esc(w) }.join(" ")
     command = migration_command(words, env: menv)
-    log "> #{migration_command(words, env: menv, redacted: true)}"
+    # Scrub the RAW command, then escape it for display: escaping first turns a
+    # secret like ab$cd into ab\$cd, which a literal-value scrub no longer matches.
+    shown = Shellwords.split(migration_scrubber.command(app.migrate_command)).map { |w| esc(w) }.join(" ")
+    log "> #{migration_command(shown, env: menv, redacted: true)}"
     result = ssh.execute_with_status(command)
     ok = result[:success]
-    output = SecretScrubber.new(app).scrub([ result[:output], result[:stderr] ].compact_blank.join("\n"))
+    output = migration_scrubber.scrub([ result[:output], result[:stderr] ].compact_blank.join("\n"))
     log(ok ? output : "FAILED (exit #{result[:exit_code].inspect}): #{output}") if output.present? || !ok
     record_migration(started, status: ok ? "succeeded" : "failed",
                      exit_code: result[:exit_code] || (ok ? 0 : nil), output: output)
     unless ok
-      return fail_with("pre-swap migration `#{app.migrate_command}` failed — nothing was stopped, the " \
+      return fail_with("pre-swap migration `#{migration_scrubber.command(app.migrate_command)}` failed — nothing was stopped, the " \
                        "running release is untouched")
     end
     return true unless app.migrates?
 
     return true if run(migration_command("bin/rails db:abort_if_pending_migrations"))
 
-    fail_with("pending migrations remain after `#{app.migrate_command}` — nothing was stopped, the running " \
+    fail_with("pending migrations remain after `#{migration_scrubber.command(app.migrate_command)}` — nothing was stopped, the running " \
               "release is untouched")
   rescue DeployEnv::Unsupported => e
     record_migration(started, status: "failed", exit_code: nil, output: e.message)
@@ -820,9 +823,11 @@ class AppDeployer
     end
   end
 
+  def migration_scrubber = @migration_scrubber ||= MigrationOutputScrubber.new(app, server: app.server)
+
   def record_migration(started, status:, exit_code:, output:)
     deployment.update!(migration: {
-      "command" => app.migrate_command, "image" => image_ref(release_tag), "server" => app.server&.name,
+      "command" => migration_scrubber.command(app.migrate_command), "image" => image_ref(release_tag), "server" => app.server&.name,
       "status" => status, "exit_code" => exit_code, "output" => output.to_s.last(PreSwapMigration::OUTPUT_LIMIT),
       "started_at" => started.iso8601, "finished_at" => Time.current.iso8601
     })
@@ -833,7 +838,9 @@ class AppDeployer
   # needs the same DATABASE_URL the app will use — and the SAME image reference the
   # container start uses, so the schema is verified against the code that will serve.
   def migration_command(command, env: deploy_env, redacted: false)
-    parts = [ "docker run --rm" ]
+    # A configured migration carries a migrator credential, and a failing one
+    # prints it; the daemon keeps and forwards nothing (see PreSwapMigration).
+    parts = [ env.equal?(deploy_env) ? "docker run --rm" : "docker run --rm --log-driver none" ]
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
     parts << env.flags(redacted: redacted)
     parts << "-e RAILS_ENV=production"

@@ -877,7 +877,7 @@ class KamalDeployer
                                      client_env: deploy_env.slice("HOME"), log: ->(line) { log(line) })
     return true if migration.run
 
-    fail_with("pre-swap migration `#{app.migrate_command}` failed (exit " \
+    fail_with("pre-swap migration `#{MigrationOutputScrubber.new(app, server: deploy_server).command(app.migrate_command)}` failed (exit " \
               "#{deployment.reload.migration&.dig('exit_code').inspect}) — traffic never moved; the running " \
               "release is untouched", cause: "app_code")
     false
@@ -1050,10 +1050,11 @@ class KamalDeployer
     end
 
     log "=== post-deploy check: bin/rails db:abort_if_pending_migrations ==="
-    check = @shell.run(*kamal_app_exec("bin/rails db:abort_if_pending_migrations"), chdir: app_dir, env: deploy_env) { |line| log(line) }
+    scrubber = MigrationOutputScrubber.new(app, server: deploy_server)
+    check = @shell.run(*kamal_app_exec("bin/rails db:abort_if_pending_migrations"), chdir: app_dir, env: deploy_env) { |line| log(scrubber.scrub(line)) }
     return true if check.success?
 
-    fail_with("pending migrations remain after the pre-swap migration — `#{app.migrate_command}` exited 0 " \
+    fail_with("pending migrations remain after the pre-swap migration — `#{MigrationOutputScrubber.new(app, server: deploy_server).command(app.migrate_command)}` exited 0 " \
               "but the schema is behind the code", cause: "app_code")
     false
   end

@@ -16,6 +16,15 @@ class EnvVariablesController < ApplicationController
   end
 
   def update
+    requested = params.dig(:env_variable, :scope).presence
+    if requested && requested != @env_variable.scope
+      # Moving a value between scopes is a remove-and-re-add on purpose: saving a
+      # new schema-owner credential onto a RUNTIME row would hand it to the app.
+      return redirect_to app_path(@app, anchor: "env-vars"),
+                         alert: "#{@env_variable.key} is #{@env_variable.scope}-scoped. Remove it and add it again " \
+                                "as #{requested} — its value was not changed."
+    end
+
     if @env_variable.update(env_variable_params)
       redirect_to app_path(@app, anchor: "env-vars"), notice: "Environment variable updated."
     else

@@ -78,6 +78,17 @@ class ConvertedPagesRenderTest < ActionDispatch::IntegrationTest
     refute EnvVariable.exists?(var.id)
   end
 
+  # Audit finding: an edit that asks to move a runtime value into migration scope
+  # must not quietly save the new value on the RUNTIME row, where the app gets it.
+  test "an edit that changes a variable's scope is refused, leaving the value where it was" do
+    var = @subject.env_variables.create!(key: "OWNER_URL", value: "old", secret: true)
+
+    patch app_env_variable_path(@subject, var), params: { env_variable: { value: "postgres://o:new@db/x", scope: "migration" } }
+
+    assert_equal "old", var.reload.value
+    assert_equal "runtime", var.scope
+  end
+
   test "every converted page renders" do
     paths = {
       "dashboard" => dashboard_path,

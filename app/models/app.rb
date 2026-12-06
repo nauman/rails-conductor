@@ -422,7 +422,10 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
-  validate :migrate_command_is_one_command
+  # Only when the command itself changes: rotating a secret must never make an
+  # unrelated save (deployed_at, status) fail. What a later secret collides with
+  # is caught by scrubbing the command wherever it is logged or recorded.
+  validate :migrate_command_is_one_command, if: :will_save_change_to_migrate_command?
   # ADR 0003: one deploy path, and Kamal is the contract. A kamal app that is not
   # self-describing does not honour it — Conductor writes `.kamal/secrets` with raw
   # values instead of the generated overlay and git-safe pointers, so marking a
@@ -904,6 +907,12 @@ class App < ApplicationRecord
 
     if migrate_command.match?(/[\r\n]/)
       errors.add(:migrate_command, "must be a single command on one line")
+    elsif secret_in_migrate_command?
+      # The command is recorded on every deployment and shown on its page; a
+      # credential typed into it is published. Credentials go in migration-only
+      # env vars, which the container receives without anyone seeing them.
+      errors.add(:migrate_command, "contains the value of a secret env var — put it in a migration-only " \
+                                   "variable and reference that from the command instead")
     else
       Shellwords.split(migrate_command)
     end
@@ -911,8 +920,15 @@ class App < ApplicationRecord
     errors.add(:migrate_command, "has an unterminated quote")
   end
 
-  def migration_env
-    deploy_env_pairs.to_h.merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
+  def secret_in_migrate_command?
+    secrets = EnvVariable.where(app_id: id, secret: true).filter_map { |v| v.value.to_s if v.value.to_s.length >= 6 }
+    secrets.any? { |value| migrate_command.include?(value) }
+  end
+
+  # `server:` is the box the migration RUNS on — during a transfer, the target —
+  # so a derived DATABASE_URL points at the database that box will serve from.
+  def migration_env(server: self.server)
+    deploy_env_pairs(server: server).to_h.merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
   end
 
   def env_hash

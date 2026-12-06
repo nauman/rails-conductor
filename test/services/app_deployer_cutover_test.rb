@@ -293,7 +293,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     ssh = FakeSsh.new
     cutover(ssh)
 
-    migrate = index_of(ssh, %r{docker run --rm .* shop:abc1234def bin/migrate --all})
+    migrate = index_of(ssh, %r{docker run --rm --log-driver none .* shop:abc1234def bin/migrate --all})
     candidate = index_of(ssh, /docker run -d --name app-#{@app.id}-r1/)
     assert migrate, ssh.commands.inspect
     assert migrate < candidate, "the migration must pass before anything is started"
@@ -306,6 +306,40 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     assert_equal 0o600, upload[2]
     assert(ssh.commands.any? { |c| c.match?(/rm -rf .*conductor-env-.*-migrate/) }, "the migration env file is removed")
     assert_equal "succeeded", @deployment.reload.migration["status"]
+  end
+
+  # Audit round 2: a failing migration prints its connection string bare, with no
+  # KEY= in front, and assignment-based scrubbing cannot see it.
+  test "a bare secret in the migration's output is redacted from the log and the record" do
+    @app.update!(migrate_command: "bin/migrate")
+    @app.migration_env_variables.create!(key: "MIGRATOR_DATABASE_URL", value: "postgres://owner:pw4321@db/x")
+    ssh = FakeSsh.new(fail_on: "bin/migrate")
+    ssh.define_singleton_method(:output_for) { |cmd| cmd.include?("bin/migrate") ? "could not connect: postgres://owner:pw4321@db/x" : "" }
+    cutover(ssh)
+
+    refute_includes @deployment.reload.migration["output"], "pw4321"
+    refute_includes @deployment.log.to_s, "pw4321"
+  end
+
+  test "a secret pasted into the command is redacted before it is shell-escaped for the log" do
+    @app.migration_env_variables.create!(key: "MIGRATOR_TOKEN", value: "ab$cd9")
+    @app.update_columns(migrate_command: "bin/migrate --token ab$cd9")
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    refute_includes @deployment.reload.log.to_s, "ab\\$cd9"
+    refute_includes @deployment.log.to_s, "ab$cd9"
+  end
+
+  test "a secret spelled with shell escapes in the command is still redacted everywhere it is shown" do
+    @app.migration_env_variables.create!(key: "MIGRATOR_TOKEN", value: "release$token42")
+    @app.update_columns(migrate_command: 'bin/migrate --token release\\$token42')
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    log = @deployment.reload.log.to_s
+    refute_includes log, "token42"
+    refute_includes @deployment.migration["command"], "token42"
   end
 
   test "migration-only secrets are not in the release container's env file" do

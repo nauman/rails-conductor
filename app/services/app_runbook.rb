@@ -167,29 +167,53 @@ class AppRunbook
   # old recipe's own steps do not carry over — they describe a deploy this app no
   # longer does.
   def realign_to_shape!
-    record = Jazari::Runbook.find_by(runbookable: @app)
-    return if record.nil? || record.recipe_id.to_s == target.recipe_id.to_s
+    # Cheap unlocked look first: almost every read finds nothing to do.
+    peek = Jazari::Runbook.find_by(runbookable: @app)
+    return if peek.nil? || peek.recipe_id.to_s == target.recipe_id.to_s
 
-    old_recipe = Jazari::RecipeRegistry.fetch(record.recipe_id)
-    old_ids = old_recipe.checklist.map { |item| item[:id].to_s }
-    current = Jazari.resolve(target: target)
-    carried = current.checklist.reject { |item| old_ids.include?(item[:id].to_s) }
-    notes = current.description.to_s.strip == old_recipe.description.to_s.strip ? nil : current.description
+    ActiveRecord::Base.transaction do
+      # Then decide from a LOCKED row, so two readers realigning at once cannot
+      # both classify the same steps — the second waits, sees the row already
+      # realigned, and does nothing.
+      record = Jazari::Runbook.lock.find_by(runbookable: @app)
+      next if record.nil? || record.recipe_id.to_s == target.recipe_id.to_s
 
-    fresh = Jazari.reset(target: target, expected_revision: current.revision)
-    return if carried.empty? && notes.blank?
-
-    description = fresh.description.to_s.strip
-    if notes.present?
-      description += "\n\n## Notes carried over from the previous runbook (#{record.recipe_id})\n" \
-                     "Written for this app's earlier shape — check they still apply.\n\n#{notes.strip}"
+      rebuild_on_current_shape(record)
     end
-    Jazari.customize(target: target, expected_revision: fresh.revision, topic: topic_for(fresh),
-                     description: description, checklist: fresh.checklist + carried,
-                     origin: "shape-change:#{record.recipe_id}->#{target.recipe_id}")
   rescue Jazari::RevisionConflict
-    # Another writer realigned or edited it first; whatever it wrote is resolved next.
+    # Another writer got there first; the transaction rolled back, so the runbook
+    # is exactly as that writer left it, and it is realigned on the next read.
     nil
+  end
+
+  def rebuild_on_current_shape(record)
+    old_recipe = Jazari::RecipeRegistry.fetch(record.recipe_id)
+    stock = old_recipe.checklist.to_h { |item| [ item[:id].to_s, item[:text].to_s ] }
+    current = Jazari.resolve(target: target)
+    carried = current.checklist.reject { |item| stock.key?(item[:id].to_s) }
+    # A stock step the operator REWORDED kept its id; its words are theirs, so they
+    # survive — as a note, because the step itself described the old shape.
+    reworded = current.checklist.select { |item| stock.key?(item[:id].to_s) && stock[item[:id].to_s] != item[:text].to_s }
+    prose = current.description.to_s.strip == old_recipe.description.to_s.strip ? nil : current.description.to_s.strip
+
+    # Reset and rebuild commit together or not at all (the caller's transaction):
+    # a conflict on the rebuild must not leave the reset standing.
+    fresh = Jazari.reset(target: target, expected_revision: current.revision)
+    return if carried.empty? && reworded.empty? && prose.blank?
+
+    Jazari.customize(target: target, expected_revision: fresh.revision, topic: topic_for(fresh),
+                     description: realigned_description(fresh, record.recipe_id, prose, reworded),
+                     checklist: fresh.checklist + carried,
+                     origin: "shape-change:#{record.recipe_id}->#{target.recipe_id}")
+  end
+
+  def realigned_description(fresh, old_recipe_id, prose, reworded)
+    description = fresh.description.to_s.strip
+    return description if prose.blank? && reworded.empty?
+
+    notes = [ prose.presence, *reworded.map { |item| "- (was step `#{item[:id]}`) #{item[:text]}" } ].compact
+    "#{description}\n\n## Notes carried over from the previous runbook (#{old_recipe_id})\n" \
+      "Written for this app's earlier shape — check they still apply.\n\n#{notes.join("\n\n")}"
   end
 
   def open_run

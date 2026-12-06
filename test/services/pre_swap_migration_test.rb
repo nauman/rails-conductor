@@ -143,4 +143,47 @@ class PreSwapMigrationTest < ActiveSupport::TestCase
     @app.migrate_command = "bin/migrate\nrm -rf /"
     refute @app.valid?
   end
+
+  # Audit finding: during a transfer the migration runs on the TARGET box, so the
+  # derived database URL must be the target's — migrating the source and exiting
+  # zero would let the swap go ahead against an unmigrated target.
+  test "the env is resolved for the server the migration runs on, not the app's home server" do
+    target = @org.servers.create!(name: "target", status: "online", ip_address: "192.0.2.20", ssh_user: "deploy")
+    seen = nil
+    @app.define_singleton_method(:migration_env) { |server: self.server| seen = server; {} }
+    shell = Object.new
+    shell.define_singleton_method(:run) { |*_cmd, **_opts| LocalShell::Result.new(success: true, exit_code: 0, output: "") }
+
+    PreSwapMigration.new(@app, @deployment, image: "x:y", server: target, shell: shell).run
+
+    assert_equal target, seen
+  end
+
+  # Audit finding: a daemon that forwards container logs would ship raw migration
+  # output (a failing connection string) before Conductor scrubs anything.
+  test "the one-off container logs nowhere but the attached stream" do
+    run_migration
+
+    run_args = calls.split("--- call").last.lines.grep(/\AARG /).map { |l| l.delete_prefix("ARG ").chomp }
+    assert_equal "none", run_args[run_args.index("--log-driver") + 1]
+  end
+
+  test "a secret value pasted into the command itself is refused at save" do
+    @app.migrate_command = "bin/migrate postgres://owner:s3cretpw@db/app"
+
+    refute @app.valid?
+    assert_match(/secret/, @app.errors[:migrate_command].join)
+  end
+
+  # Audit round 2: the save-time check must not make an unrelated save fail when a
+  # secret is rotated to a value the command happens to contain — and the command
+  # is scrubbed wherever it is recorded, which covers that collision.
+  test "rotating a secret never makes an unrelated app save fail, and the record scrubs the command" do
+    @app.update_columns(migrate_command: "bin/migrate --tenant acme-tenant-77")
+    @app.migration_env_variables.create!(key: "MIGRATOR_TENANT", value: "acme-tenant-77")
+
+    assert @app.reload.update(status: "running"), @app.errors.full_messages.inspect
+    run_migration
+    refute_includes @deployment.reload.migration["command"], "acme-tenant-77"
+  end
 end

@@ -144,4 +144,45 @@ class DeploymentVerifierTest < ActiveSupport::TestCase
 
     assert_enqueued_with(job: DeploymentVerificationJob, args: [ d.id ]) { d.succeed! }
   end
+
+  # Audit finding: a delayed job for an OLDER deploy compared the newer running sha
+  # with its own, recorded a mismatch, and unticked the current release's step.
+  test "a superseded deployment's verification does not run" do
+    newer = @app.deployments.create!(status: "succeeded", commit_sha: "fff0000aaaa")
+    verifier_ran = false
+    DeploymentVerifier.stub(:new, ->(*) { verifier_ran = true; raise "should not run" }) do
+      DeploymentVerificationJob.perform_now(@deployment.id)
+    end
+
+    refute verifier_ran
+    assert_nil @deployment.reload.verification
+    assert newer
+  end
+
+  # Audit finding: an enqueue failure after the swap must not turn a live release red.
+  test "a verification that cannot be enqueued leaves the deployment succeeded" do
+    d = @app.deployments.create!(status: "deploying")
+    DeploymentVerificationJob.stub(:set, ->(*) { raise "queue down" }) { d.succeed! }
+
+    assert_equal "succeeded", d.reload.status
+  end
+
+  # Audit round 2: a verification that passed its start-of-job check, then lost
+  # the race to a newer deploy while retrying health, must not write the step.
+  test "a verification overtaken mid-run records its result but leaves the step alone" do
+    newer = nil
+    http = FakeHttp.new(503, 200)
+    http.define_singleton_method(:get) do |uri|
+      newer ||= @newer_factory.call
+      super(uri)
+    end
+    app = @app
+    http.instance_variable_set(:@newer_factory, -> { app.deployments.create!(status: "succeeded", commit_sha: "fff0000aaaa") })
+
+    verify(http: http)
+
+    assert newer
+    assert_equal "superseded by a newer deployment", @deployment.reload.verification["checklist_note"]
+    refute verify_item[:done]
+  end
 end

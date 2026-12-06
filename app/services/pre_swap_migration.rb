@@ -31,10 +31,6 @@ require "tmpdir"
 class PreSwapMigration
   # Enough to show why a migration failed without storing a novel.
   OUTPUT_LIMIT = 8_000
-  REDACTED = "[REDACTED]".freeze
-  # A secret shorter than this cannot be scrubbed by value without mangling
-  # ordinary output (a 2-char "password" would redact every occurrence of it).
-  MIN_SCRUBBABLE = 4
 
   # client_env: extra environment for the LOCAL docker CLI (HOME, so it reads the
   # same registry login kamal just used). Never the container's env.
@@ -56,7 +52,7 @@ class PreSwapMigration
 
   def run
     started = Time.current
-    say "=== pre-swap migration: #{@app.migrate_command} (one-off container of #{@image}, before traffic moves) ==="
+    say "=== pre-swap migration: #{shown_command} (one-off container of #{@image}, before traffic moves) ==="
     env = migration_env
     if (bad = env.find { |_key, value| value.to_s.match?(/[\r\n]/) })
       return finish(started, exit_code: nil, status: "failed",
@@ -86,7 +82,10 @@ class PreSwapMigration
   private
 
   def run_argv(env_file)
-    argv = %w[docker run --rm]
+    # --log-driver none: the attached stream is still read (and scrubbed) here, but
+    # the daemon keeps no copy and forwards nothing — a failing migration prints
+    # its connection string, and a log shipper must never be the first to see it.
+    argv = %w[docker run --rm --log-driver none]
     argv += [ "--network", @app.deploy_network ] if @app.deploy_network.present?
     argv += [ "--env-file", env_file, @image, *command ]
     argv
@@ -99,7 +98,7 @@ class PreSwapMigration
   end
 
   def migration_env
-    env = @app.migration_env
+    env = @app.migration_env(server: @server)
     env["RAILS_ENV"] ||= "production"
     env
   end
@@ -117,7 +116,7 @@ class PreSwapMigration
 
   def finish(started, exit_code:, status:, output:)
     record = {
-      "command" => @app.migrate_command, "image" => @image, "server" => @server&.name,
+      "command" => shown_command, "image" => @image, "server" => @server&.name,
       "status" => status, "exit_code" => exit_code,
       "output" => scrub(output.to_s).last(OUTPUT_LIMIT),
       "started_at" => started.iso8601, "finished_at" => Time.current.iso8601
@@ -129,19 +128,8 @@ class PreSwapMigration
 
   def say(line) = @log.call(scrub(line.to_s))
 
-  # By VALUE as well as by KEY=value: a migration that fails prints its connection
-  # string in an error message, and no key is attached to it there.
-  def scrub(text)
-    out = SecretScrubber.new(@app).scrub(text.to_s)
-    secret_values.each { |value| out = out.gsub(value, REDACTED) }
-    out
-  end
+  def shown_command = (@scrubber ||= MigrationOutputScrubber.new(@app, server: @server)).command(@app.migrate_command)
 
-  def secret_values
-    @secret_values ||= begin
-      keys = @app.deploy_secret_keys.to_set + @app.migration_env_variables.map(&:key)
-      @app.migration_env.select { |key, value| keys.include?(key) && value.to_s.length >= MIN_SCRUBBABLE }
-          .values.map(&:to_s).sort_by { |v| -v.length }
-    end
-  end
+  def scrub(text) = (@scrubber ||= MigrationOutputScrubber.new(@app, server: @server)).scrub(text)
+
 end

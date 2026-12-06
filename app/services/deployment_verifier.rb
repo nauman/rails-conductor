@@ -122,7 +122,24 @@ class DeploymentVerifier
     check(key, "unknown", "check failed to run: #{e.class}: #{e.message}")
   end
 
+  # The verify step belongs to the CURRENT release. The check and the write happen
+  # under a lock on the app row, so a newer deploy that succeeded while this one
+  # was still retrying its health check cannot have its step overwritten by an
+  # older verification (succeed! takes the same row when it updates the app).
   def tick_checklist(passed)
+    App.transaction do
+      @app.lock!
+      return { "checklist_ticked" => false, "checklist_note" => "superseded by a newer deployment" } unless current_release?
+
+      write_checklist(passed)
+    end
+  end
+
+  def current_release?
+    @app.deployments.successful.order(:created_at, :id).last&.id == @deployment.id
+  end
+
+  def write_checklist(passed)
     runbook = AppRunbook.new(@app, actor_ref: "system:deploy-verification")
     item = runbook.resolve.checklist.find { |i| VERIFY_ITEM_IDS.include?(i[:id].to_s) }
     return { "checklist_ticked" => false, "checklist_note" => "this app's runbook has no verify step" } unless item

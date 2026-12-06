@@ -206,11 +206,25 @@ class Deployment < ApplicationRecord
   end
 
   def succeed!
-    update!(status: "succeeded", completed_at: Time.current)
-    app.update!(status: "running", deployed_at: Time.current)
+    # Under the app row lock DeploymentVerifier takes before it writes the verify
+    # step: a verification of the previous release either finishes before this
+    # success is visible, or sees it and stands down.
+    app.with_lock do
+      update!(status: "succeeded", completed_at: Time.current)
+      app.update!(status: "running", deployed_at: Time.current)
+    end
     # Exit zero is a claim; the verification job checks it and records the proof.
     # A short wait lets a just-swapped release finish booting.
+    enqueue_verification
+  end
+
+  # Traffic has already moved when this runs, so a queue that cannot take the job
+  # must not turn a live release into a failed deploy — it stays unverified, and
+  # the deployment read says pending.
+  def enqueue_verification
     DeploymentVerificationJob.set(wait: VERIFY_AFTER).perform_later(id)
+  rescue StandardError => e
+    Rails.logger.warn("[DeploymentVerification] could not enqueue for deployment #{id}: #{e.class}: #{e.message}")
   end
 
   VERIFY_AFTER = 15.seconds

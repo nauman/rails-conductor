@@ -62,4 +62,32 @@ class AppRunbookShapeChangeTest < ActiveSupport::TestCase
 
     assert_equal before, Jazari::Runbook.find_by(runbookable: @app).lock_version
   end
+
+  # Audit finding: an operator who reworded a stock step kept its id, so the
+  # carry-over filter dropped the edit. The text survives in the notes.
+  test "a stock step the operator reworded survives as a note, not silently" do
+    materialize_as_docker!
+    runbook = AppRunbook.new(@app)
+    resolved = runbook.resolve
+    edited = resolved.checklist.map { |i| i[:id] == "deploy" ? i.merge(text: "Deploy only after 18:00 UTC") : i }
+    Jazari.customize(target: runbook.target, expected_revision: resolved.revision, topic: resolved.topic,
+                     description: resolved.description, checklist: edited)
+    @app.update_columns(deploy_method: "kamal")
+
+    assert_includes AppRunbook.new(@app.reload).resolve.description, "Deploy only after 18:00 UTC"
+  end
+
+  test "if the rebuild cannot finish, the old runbook is left whole rather than half-reset" do
+    materialize_as_docker!
+    AppRunbook.new(@app).add_item(content: "warm the cache")
+    @app.update_columns(deploy_method: "kamal")
+
+    Jazari.stub(:customize, ->(**) { raise Jazari::RevisionConflict, "someone else wrote" }) do
+      AppRunbook.new(@app.reload).resolve
+    end
+
+    record = Jazari::Runbook.find_by(runbookable: @app)
+    assert record, "the reset was committed without the rebuild"
+    assert(Array(record.checklist).any? { |i| (i["text"] || i[:text]) == "warm the cache" })
+  end
 end
