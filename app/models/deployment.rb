@@ -208,7 +208,12 @@ class Deployment < ApplicationRecord
   def succeed!
     update!(status: "succeeded", completed_at: Time.current)
     app.update!(status: "running", deployed_at: Time.current)
+    # Exit zero is a claim; the verification job checks it and records the proof.
+    # A short wait lets a just-swapped release finish booting.
+    DeploymentVerificationJob.set(wait: VERIFY_AFTER).perform_later(id)
   end
+
+  VERIFY_AFTER = 15.seconds
 
   def fail!(error_message = nil, cause: nil)
     append_log("ERROR: #{error_message}") if error_message
