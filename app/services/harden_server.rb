@@ -217,7 +217,7 @@ class HardenServer
 
 
     audit = (@auditor || ServerAudit.new(@server)).audit
-    @server.record_audit!(audit.status) if audit.ok?
+    @server.record_audit!(audit.status, findings: audit.checks) if audit.ok?
 
     Result.new(ok: true, steps: @steps, audit_status: (audit.ok? ? audit.status : nil), error: nil)
   end

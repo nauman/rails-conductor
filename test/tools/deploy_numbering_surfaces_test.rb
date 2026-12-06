@@ -72,4 +72,24 @@ class DeployNumberingSurfacesTest < ActiveSupport::TestCase
     assert_match(/Appone deploy #2/, res.value[:message])
     assert_match(/fleet-wide/, res.value[:deployment_id_scope])
   end
+
+  test "conductor_read deployment carries the migration record and the verification" do
+    d = @app.deployments.create!(status: "succeeded",
+                                 migration: { "status" => "succeeded", "exit_code" => 0, "command" => "bin/migrate" },
+                                 verification: { "passed" => true, "checks" => [] })
+
+    res = DeploymentLogTool.new(user: @user).call("deployment_id" => d.id)
+
+    assert_equal 0, res.value[:migration]["exit_code"]
+    assert_equal true, res.value[:verification]["passed"]
+  end
+
+  test "a succeeded deploy not yet verified says pending, not passed" do
+    d = @app.deployments.create!(status: "succeeded")
+
+    res = DeploymentLogTool.new(user: @user).call("deployment_id" => d.id)
+
+    assert_equal "pending", res.value[:verification]["status"]
+    assert_nil res.value[:verification]["passed"]
+  end
 end

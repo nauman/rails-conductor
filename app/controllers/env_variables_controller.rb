@@ -4,7 +4,9 @@ class EnvVariablesController < ApplicationController
   before_action :set_env_variable, only: [ :update, :destroy ]
 
   def create
-    @env_variable = @app.env_variables.build(env_variable_params)
+    scope = params.dig(:env_variable, :scope).to_s == EnvVariable::MIGRATION ? EnvVariable::MIGRATION : EnvVariable::RUNTIME
+    vars = scope == EnvVariable::MIGRATION ? @app.migration_env_variables : @app.env_variables
+    @env_variable = vars.build(env_variable_params)
 
     if @env_variable.save
       redirect_to app_path(@app, anchor: "env-vars"), notice: "Environment variable added."
@@ -35,7 +37,8 @@ class EnvVariablesController < ApplicationController
   end
 
   def set_env_variable
-    @env_variable = @app.env_variables.find(params[:id])
+    # Either scope: a migration-only key is removed and edited from the same list.
+    @env_variable = EnvVariable.where(app_id: @app.id).find(params[:id])
   end
 
   def env_variable_params

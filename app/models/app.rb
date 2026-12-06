@@ -22,7 +22,14 @@ class App < ApplicationRecord
   belongs_to :organization, optional: true
   belongs_to :server, optional: true
   has_many :backups, dependent: :nullify
-  has_many :env_variables, dependent: :destroy
+  # Runtime env: what the app's containers are given. Scoped, so every reader
+  # that walks `env_variables` — config generation, .kamal/secrets, the docker
+  # env file, readiness — is blind to migration-only keys by construction.
+  has_many :env_variables, -> { where(scope: EnvVariable::RUNTIME) }, dependent: :destroy
+  # Migration-only secrets (a schema-owner database URL): handed to the pre-swap
+  # migration and to nothing that serves traffic. See PreSwapMigration.
+  has_many :migration_env_variables, -> { where(scope: EnvVariable::MIGRATION) },
+           class_name: "EnvVariable", dependent: :destroy
   has_many :deployments, dependent: :destroy
   has_many :seed_applications, dependent: :destroy
   has_many :site_checks, dependent: :destroy
@@ -415,6 +422,7 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
+  validate :migrate_command_is_one_command
   # ADR 0003: one deploy path, and Kamal is the contract. A kamal app that is not
   # self-describing does not honour it — Conductor writes `.kamal/secrets` with raw
   # values instead of the generated overlay and git-safe pointers, so marking a
@@ -885,6 +893,26 @@ class App < ApplicationRecord
     else
       "docker logs (service: #{resource_key})"
     end
+  end
+
+  # What the pre-swap migration runs with: the release's own env plus the
+  # migration-only keys, which win on a clash because they exist to override.
+  # The migration command runs as a container's argv, never through a shell, so it
+  # must split cleanly into words — and a newline is never part of one command.
+  def migrate_command_is_one_command
+    return if migrate_command.blank?
+
+    if migrate_command.match?(/[\r\n]/)
+      errors.add(:migrate_command, "must be a single command on one line")
+    else
+      Shellwords.split(migrate_command)
+    end
+  rescue ArgumentError
+    errors.add(:migrate_command, "has an unterminated quote")
+  end
+
+  def migration_env
+    deploy_env_pairs.to_h.merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
   end
 
   def env_hash

@@ -108,8 +108,11 @@ class KamalDeployer
     note_self_deploy if app.self_managed?
     return false unless prepare_caddy_edge
     return false unless build_before_fixed_port_stop
+    # Before anything is stopped and before kamal swaps traffic: a failure here
+    # leaves the incumbent serving exactly as it was.
+    return false unless run_pre_swap_migration
     return false unless stop_prior_container_if_fixed_port
-    unless run_kamal_deploy(prebuilt: fixed_port_app?)
+    unless run_kamal_deploy(prebuilt: prebuilt_release?)
       recover_after_stop_first
       return false
     end
@@ -782,10 +785,10 @@ class KamalDeployer
   # non-self-managed apps removes exactly the case where a live competing
   # deployer can exist, while keeping recovery for the ordinary killed-job case.
   def build_before_fixed_port_stop
-    return true unless fixed_port_app?
+    return true unless prebuilt_release?
     return produce_image_elsewhere if elsewhere_build?
 
-    log "=== building and pushing release before stopping the fixed-port incumbent ==="
+    log "=== building and pushing the release before anything live is touched ==="
     result = @shell.run(*kamal_build_command, chdir: app_dir, env: deploy_env) { |line| log(line) }
     return true if result.success?
 
@@ -849,6 +852,50 @@ class KamalDeployer
 
   def record_build_venue(venue)
     app.update_columns(build_host: venue) if app.build_host != venue
+  end
+
+  # The release must exist as an image BEFORE kamal deploys it when something has
+  # to happen in between: a fixed-port app stops its incumbent, and an app with a
+  # migrate_command migrates from the new image. Both then deploy --skip-push.
+  def prebuilt_release? = fixed_port_app? || pre_swap_migration?
+
+  def pre_swap_migration? = app.migrate_command.present?
+
+  # The app's own migration command, from the release image, before the swap.
+  # See PreSwapMigration for how the migrator credentials travel.
+  def run_pre_swap_migration
+    return true unless pre_swap_migration?
+
+    image = release_image
+    unless image
+      fail_with("could not resolve the release image from `kamal config` — nothing was migrated and " \
+                "traffic never moved; the running release is untouched", cause: "infrastructure")
+      return false
+    end
+
+    migration = PreSwapMigration.new(app, deployment, image: image, server: deploy_server, shell: @shell,
+                                     client_env: deploy_env.slice("HOME"), log: ->(line) { log(line) })
+    return true if migration.run
+
+    fail_with("pre-swap migration `#{app.migrate_command}` failed (exit " \
+              "#{deployment.reload.migration&.dig('exit_code').inspect}) — traffic never moved; the running " \
+              "release is untouched", cause: "app_code")
+    false
+  end
+
+  # The exact image kamal just built and is about to deploy, as kamal itself names
+  # it — so the migration runs the code that will serve, never a near-enough tag.
+  # The output is parsed, never logged: it describes ssh options and hosts.
+  def release_image
+    command = [ "bash", "-lc", "#{kamal_bin} #{kamal_gateway.resolved_config}" ]
+    result = @shell.run(*command, chdir: app_dir, env: deploy_env)
+    return nil unless result.success?
+
+    config = YAML.safe_load(result.output.to_s[/^---.*/m].to_s, permitted_classes: [ Symbol ])
+    image = config.is_a?(Hash) ? config[:absolute_image].to_s : ""
+    image.match?(/\A[\w.\-\/:@]+\z/) ? image : nil
+  rescue Psych::Exception
+    nil
   end
 
   def run_kamal_deploy(prebuilt: false)
@@ -972,6 +1019,8 @@ class KamalDeployer
   # migration fails the deploy instead of leaving the DB lagging the code (the
   # recurring prod-500 root cause). Idempotent: a no-op when already migrated.
   def run_gated_migrations
+    return run_post_swap_check if pre_swap_migration?
+
     log "=== gated migrations: bin/rails db:migrate ==="
     migrate = @shell.run(*kamal_app_exec("bin/rails db:migrate"), chdir: app_dir, env: deploy_env) { |line| log(line) }
     unless migrate.success?
@@ -985,6 +1034,28 @@ class KamalDeployer
       return false
     end
     true
+  end
+
+  # With a pre-swap migration, the post-deploy gate is ONLY the check. Re-running
+  # db:migrate here would run it as the live container's role — for an app that
+  # splits roles, one that cannot change the schema, so it either does nothing or
+  # fails for the wrong reason. abort_if_pending reads schema_migrations, which
+  # the runtime role can. An app whose migrations are not Rails' turns the check
+  # off with `migrates`, and the log says so every deploy.
+  def run_post_swap_check
+    unless app.migrates?
+      log "post-deploy migration check OFF for #{app.name} (migrates is false): the pre-swap " \
+          "migration's exit code is the only evidence the schema is current."
+      return true
+    end
+
+    log "=== post-deploy check: bin/rails db:abort_if_pending_migrations ==="
+    check = @shell.run(*kamal_app_exec("bin/rails db:abort_if_pending_migrations"), chdir: app_dir, env: deploy_env) { |line| log(line) }
+    return true if check.success?
+
+    fail_with("pending migrations remain after the pre-swap migration — `#{app.migrate_command}` exited 0 " \
+              "but the schema is behind the code", cause: "app_code")
+    false
   end
 
   # Seed writer (roadmap slot 08). One-shot: when the operator/agent has requested
@@ -1400,9 +1471,9 @@ class KamalDeployer
     )
   end
 
-  def fail_with(message)
+  def fail_with(message, cause: nil)
     @error = message
-    deployment.fail!(message)
+    deployment.fail!(message, cause: cause)
     broadcast_status("failed")
     false
   end

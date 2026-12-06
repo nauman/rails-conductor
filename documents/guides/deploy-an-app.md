@@ -31,6 +31,48 @@ deployment_log  app_name="Your App"        # status + log
 deployment_log  deployment_id=123 tail=50  # last 50 lines
 ```
 
+Every deployment has two numbers. `app_deploy_number` ("Shop deploy #58") counts this app's
+deploys only. `deployment_id` is **fleet-wide** — every app shares one counter — so gaps between
+one app's ids are other apps' deploys, not missing ones. Tools take the id; read the number.
+
+## Migrations before traffic moves
+
+By default a Rails app's migrations are gated with `db:migrate` + `db:abort_if_pending_migrations`.
+When the app's runtime database role cannot change the schema (a runtime/migrator role split), or
+the app is not Rails, set a **migration command**:
+
+```
+conductor_app action=update app_name="Shop" migrate_command="bin/migrate"
+conductor_app_config action=set_env app_name="Shop" key=MIGRATOR_DATABASE_URL scope=migration  # value via the CLI, never chat
+```
+
+On the next deploy Conductor builds the release first, then runs the command in a **one-off
+container of the new image** on the app's server, on its docker network, before anything is
+stopped or switched. A non-zero exit stops the deploy; the running release is untouched. The
+command, image, exit code and output (secrets redacted) are recorded on the deployment.
+
+- The container gets the app's Conductor env plus its **migration-only** keys (`scope=migration`).
+  Those keys are never given to the running app. Values travel in a private env file — never on
+  a command line.
+- The command runs as the container's arguments, not through a shell; quote it like a command line.
+- The post-deploy check stays: `db:abort_if_pending_migrations` in the live release. Turn it off
+  with **migrates = false** for an app whose migrations are not Rails'.
+- Not available for **native** apps (no image to run it from).
+
+## Verification
+
+After a deploy succeeds, Conductor checks it and records each result on the deployment
+(`conductor_read action=deployment` → `verification`):
+
+| Check | Passes when |
+|---|---|
+| `running_sha` | the running container's image tag is the commit this deployment shipped |
+| `health` | `https://<domain><health path>?conductor_verify=<random>` answers 200 (3 tries) |
+| `registry_private` | the image repository refuses an anonymous read (kamal apps; docker apps push nothing) |
+
+A check that could not run is `unknown`, never a pass. When every applicable check passes, the
+runbook's verify step is ticked; when one fails, it is unticked.
+
 ## Environment variables
 
 Set per-app env in Conductor (UI, or `set_env_variable`). For **kamal** apps, Conductor generates `.kamal/secrets` from these at deploy time — so the UI is the source of truth for values like `SECRET_KEY_BASE` and `DATABASE_URL`. For **native/docker**, they're exported into the release.

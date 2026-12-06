@@ -63,6 +63,8 @@ class KamalCommand
   def deploy(skip_push: false) = finish([ "deploy", ("--skip-push" if skip_push) ].compact.join(" "))
   def rollback(version) = finish("rollback #{Shellwords.escape(version)}")
   def lock_release = finish("lock release")
+  # The resolved configuration as YAML — the image name and version kamal will use.
+  def config = finish("config")
 
   private
 

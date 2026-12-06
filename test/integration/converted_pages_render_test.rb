@@ -45,6 +45,39 @@ class ConvertedPagesRenderTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "is fleet-wide"
   end
 
+  test "a deployment page shows the migration outcome and each verification check" do
+    @deployment.update!(status: "succeeded",
+                        migration: { "status" => "succeeded", "command" => "bin/migrate", "image" => "acme/shop:abc",
+                                     "exit_code" => 0, "output" => "migrated 2" },
+                        verification: { "passed" => false, "checks" => [
+                          { "key" => "running_sha", "status" => "pass", "detail" => "running abc" },
+                          { "key" => "health", "status" => "fail", "detail" => "answered 502" } ] })
+
+    get deployment_path(@deployment)
+
+    assert_response :success
+    assert_includes response.body, "Pre-swap migration"
+    assert_includes response.body, "bin/migrate"
+    assert_includes response.body, "answered 502"
+    assert_includes response.body, "not verified"
+  end
+
+  test "the environment form stores a migration-only secret the app page labels but never reveals" do
+    post app_env_variables_path(@subject),
+         params: { env_variable: { key: "MIGRATOR_DATABASE_URL", value: "postgres://o:zz77@db/x", scope: "migration" } }
+
+    var = @subject.migration_env_variables.find_by!(key: "MIGRATOR_DATABASE_URL")
+    assert var.secret?
+    assert_empty @subject.env_variables.where(key: "MIGRATOR_DATABASE_URL")
+
+    get app_path(@subject)
+    assert_includes response.body, "migration only"
+    refute_includes response.body, "zz77"
+
+    delete app_env_variable_path(@subject, var)
+    refute EnvVariable.exists?(var.id)
+  end
+
   test "every converted page renders" do
     paths = {
       "dashboard" => dashboard_path,

@@ -23,7 +23,7 @@ class ConductorAppTool
     name: "conductor_app",
     description: "App lifecycle. Set `action` to one of: " \
       "create (new app — needs name, repository_url, deploy_method; optional server, domain, port, branch, app_root, notes), " \
-      "update (change an existing app's config — app_id/app_name + any of deploy_method, repository_url, branch, app_root, domain, port, notes), " \
+      "update (change an existing app's config — app_id/app_name + any of deploy_method, repository_url, branch, app_root, domain, port, notes, migrate_command, seeds_needed, build_venue), " \
       "deploy (deploy an app to the latest commit on origin/<branch> — the REMOTE, not any local checkout; PUSH FIRST, unpushed commits are not shipped. app_id/app_name; the result reports ships_from + a verify pointer and records the resolved commit_sha. Runs a preflight that BLOCKS on an at-risk server audit, a deploy hold, or a failed seed run, returning status 'blocked' with the blockers — pass force:true to override. NB: the migration row is a capability label — whether a post-deploy migrate gate exists — NOT a pending-migration/drift probe, so it never blocks), " \
       "rollback (Kamal only: boot a previously-shipped release again — app_id/app_name + optional deployment_id; omit deployment_id to roll back to the release before the current one. No rebuild — reboots the prior image Kamal retains on the host), " \
       "sync_status (check live container status over SSH — app_id/app_name), " \
@@ -69,6 +69,9 @@ class ConductorAppTool
         deploy_hold:       { type: "boolean", description: "update: hold deploys (preflight blocks) while a thread is owed; false clears" },
         deploy_hold_reason:{ type: "string",  description: "update: why the deploy is held (shown in the preflight block)" },
         seed_on_next_deploy:{ type: "boolean", description: "update: one-shot — run db:seed on the next deploy + record it to the seed ledger, then auto-clear" },
+        migrate_command:   { type: "string",  description: "update: pre-swap migration command, run from the NEW image in a one-off container on the app's server BEFORE traffic switches (bin/migrate, bin/rails db:migrate, or any command); gets the app's env + migration-only secrets (conductor_app_config set_env scope=migration); a failure stops the deploy. Blank clears" },
+        seeds_needed:      { type: "boolean", description: "update: false = the app has no deploy seeds (silences the seed-ledger preflight warning)" },
+        build_venue:       { type: "string",  enum: %w[control target], description: "update: where the image is built — control (Conductor's box) or target (the app's server)" },
         organization_slug: { type: "string",  description: "create: org slug (defaults to actor's first org)" },
         organization_id:   { type: "integer", description: "create: org id (overrides organization_slug)" }
       },

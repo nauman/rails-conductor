@@ -58,8 +58,12 @@ class Server < ApplicationRecord
 
   # Persist a ServerAudit rollup so the deploy preflight can read posture without a
   # live SSH probe. Called after any audit run (UI/SSH).
-  def record_audit!(status)
-    update_columns(last_audit_status: status.to_s, last_audit_at: Time.current)
+  # `findings` are the audit's checks; only the ones that did not pass are kept,
+  # because they are what a preflight warning has to name.
+  def record_audit!(status, findings: [])
+    kept = Array(findings).select { |c| %i[warn fail].include?(c.status&.to_sym) }
+                          .map { |c| { "key" => c.key.to_s, "label" => c.label, "status" => c.status.to_s, "detail" => c.detail } }
+    update_columns(last_audit_status: status.to_s, last_audit_at: Time.current, last_audit_findings: kept)
   end
 
   def audit_fresh?(within: 7.days) = last_audit_at.present? && last_audit_at > within.ago

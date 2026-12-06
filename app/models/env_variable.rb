@@ -3,6 +3,17 @@ class EnvVariable < ApplicationRecord
 
   belongs_to :app
 
+  RUNTIME = "runtime".freeze
+  MIGRATION = "migration".freeze
+  SCOPES = [ RUNTIME, MIGRATION ].freeze
+
+  validates :scope, inclusion: { in: SCOPES }
+  # A migration-only key is a credential by definition — there is no such thing
+  # as a clear-text schema-owner password.
+  before_validation { self.secret = true if migration? }
+
+  def migration? = scope == MIGRATION
+
   validates :key, presence: true,
                   uniqueness: { scope: :app_id },
                   format: { with: /\A[A-Z_][A-Z0-9_]*\z/, message: "must be uppercase with underscores" }

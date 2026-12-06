@@ -34,6 +34,8 @@
   <%= rui_button("Back to app", url: app_path(@app), variant: :outline, color: :slate) %>
 <% end %>
 
+<%= render "deployments/evidence", deployment: @deployment %>
+
 <section class="max-w-7xl mx-auto px-4 py-8">
   <%# The log is the page. Dark surface because it is terminal output, not UI chrome. %>
   <div class="rounded-large border border-border-strong bg-ink shadow-soft overflow-hidden">

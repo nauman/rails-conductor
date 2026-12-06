@@ -256,6 +256,7 @@ class FleetSituation
               .map do |d|
       { id: d.id, app_deploy_number: d.app_sequence, deploy_label: d.app_label,
         app: d.app&.name, status: d.status, commit: d.commit_sha&.first(7),
+        verified: d.verification&.dig("passed"),
         forced: d.forced, at: (d.completed_at || d.created_at)&.iso8601 }
     end
   end

@@ -148,6 +148,10 @@
                 <%= f.check_box :secret, class: "rounded border-border-strong text-ink focus:ring-primary" %>
                 Secret
               </label>
+              <label class="flex items-center gap-2 pb-2 text-sm text-body" title="Given only to the pre-swap migration command, never to the running app">
+                <%= check_box_tag "env_variable[scope]", "migration", false, class: "rounded border-border-strong text-ink focus:ring-primary" %>
+                Migration only
+              </label>
               <%= f.rui_button(color: :primary, size: :sm) %>
             <% end %>
           </div>
@@ -158,7 +162,12 @@
                 <tbody>
                   <% @env_variables.each do |var| %>
                     <tr class="border-b border-border last:border-b-0">
-                      <td class="px-4 py-2 font-mono text-xs text-ink"><%= var.key %></td>
+                      <td class="px-4 py-2 font-mono text-xs text-ink">
+                        <%= var.key %>
+                        <% if var.migration? %>
+                          <span class="ml-1 font-sans text-2xs uppercase tracking-label text-muted" title="Given only to the pre-swap migration, never to the running app">migration only</span>
+                        <% end %>
+                      </td>
                       <td class="px-4 py-2 font-mono text-xs text-body">
                         <% if var.secret? %>
                           <span class="text-faint">••••••••</span>
