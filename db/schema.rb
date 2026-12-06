@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -81,6 +81,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.datetime "last_status_check_at"
     t.string "maintenance_message"
     t.boolean "maintenance_mode", default: false, null: false
+    t.string "migrate_command"
     t.boolean "migrates", default: true, null: false
     t.string "name", null: false
     t.text "notes"
@@ -92,6 +93,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.datetime "residue_checked_at"
     t.jsonb "residue_findings", default: [], null: false
     t.boolean "seed_on_next_deploy", default: false, null: false
+    t.boolean "seeds_needed", default: true, null: false
     t.boolean "self_describing", default: false, null: false
     t.boolean "self_managed", default: false, null: false
     t.integer "server_id"
@@ -308,6 +310,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
 
   create_table "deployments", force: :cascade do |t|
     t.bigint "app_id"
+    t.integer "app_sequence"
     t.string "cause_class"
     t.string "commit_sha"
     t.datetime "completed_at"
@@ -317,6 +320,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.integer "infra_revision"
     t.string "kind", default: "deploy", null: false
     t.text "log"
+    t.jsonb "migration"
     t.text "preflight_snapshot"
     t.string "release_version"
     t.bigint "script_id"
@@ -325,6 +329,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.string "status", default: "pending", null: false
     t.datetime "updated_at", null: false
     t.bigint "user_id"
+    t.jsonb "verification"
+    t.index ["app_id", "app_sequence"], name: "index_deployments_on_app_id_and_app_sequence", unique: true
     t.index ["app_id", "deploy_method", "status"], name: "index_deployments_on_app_id_and_deploy_method_and_status"
     t.index ["app_id"], name: "idx_one_active_deploy_per_app", unique: true, where: "((status)::text = ANY ((ARRAY['pending'::character varying, 'building'::character varying, 'deploying'::character varying])::text[]))"
     t.index ["app_id"], name: "index_deployments_on_app_id"
@@ -338,6 +344,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.integer "app_id", null: false
     t.datetime "created_at", null: false
     t.string "key", null: false
+    t.string "scope", default: "runtime", null: false
     t.boolean "secret", default: false
     t.datetime "updated_at", null: false
     t.text "value"
@@ -601,6 +608,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.string "hostname"
     t.string "ip_address"
     t.datetime "last_audit_at"
+    t.jsonb "last_audit_findings"
     t.string "last_audit_status"
     t.datetime "last_harden_at"
     t.text "last_harden_log"

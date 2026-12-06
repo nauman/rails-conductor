@@ -17,6 +17,32 @@ class Deployment < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :cause_class, inclusion: { in: CAUSE_CLASSES }, allow_blank: true
 
+  # THE ID IS FLEET-WIDE; the sequence is the app's own count.
+  #
+  # Every app draws ids from one table, so an app's history skips every id another
+  # app took in between — 727 then 729 because a sibling took 728 — and a skipped
+  # id reads as a missing deploy. The id stays the address every tool takes; the
+  # sequence is what a person of ONE app counts by. Every attempt is numbered,
+  # blocked and failed included, so the app's own list never has a gap either.
+  ID_SCOPE_NOTE = "deployment_id is fleet-wide: every app's deploys share one counter, so gaps " \
+                  "between one app's ids are other apps' deploys. app_deploy_number is this " \
+                  "app's own count.".freeze
+
+  before_create :assign_app_sequence
+
+  def app_label
+    return "deployment #{id}" if app_sequence.nil?
+
+    "#{app&.name} deploy ##{app_sequence}"
+  end
+
+  # The numbering block every surface returns beside a deployment, so the per-app
+  # number and the warning about the global id travel together.
+  def numbering
+    { deployment_id: id, app_deploy_number: app_sequence, deploy_label: app_label,
+      deployment_id_scope: ID_SCOPE_NOTE }
+  end
+
   scope :recent, -> { order(created_at: :desc) }
   scope :successful, -> { where(status: "succeeded") }
   scope :failed, -> { where(status: "failed") }
@@ -203,6 +229,17 @@ class Deployment < ApplicationRecord
   end
 
   private
+
+  # Max + 1 under a row lock on the app, inside the create's own transaction, so
+  # two attempts racing for the same app cannot draw the same number (the unique
+  # index is the backstop). Max rather than count: a backfilled or deleted row
+  # must never make a number repeat.
+  def assign_app_sequence
+    return if app_sequence.present? || app_id.nil?
+
+    App.where(id: app_id).lock.pick(:id)
+    self.app_sequence = Deployment.where(app_id: app_id).maximum(:app_sequence).to_i + 1
+  end
 
   # Coarse blame from the failure text. Deliberately conservative: only signatures
   # we've actually seen in production are classified, and anything unrecognised

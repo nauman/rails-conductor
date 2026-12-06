@@ -34,6 +34,17 @@ class ConvertedPagesRenderTest < ActionDispatch::IntegrationTest
     get "/users/sign_in/#{session.identifier}/#{session.token}"
   end
 
+  test "a deployment page leads with the app's own deploy number and labels the id fleet-wide" do
+    get deployment_path(@deployment)
+
+    assert_response :success
+    assert_includes response.body, "Shop deploy #1"
+    assert_includes response.body, "fleet-wide id"
+
+    get app_path(@subject)
+    assert_includes response.body, "is fleet-wide"
+  end
+
   test "every converted page renders" do
     paths = {
       "dashboard" => dashboard_path,

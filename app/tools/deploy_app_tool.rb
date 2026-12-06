@@ -49,35 +49,35 @@ class DeployAppTool
 
     if status == :blocked
       blockers = preflight.checks.select { |c| c.status == :fail }
-      return Result.ok({
+      return Result.ok(numbering(deployment).merge({
         app:           app.name,
         status:        'blocked',
         message:       "Deploy blocked by preflight for #{app.name}. Resolve the blockers or re-call with force: true.",
         preflight:     preflight_payload(preflight),
         blockers:      blockers.map { |c| "#{c.label}: #{c.detail}" },
         _organization: app.organization || app.server.organization
-      })
+      }))
     end
 
     if status == :already_running
-      return Result.ok({
-        deployment_id: deployment&.id,
+      return Result.ok(numbering(deployment).merge({
         app:           app.name,
         status:        'already_running',
-        message:       "A deployment is already in progress for #{app.name}. Deployment ID: #{deployment&.id}.",
+        message:       "A deployment is already in progress for #{app.name}: #{deployment&.app_label} " \
+                       "(deployment id #{deployment&.id}, fleet-wide).",
         _organization: app.organization || app.server.organization
-      })
+      }))
     end
 
     branch = app.branch.presence || "main"
-    Result.ok({
-      deployment_id: deployment.id,
+    Result.ok(numbering(deployment).merge({
       app:           app.name,
       server:        app.server.name,
       deploy_method: app.deploy_method,
       branch:        branch,
       status:        'started',
-      message:       "Deploying #{app.name} (#{app.deploy_method}) on #{app.server.name}. Deployment ID: #{deployment.id}",
+      message:       "Deploying #{app.name} (#{app.deploy_method}) on #{app.server.name}: " \
+                     "#{deployment.app_label} (deployment id #{deployment.id}, fleet-wide)",
       # Conductor builds from the REMOTE (origin/<branch>), not any local checkout —
       # unpushed commits are NOT shipped. The resolved SHA is recorded as commit_sha.
       ships_from:    "origin/#{branch}",
@@ -86,12 +86,19 @@ class DeployAppTool
       # _organization: the org this call touched. The MCP controller reads this to
       # log the affected org on the McpCall, then strips it before responding.
       _organization: app.organization || app.server.organization
-    })
+    }))
   rescue ActiveRecord::RecordInvalid => e
     Result.fail(e.message)
   end
 
   private
+
+  # Nil-safe: a blocked or already-running answer may carry no deployment row.
+  def numbering(deployment)
+    return { deployment_id: nil, deployment_id_scope: Deployment::ID_SCOPE_NOTE } unless deployment
+
+    deployment.numbering
+  end
 
   def preflight_payload(preflight)
     return nil unless preflight

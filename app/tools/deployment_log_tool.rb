@@ -31,8 +31,7 @@ class DeploymentLogTool
     app = deployment.app
     runbook = app&.runbook_summary
 
-    Result.ok({
-      deployment_id: deployment.id,
+    Result.ok(deployment.numbering.merge({
       app:           app&.name,
       status:        deployment.status,
       commit_sha:    deployment.commit_sha,
@@ -47,7 +46,7 @@ class DeploymentLogTool
       runbook:       runbook && runbook[:runbook],
       checklist:     runbook ? runbook[:checklist] : [],
       _organization: app&.organization || app&.server&.organization
-    })
+    }))
   end
 
   private
