@@ -14,6 +14,7 @@ class AppRunbook
   end
 
   def resolve
+    realign_to_shape!
     Jazari.resolve(target: target)
   end
 
@@ -148,6 +149,48 @@ class AppRunbook
   end
 
   private
+
+  # A RUNBOOK FOLLOWS THE APP'S SHAPE, NOT THE SHAPE IT HAD WHEN SOMEONE FIRST
+  # TICKED A BOX.
+  #
+  # Jazari materializes a subject's runbook on its first edit — any tick does it —
+  # and the row keeps the recipe it was copied from. FleetCanon then resolves the
+  # app's CURRENT shape to a different recipe, but a materialized row wins over the
+  # recipe, so an app moved from docker to kamal went on being told "there is no
+  # kamal release history, so there is no rollback" on every deploy, with kamal
+  # rollback right there.
+  #
+  # So a row copied from another shape's recipe is rebuilt on the current one.
+  # What carries over is what the OPERATOR wrote: steps that were never in the old
+  # recipe, and prose that differs from it (kept under a heading naming the old
+  # shape, because it was written for that shape and a reader should know). The
+  # old recipe's own steps do not carry over — they describe a deploy this app no
+  # longer does.
+  def realign_to_shape!
+    record = Jazari::Runbook.find_by(runbookable: @app)
+    return if record.nil? || record.recipe_id.to_s == target.recipe_id.to_s
+
+    old_recipe = Jazari::RecipeRegistry.fetch(record.recipe_id)
+    old_ids = old_recipe.checklist.map { |item| item[:id].to_s }
+    current = Jazari.resolve(target: target)
+    carried = current.checklist.reject { |item| old_ids.include?(item[:id].to_s) }
+    notes = current.description.to_s.strip == old_recipe.description.to_s.strip ? nil : current.description
+
+    fresh = Jazari.reset(target: target, expected_revision: current.revision)
+    return if carried.empty? && notes.blank?
+
+    description = fresh.description.to_s.strip
+    if notes.present?
+      description += "\n\n## Notes carried over from the previous runbook (#{record.recipe_id})\n" \
+                     "Written for this app's earlier shape — check they still apply.\n\n#{notes.strip}"
+    end
+    Jazari.customize(target: target, expected_revision: fresh.revision, topic: topic_for(fresh),
+                     description: description, checklist: fresh.checklist + carried,
+                     origin: "shape-change:#{record.recipe_id}->#{target.recipe_id}")
+  rescue Jazari::RevisionConflict
+    # Another writer realigned or edited it first; whatever it wrote is resolved next.
+    nil
+  end
 
   def open_run
     existing = runs.where(finished_at: nil).order(id: :desc).first

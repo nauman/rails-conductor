@@ -51,7 +51,7 @@ class FleetSituation
 
   def subject_row(app)
     shape = FleetCanon.shape_for(app)
-    resolved = Jazari.resolve(target: FleetCanon.target_for(app))
+    resolved = AppRunbook.new(app).resolve
 
     {
       app: app.name,

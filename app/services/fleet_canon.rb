@@ -79,7 +79,9 @@ class FleetCanon
     def recipe_id_for(artifact:, driver:, edge:)
       return RECIPES[:external_driver] if driver == "external"
       return RECIPES[:native] if artifact == "native"
-      return RECIPES[:caddy_mode] if edge == "caddy"
+      # Both remaining kamal recipes describe kamal's own roll; a docker app on
+      # either edge is driven by Conductor directly and gets the docker recipe.
+      return RECIPES[:caddy_mode] if edge == "caddy" && artifact == "kamal"
       return RECIPES[:kamal_proxy] if artifact == "kamal"
 
       RECIPES[:plain_docker]
