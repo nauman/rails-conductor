@@ -1129,7 +1129,9 @@ class KamalDeployer
   def deploy_env
     env = app.env_variables.each_with_object({}) { |v, h| h[v.key] = v.value }
     # The organization's shared registry login, where the app carries none.
-    app.inherited_registry_pairs.each { |key, value| env[key] ||= value }
+    # inherited_registry_pairs already decided precedence (an app's own non-blank
+    # value wins), so merge outright: `||=` would keep a blank app value over it.
+    env.merge!(app.inherited_registry_pairs.to_h)
     # Some legacy app repos use this ERB selector to choose their Caddy branch.
     # Keep that grammar at the adapter boundary, derived from the canonical
     # App#port, so the stored env value can neither drift nor follow an app onto

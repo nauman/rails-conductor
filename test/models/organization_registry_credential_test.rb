@@ -118,6 +118,36 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     assert_nil @org.registry_credential_for("docker.io")
   end
 
+  test "an image lookup with the inherited login asks Docker Hub, never another registry" do
+    store
+    @app.update!(image_name: "appone") if @app.respond_to?(:image_name=)
+    hosts = []
+    http = Object.new
+    http.define_singleton_method(:start) do |host, _port, **, &blk|
+      hosts << host
+      session = Object.new
+      session.define_singleton_method(:request) { |_req| Net::HTTPNotFound.new("1.1", "404", "Not Found").tap { |r| r.define_singleton_method(:body) { "{}" } } }
+      blk.call(session)
+    end
+
+    RegistryImage.new(@app.reload, http: http).check("abc123")
+
+    assert_equal "docker.io", @app.registry_env["KAMAL_REGISTRY_SERVER"]
+    refute_empty hosts
+    assert(hosts.all? { |h| h.end_with?("docker.io") }, "credential sent to #{hosts.inspect}")
+  end
+
+  test "a blank per-app value does not shadow the organization's login in the Kamal process env" do
+    store
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_PASSWORD", value: "", secret: true)
+    deployment = @app.deployments.create!(user: @user)
+
+    env = KamalDeployer.new(@app.reload, deployment).send(:deploy_env)
+
+    assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
+    assert_equal "hub-user", env["KAMAL_REGISTRY_USERNAME"]
+  end
+
   test "storing the registry login is owner-only" do
     assert_equal :credentials, ToolAuthorization::OWNER_ONLY_ACTIONS.dig("conductor_app_config", "set_registry")
   end
