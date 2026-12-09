@@ -128,6 +128,9 @@ class KamalOps
 
   def ops_env(key_file, ssh_home)
     env = @app.env_variables.each_with_object({}) { |v, h| h[v.key] = v.value }
+    # Same as a deploy: Kamal evaluates the repo's deploy.yml first, and it may
+    # ENV.fetch the registry login the organization now supplies.
+    env.merge!(@app.inherited_registry_pairs.to_h)
     env["DEPLOY_SERVER_IP"] ||= server&.ip_address
     env["DEPLOY_SSH_USER"]  ||= server&.ssh_user_or_default
     env["APP_HOST"]         ||= @app.domain if @app.domain.present?

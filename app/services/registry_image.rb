@@ -52,7 +52,7 @@ class RegistryImage
 
   def env = @env ||= (@app.respond_to?(:registry_env) ? @app.registry_env : {})
 
-  def registry_host = env["KAMAL_REGISTRY_SERVER"].presence || Credential::DEFAULT_REGISTRY
+  def registry_host = env["KAMAL_REGISTRY_SERVER"].presence || "ghcr.io"
 
   def repository_path
     namespace = (env["KAMAL_IMAGE_NAMESPACE"].presence || env["KAMAL_REGISTRY_USERNAME"]).to_s.strip

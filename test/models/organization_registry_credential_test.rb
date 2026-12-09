@@ -97,6 +97,23 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     assert_equal [ "Appone" ], result.value[:not_inheriting]
   end
 
+  test "a grandfathered app's image lookup keeps its old registry and its own login" do
+    @app.update_column(:self_describing, false)
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_PASSWORD", value: "own-ghcr", secret: true)
+    store
+
+    refute @app.reload.registry_env.key?("KAMAL_REGISTRY_SERVER")
+    assert_equal "own-ghcr", @app.registry_env["KAMAL_REGISTRY_PASSWORD"]
+  end
+
+  test "Kamal ops (logs, details, exec) get the shared login too" do
+    store
+
+    env = KamalOps.new(@app.reload).send(:ops_env, nil, nil)
+
+    assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
+  end
+
   test "only kamal apps inherit a registry login" do
     store
     docker_app = @org.apps.create!(name: "Apptwo", slug: "apptwo", server: @server, deploy_method: "docker")

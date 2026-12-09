@@ -441,12 +441,15 @@ class App < ApplicationRecord
   # The registry settings as a deploy will see them: the app's own, plus the
   # organization's shared login where the app has none, and ALWAYS the resolved
   # server. What KamalConfig and RegistryImage read, so a lookup and a deploy cannot
-  # disagree about where they log in — RegistryImage once defaulted to ghcr.io while
-  # Kamal defaults to Docker Hub, which would have sent a Docker Hub login to GitHub.
+  # disagree about where they log in — RegistryImage defaults to ghcr.io while Kamal
+  # defaults to Docker Hub, which would have sent a Docker Hub login to GitHub.
+  #
+  # The resolved server only for a SELF-DESCRIBING app, whose registry Conductor
+  # writes. A grandfathered app's registry is in its own repo's deploy.yml; guessing
+  # it here would attach the app's own login to a registry it never uses.
   def registry_env
-    env_hash.slice(*REGISTRY_ENV_KEYS)
-            .merge(inherited_registry_pairs.to_h)
-            .merge("KAMAL_REGISTRY_SERVER" => registry_server)
+    env = env_hash.slice(*REGISTRY_ENV_KEYS).merge(inherited_registry_pairs.to_h)
+    self_describing? ? env.merge("KAMAL_REGISTRY_SERVER" => registry_server) : env
   end
 
   # Keys Conductor must declare as Kamal `env.secret` so they're actually
