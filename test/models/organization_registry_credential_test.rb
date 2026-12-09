@@ -88,6 +88,15 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     assert_empty @app.reload.inherited_registry_pairs
   end
 
+  test "a grandfathered app inherits nothing: its registry is whatever its own deploy.yml names" do
+    @app.update_column(:self_describing, false)
+    result = store
+
+    assert_empty @app.reload.inherited_registry_pairs
+    refute @app.deploy_env_pairs.to_h.key?("KAMAL_REGISTRY_PASSWORD")
+    assert_equal [ "Appone" ], result.value[:not_inheriting]
+  end
+
   test "only kamal apps inherit a registry login" do
     store
     docker_app = @org.apps.create!(name: "Apptwo", slug: "apptwo", server: @server, deploy_method: "docker")

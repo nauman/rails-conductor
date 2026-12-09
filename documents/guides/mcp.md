@@ -244,8 +244,10 @@ printf %s "$REGISTRY_TOKEN" | bin/conductor set-registry my-org my-hub-user
 printf %s "$REGISTRY_TOKEN" | bin/conductor set-registry my-org my-user --server ghcr.io
 ```
 
-Every kamal app whose registry is that server and that does **not** set its own
-`KAMAL_REGISTRY_PASSWORD` uses it on its next deploy. An app's own value still wins; the
+Every self-describing kamal app whose registry is that server and that does **not** set its
+own `KAMAL_REGISTRY_PASSWORD` uses it on its next deploy. A grandfathered app
+(`self_describing: false`) keeps its own login: its registry is whatever its repository's
+`deploy.yml` names, which Conductor does not read. An app's own value still wins; the
 reply lists the apps that override it, so a stale per-app copy can be unset with
 `conductor_app_config action=unset_env`. Owner-only.
 

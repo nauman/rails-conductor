@@ -415,8 +415,14 @@ class App < ApplicationRecord
   # If the app names a DIFFERENT username than the credential's, nothing is
   # inherited — logging in as the app's user with another user's token can only
   # fail, and failing at `docker login` names the problem better than a guess.
+  #
+  # Only a SELF-DESCRIBING app inherits. Its registry is the one Conductor writes into
+  # the generated overlay (KamalConfig#registry_server), so the login and the server
+  # agree by construction. A grandfathered app's registry comes from its repository's
+  # own deploy.yml, which may name another registry entirely — handing it the shared
+  # login could send a Docker Hub token to ghcr.io. Such an app keeps its own.
   def inherited_registry_pairs
-    return [] unless kamal?
+    return [] unless kamal? && self_describing?
 
     own = env_hash
     return [] if own["KAMAL_REGISTRY_PASSWORD"].present?

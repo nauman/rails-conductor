@@ -36,8 +36,10 @@ class SetRegistryCredentialTool
       username: username,
       configured: true,
       overridden_by: org.apps.select { |app| app.kamal? && app.registry_override?(server) }.map(&:name),
-      message: "Registry login for #{server} stored for #{org.name}. Kamal apps that do not set " \
-               "their own KAMAL_REGISTRY_PASSWORD now use it on their next deploy.",
+      not_inheriting: org.apps.select { |app| app.kamal? && !app.self_describing? }.map(&:name),
+      message: "Registry login for #{server} stored for #{org.name}. Self-describing kamal apps that " \
+               "do not set their own KAMAL_REGISTRY_PASSWORD now use it on their next deploy; " \
+               "grandfathered apps (not_inheriting) keep their own, since their registry is in their repo.",
       _organization: org
     })
   end
