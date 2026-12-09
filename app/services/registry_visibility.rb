@@ -48,6 +48,17 @@ class RegistryVisibility
   end
 
   def check
+    # A GRANDFATHERED app (self_describing: false) gets no generated overlay: Kamal
+    # reads its image and registry from the repository's own config/deploy.yml, which
+    # this check does not read. The coordinates below would be derived ones — maybe
+    # not the repository that deploy pushes to — and a verdict about an unrelated
+    # repository is worse than none: it can block a private deploy or clear a public
+    # one. So say it is unknown, which warns and never blocks.
+    if @app.respond_to?(:self_describing?) && !@app.self_describing?
+      return result(:unknown, "this app's image coordinates come from its repository's own " \
+                              "config/deploy.yml, which this check does not read — visibility unverified")
+    end
+
     status, detail = probe(repository)
 
     return result(:public, "#{reference} can be listed by an anonymous caller — the image, " \
