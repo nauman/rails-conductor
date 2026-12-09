@@ -249,6 +249,41 @@ class KamalDeployerImageVisibilityTest < ActiveSupport::TestCase
     assert_equal "running", @app.reload.status
   end
 
+  # Whatever is already in the snapshot, it must not be able to stand between a
+  # public verdict and the refusal being written down.
+  test "a snapshot that is not a list of blockers cannot stop a refusal being recorded" do
+    @app.update_columns(status: "running")
+    [ "{}", "null", "not json", "7" ].each do |snapshot|
+      @deployment.update_columns(status: "pending", preflight_snapshot: snapshot)
+
+      deploy(:public)
+
+      assert_equal "blocked", @deployment.reload.status, "snapshot #{snapshot.inspect}"
+      assert_equal "running", @app.reload.status
+      assert_equal [ "image_visibility" ], @deployment.preflight_blockers.map { |b| b["key"] }
+    end
+  end
+
+  # refuse! commits and THEN its commit callbacks broadcast to the page. One of
+  # those raising is a reporting failure of a refusal that is already recorded.
+  test "a refusal whose own commit callbacks raise is still a recorded refusal" do
+    @app.update_columns(status: "running")
+    deployer = KamalDeployer.new(@app, @deployment, shell: @shell, ssh: FakeSsh.new)
+    factory = ->(_app, **coordinates) { Prober.new([ :public ], coordinates) }
+    committed_then_raised = lambda do |message, **options|
+      @deployment.__minitest_stub__refuse!(message, **options)
+      raise "turbo broadcast failed"
+    end
+
+    RegistryVisibility.stub(:new, factory) do
+      @deployment.stub(:refuse!, committed_then_raised) { assert_not deployer.deploy! }
+    end
+
+    assert_equal "blocked", @deployment.reload.status
+    assert_equal "running", @app.reload.status
+    assert_not @shell.ran?("kamal")
+  end
+
   test "a forced deploy keeps the blockers it overrode when it is refused" do
     @deployment.update_columns(forced: true, preflight_snapshot: [ { key: "audit", label: "Server audit", detail: "at risk" } ].to_json)
 

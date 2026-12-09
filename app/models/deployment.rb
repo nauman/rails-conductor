@@ -205,7 +205,7 @@ class Deployment < ApplicationRecord
     update!(status: "blocked", completed_at: Time.current,
             # Added to, not replaced: a forced deploy already carries the blockers
             # its operator overrode, and that audit trail outlives this refusal.
-            preflight_snapshot: (preflight_blockers + [ { key: key, label: label, detail: message } ]).to_json,
+            preflight_snapshot: (earlier_blockers + [ { key: key, label: label, detail: message } ]).to_json,
             log: "#{log}[#{Time.current.strftime("%H:%M:%S")}] ERROR: #{message}\n")
 
     begin
@@ -213,6 +213,16 @@ class Deployment < ApplicationRecord
     rescue StandardError => e
       Rails.logger.warn("[deployment #{id}] refused, but the alert could not be queued (#{e.class})")
     end
+  end
+
+  # What the snapshot already held, as a list whatever it actually holds. A
+  # snapshot that parses to something else must not be able to raise here —
+  # this runs on the way to recording a refusal.
+  def earlier_blockers
+    blockers = preflight_blockers
+    blockers.is_a?(Array) ? blockers : []
+  rescue StandardError
+    []
   end
 
   # Reap a stuck deployment: flip it to the terminal `cancelled` state so it leaves

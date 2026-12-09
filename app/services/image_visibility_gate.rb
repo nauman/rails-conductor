@@ -102,7 +102,11 @@ class ImageVisibilityGate
   def record(result)
     @app.record_image_visibility!(result)
   rescue StandardError => e
-    Rails.logger.warn("[image-visibility] could not record the verdict for app=#{@app.id} (#{e.class})")
+    begin
+      Rails.logger.warn("[image-visibility] could not record the verdict for app=#{@app.id} (#{e.class})")
+    rescue StandardError
+      nil # nothing about keeping a record may reach the verdict
+    end
   end
 
   # Only claims what the two answers support. "Not readable before, readable

@@ -1352,14 +1352,18 @@ class KamalDeployer
   # status it had — it is still serving its last release.
   def refuse_with(message)
     @error = message
-    deployment.refuse!(message, key: :image_visibility, label: "Image visibility")
-    # The refusal is recorded. Telling the open page about it is a courtesy, and
-    # a courtesy that raises would land in deploy!'s rescue and be rewritten as a
-    # FAILURE of an app that is still serving.
     begin
+      deployment.refuse!(message, key: :image_visibility, label: "Image visibility")
       broadcast_status("blocked")
     rescue StandardError => e
-      Rails.logger.warn("[deploy #{deployment.id}] refused, but the status broadcast failed (#{e.class})")
+      # Telling people about a refusal is a courtesy; RECORDING it is not. If the
+      # row did not reach "blocked", this is a real failure and deploy!'s rescue
+      # must see it. If it did, whatever raised was a page broadcast or an alert,
+      # and letting that through would rewrite a recorded refusal as a failure
+      # of an app that is still serving.
+      raise unless deployment.reload.status == "blocked"
+
+      Rails.logger.warn("[deploy #{deployment.id}] refused and recorded, but reporting it raised (#{e.class})")
     end
     false
   end
