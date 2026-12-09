@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -75,6 +75,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_20_090000) do
     t.string "domain"
     t.string "health_check_path", default: "/up"
     t.string "image_name"
+    t.jsonb "image_visibility"
     t.integer "infra_revision", default: 1, null: false
     t.string "intent", default: "managed", null: false
     t.string "intent_note"

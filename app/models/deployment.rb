@@ -194,6 +194,27 @@ class Deployment < ApplicationRecord
     AlertMailer.deployment_failed(self).deliver_later
   end
 
+  # A deploy the worker REFUSED on policy before it changed anything — nothing was
+  # built, pushed, stopped or booted. That is "blocked", the same state a refusal
+  # at the trigger records, and NOT "failed": fail! marks the APP failed, and an
+  # app that is still serving its last release has not failed at anything.
+  #
+  # One write makes it terminal, with the reason in both places the UI reads a
+  # refusal from. The alert comes after, and cannot undo it.
+  def refuse!(message, key:, label:)
+    update!(status: "blocked", completed_at: Time.current,
+            # Added to, not replaced: a forced deploy already carries the blockers
+            # its operator overrode, and that audit trail outlives this refusal.
+            preflight_snapshot: (preflight_blockers + [ { key: key, label: label, detail: message } ]).to_json,
+            log: "#{log}[#{Time.current.strftime("%H:%M:%S")}] ERROR: #{message}\n")
+
+    begin
+      AlertMailer.deployment_failed(self).deliver_later
+    rescue StandardError => e
+      Rails.logger.warn("[deployment #{id}] refused, but the alert could not be queued (#{e.class})")
+    end
+  end
+
   # Reap a stuck deployment: flip it to the terminal `cancelled` state so it leaves
   # the one-active-deploy-per-app index and the app can deploy again. Used when a
   # deploy's driver process is gone (e.g. a job-retry race orphaned it at

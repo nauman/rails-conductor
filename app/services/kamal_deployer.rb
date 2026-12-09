@@ -2,6 +2,7 @@ require "shellwords"
 require "fileutils"
 require "base64"
 require "digest"
+require "yaml"
 
 # Deploys a kamal-managed app with **Conductor's own container as the Kamal
 # control machine** (Kamal is a control-machine tool; target servers are deploy
@@ -93,6 +94,10 @@ class KamalDeployer
     materialize_master_key
     write_secrets_file
     write_self_describing_config if app.self_describing?
+    # Before anything is built or pushed: the last point at which stopping keeps
+    # the source unpublished. See ImageVisibilityGate for why it lives here and
+    # not in the preflight.
+    return false unless image_not_public_before_push
     record_build_location
     log_ssh_diagnostics
     # Belt and braces with the webhook guard: a self-managed app must not deploy
@@ -118,6 +123,11 @@ class KamalDeployer
     return false unless reconcile_caddy_edge
 
     prune_dead_boot_artifacts
+
+    # Asked LAST, after the migrations and seeds the new release needs: it is an
+    # observation, and no observation may stand between a booted release and the
+    # steps that finish it.
+    report_image_visibility_after_push
 
     # Record the version this release booted — for Kamal that's the deployed sha,
     # which Kamal tags its images with and `kamal rollback <version>` can boot again.
@@ -1298,12 +1308,114 @@ class KamalDeployer
   # real config/deploy.production.yml overlay + git-safe .kamal/secrets.production.
   # Secrets resolve from deploy_env (variable substitution), which Conductor injects.
   def write_self_describing_config
-    KamalConfig.new(app, target_server: @target_server).files.each do |rel_path, content|
+    files = KamalConfig.new(app, target_server: @target_server).files
+    @image_coordinates = image_coordinates_in(files)
+    files.each do |rel_path, content|
       full = File.join(app_dir, rel_path)
       FileUtils.mkdir_p(File.dirname(full))
       File.write(full, content)
       log "Wrote self-describing #{rel_path}"
     end
+  end
+
+  # Where Kamal has just been TOLD to push, read back out of the overlay that was
+  # written rather than worked out again. An env edit while this job sat in the
+  # queue changes the destination; whatever the gate asks about must be whatever
+  # that file says. Empty when it cannot be read, and the prober then falls back
+  # to the same generator's own answer.
+  def image_coordinates_in(files)
+    overlay = YAML.safe_load(files.fetch("config/deploy.#{KamalConfig::DESTINATION}.yml"))
+    { registry: overlay.dig("registry", "server"), repository: overlay["image"] }.compact_blank
+  rescue StandardError
+    {}
+  end
+
+  def image_visibility_gate
+    @image_visibility_gate ||=
+      ImageVisibilityGate.new(app, prober: RegistryVisibility.new(app, **(@image_coordinates || {})))
+  end
+
+  # Refuses only on a positive, validated read of the repository this deploy
+  # pushes to. Every other answer is logged and the deploy goes on.
+  def image_not_public_before_push
+    @visibility_before_push = visibility_decision("verified") { image_visibility_gate.before_push }
+    return true if @visibility_before_push.nil?
+
+    note_ci_push_destination
+    return true if log_visibility(@visibility_before_push)
+
+    refuse_with(@visibility_before_push.message)
+  end
+
+  # Nothing has been built, pushed, stopped or booted, so this is a refusal and
+  # not a failure: the deployment is recorded as blocked and the app keeps the
+  # status it had — it is still serving its last release.
+  def refuse_with(message)
+    @error = message
+    deployment.refuse!(message, key: :image_visibility, label: "Image visibility")
+    # The refusal is recorded. Telling the open page about it is a courtesy, and
+    # a courtesy that raises would land in deploy!'s rescue and be rewritten as a
+    # FAILURE of an app that is still serving.
+    begin
+      broadcast_status("blocked")
+    rescue StandardError => e
+      Rails.logger.warn("[deploy #{deployment.id}] refused, but the status broadcast failed (#{e.class})")
+    end
+    false
+  end
+
+  # Obtains a decision, and guards ONLY that. The gate refuses on evidence; a
+  # fault in the gate itself is not evidence, and must not stop a deploy that a
+  # healthy gate would have passed — so a fault here is logged and yields nil.
+  #
+  # The guard ends where the decision begins. Once the gate has said "refuse",
+  # nothing here may turn that back into "go on": if reporting the refusal
+  # raises, the exception propagates and the deploy stops anyway.
+  def visibility_decision(what)
+    yield
+  rescue StandardError => e
+    log "WARNING: image visibility was not #{what} — the check itself failed (#{e.class})"
+    nil
+  end
+
+  # An app that builds on its CI workflow is pushed by THAT workflow, with that
+  # repository's own registry settings. Conductor sends it a commit and nothing
+  # else, so what was just verified is where this deploy PULLS from — and the
+  # log must not let that read as a statement about where CI pushes.
+  def note_ci_push_destination
+    return if app.try(:ci_build_workflow).blank?
+
+    log "NOTE: this app's image is built and pushed by its own CI workflow (#{app.ci_build_workflow}). " \
+        "The repository checked above is the one this deploy pulls from; Conductor cannot see where " \
+        "that workflow pushes — keep its registry settings pointed at the same repository."
+  end
+
+  # Asked again only when the answer before the push was not conclusive — which
+  # is exactly the case of a repository this push creates. It REPORTS and never
+  # stops anything: a public answer now means the source is already published,
+  # and failing a release that is already live un-publishes nothing. The verdict
+  # is recorded on the app, and the next deploy's check before the push refuses.
+  def report_image_visibility_after_push
+    return if @visibility_before_push.nil?
+
+    decision = visibility_decision("re-checked after the push") do
+      image_visibility_gate.after_push(@visibility_before_push)
+    end
+    return if decision.nil?
+
+    log(decision.level == :ok ? decision.message : "WARNING: #{decision.message}")
+  rescue StandardError => e
+    # The release is live and finished. Nothing about REPORTING on it may reach
+    # deploy!'s rescue and turn a successful rollout into a failed one.
+    Rails.logger.warn("[deploy #{deployment.id}] image visibility could not be reported after the push (#{e.class})")
+  end
+
+  # True when the deploy may go on.
+  def log_visibility(decision)
+    return false if decision.blocked?
+
+    log(decision.level == :warn ? "WARNING: #{decision.message}" : decision.message)
+    true
   end
 
   # Materialize the target server's private key so Kamal's net-ssh can use it.
