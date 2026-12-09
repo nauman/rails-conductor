@@ -11,9 +11,9 @@
 # A :fail row blocks the deploy (callers pass force: to override); :warn is
 # surfaced but does not block. Pure read — no SSH, no side effects.
 class DeployPreflight
-  # How an operator declares that a readable image is deliberate (see
-  # image_visibility_check). An env key, not a code change, and not a silent default.
-  PUBLIC_ACK = "IMAGE_MAY_BE_PUBLIC".freeze
+  # How an operator declares that a readable image is deliberate. Owned by the
+  # gate that honours it (ImageVisibilityGate); named here for the row that reports it.
+  PUBLIC_ACK = ImageVisibilityGate::PUBLIC_ACK
 
   Check  = Struct.new(:key, :label, :status, :detail, keyword_init: true)
   Result = Struct.new(:checks, keyword_init: true) do
@@ -29,15 +29,8 @@ class DeployPreflight
   end
 
   # Order fixed for a stable UI table: gates first, informational last.
-  #
-  # `visibility` is an OPT-IN collaborator (RegistryVisibility) because asking a
-  # registry anything is a network call, and this class also renders on an app
-  # page — where two round trips per view, and a timeout, would be paid by every
-  # reader. The deploy path passes one; a page render does not, and the row then
-  # says it was not probed rather than reporting a green it did not earn.
-  def initialize(app, visibility: nil)
+  def initialize(app)
     @app = app
-    @visibility = visibility
   end
 
   def check
@@ -250,72 +243,69 @@ class DeployPreflight
   # that source, and the deploy log looks identical either way — which is how a
   # public image stayed live without anyone choosing it.
   #
-  # BLOCKS only on a positive read, and only a read of the repository this deploy
-  # actually pushes to. "Unknown" warns: the sole override is Force, which skips
-  # every other gate here, so a probe that blocks on an unreachable registry
-  # would quietly turn the audit and seed gates off too.
+  # THIS ROW REPORTS; IT DOES NOT GATE. The gate is ImageVisibilityGate, inside the
+  # deploy, at the moment the image is about to be pushed. What is shown here is
+  # that gate's latest recorded verdict — so the row is never a :fail. A verdict
+  # is a fact about the past: a repository made private an hour ago would stay
+  # "public" here, block the very deploy that would re-check it, and leave Force as
+  # the only way out. The deploy asks the registry itself, every time.
   def image_visibility_check
     unless @app.kamal?
       return skip(:image_visibility, "Image visibility",
                   "#{@app.deploy_method} app — Conductor pushes no image to a registry for this shape")
     end
-    if @visibility.nil?
+
+    seen = @app.try(:image_visibility)
+    if seen.blank?
       return skip(:image_visibility, "Image visibility",
-                  "not probed here — the deploy path asks the registry directly")
+                  "not checked yet — every deploy asks the registry just before it pushes, and " \
+                  "stops if the image is public")
     end
 
-    result = @visibility.check
-
-    # An image MEANT to be public (an open-source distribution) would otherwise be
-    # blocked on every deploy, and the only override is Force — which skips the
-    # audit and seed gates too. So there is a way to say "on purpose", and it still
-    # never goes quiet: a published source is worth seeing on every deploy.
-    if result.public? && public_image_declared?
-      return warn(:image_visibility, "Image visibility",
-                  "#{result.repository} on #{result.registry} is public, and #{PUBLIC_ACK} declares " \
-                  "that deliberate — anyone can read this image and the source inside it")
+    where = "#{seen["repository"]} on #{seen["registry"]}"
+    asked = "as of #{checked_at(seen)}"
+    unless about_current_destination?(seen)
+      return skip(:image_visibility, "Image visibility",
+                  "last checked for #{where}, which is not where this app pushes now — the next " \
+                  "deploy asks the registry about the new destination before it pushes")
     end
 
-    case result.status
-    when :public
-      # Names the repository itself rather than relying on the prober's prose to
-      # mention it: "make the repository private" is an instruction someone
-      # follows blind, and it is useless without saying WHICH one.
-      fail_row(:image_visibility, "Image visibility",
-               "#{result.repository} on #{result.registry} is PUBLIC — #{result.detail}. Make that " \
-               "repository private, or set KAMAL_IMAGE_NAMESPACE to a private namespace, before " \
-               "deploying. Rotate anything the image already exposed — it has been readable for as " \
-               "long as it has been pushed.")
-    when :not_public
-      first_push_caveat(result) || ok(:image_visibility, "Image visibility", result.detail)
+    case seen["status"]
+    when "private"
+      ok(:image_visibility, "Image visibility", "#{seen["detail"]} (#{asked})")
+    when "public"
+      warn(:image_visibility, "Image visibility", public_detail(where, asked))
     else
-      warn(:image_visibility, "Image visibility", result.detail)
+      warn(:image_visibility, "Image visibility", "#{seen["detail"]} (#{asked})")
     end
   end
 
-  # THE ONE CASE "NOT PUBLIC" DOES NOT MEAN SAFE.
-  #
-  # Anonymously, a private repository and a repository that does not exist are the
-  # same answer. Before an app's first push there is nothing there to read — so a
-  # clean probe is describing an absence, not a setting. Docker Hub then CREATES
-  # the repository on that push, and a personal namespace creates it PUBLIC unless
-  # the account defaults otherwise, which is how an image gets published without
-  # anyone choosing it. The gate cannot see that coming, so it must not claim to.
-  def first_push_caveat(result)
-    return nil if @app.ever_deployed?
-
-    warn(:image_visibility, "Image visibility",
-         "#{result.repository} is not readable yet, but this app has never deployed — so that is " \
-         "an empty repository, not a private one. The registry CREATES it on this push, and a " \
-         "personal namespace creates it public unless the account defaults to private. Check it " \
-         "immediately after this deploy, or push to a namespace you know defaults to private.")
+  def public_detail(where, asked)
+    if ImageVisibilityGate.declared_public?(@app)
+      "#{where} is PUBLIC, and #{PUBLIC_ACK} declares that deliberate — anyone can read this " \
+        "image and the source inside it (#{asked})"
+    else
+      "#{where} was PUBLIC #{asked} — anyone could read the image and the source inside it. The " \
+        "next deploy asks again and stops if it still is: make that repository private, or set " \
+        "#{PUBLIC_ACK}=true if it is meant to be public"
+    end
   end
 
-  # An explicit, auditable operator statement that a readable image is the intent.
-  # Kept in the app's own env beside KAMAL_IMAGE_NAMESPACE, so the declaration
-  # lives with the thing it describes rather than in a flag nobody can see.
-  def public_image_declared?
-    @app.env_hash[PUBLIC_ACK].to_s.strip.downcase.in?(%w[true 1 yes])
+  def checked_at(seen)
+    Time.iso8601(seen["checked_at"].to_s).utc.strftime("%Y-%m-%d %H:%M UTC")
+  rescue ArgumentError
+    "an unrecorded time"
+  end
+
+  # A verdict names the repository it was given for, and that is checked rather
+  # than assumed: change KAMAL_IMAGE_NAMESPACE and yesterday's "private" is about
+  # a repository this app no longer pushes to. A grandfathered app's destination
+  # is not Conductor's to derive, so its record is shown as recorded.
+  def about_current_destination?(seen)
+    return true unless @app.self_describing?
+
+    config = KamalConfig.new(@app)
+    seen["repository"] == config.image_repository && seen["registry"] == config.image_registry
   end
 
   def threads_check
