@@ -64,6 +64,20 @@ class RegistryVisibilityTest < ActiveSupport::TestCase
     assert_equal "amember/vis-app", result.repository
   end
 
+  # A grandfathered app's image coordinates live in its repository's deploy.yml, not
+  # in what Conductor derives — so a verdict about the derived repository could block
+  # a private deploy, or clear a public one, on the strength of an unrelated repo.
+  test "a grandfathered app is unknown, never public, and nothing is probed" do
+    @app.update_column(:self_describing, false)
+    http = http_where(tags: ->(_repo) { Net::HTTPOK })
+
+    result = RegistryVisibility.new(@app, http: http).check
+
+    assert result.unknown?, result.detail
+    refute result.public?
+    assert_empty http.requested
+  end
+
   # 404 and 401 are the SAME answer here (private, or never pushed), and neither is
   # a reason to block. Only a positive read is.
   test "a refused repository is not public" do
