@@ -27,6 +27,17 @@ class KamalCommand
     version
   end
 
+  # How Conductor runs Kamal: its OWN bundle (the working directory is the target
+  # app's checkout, whose gems were never installed), through lib/kamal_ext/exe/kamal so
+  # the registry login takes its password on stdin rather than argv — see
+  # lib/kamal_ext/registry_stdin_login.rb. One definition, so no caller can run a
+  # bare `kamal` that puts the password back on the command line.
+  def self.executable
+    gemfile = ENV["CONDUCTOR_GEMFILE"].presence || Rails.root.join("Gemfile").to_s
+    launcher = Rails.root.join("lib", "kamal_ext", "exe", "kamal").to_s
+    "BUNDLE_GEMFILE=#{Shellwords.escape(gemfile)} bundle exec ruby #{Shellwords.escape(launcher)}"
+  end
+
   def initialize(destination: nil)
     @destination = destination
   end

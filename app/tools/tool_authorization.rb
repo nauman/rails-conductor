@@ -64,7 +64,9 @@ module ToolAuthorization
     },
     "conductor_app_config" => {
       # Destroys the app's existing deploy key and stores a new private key.
-      "gen_deploy_key" => :credentials
+      "gen_deploy_key" => :credentials,
+      # Creates/updates the organization's shared registry login.
+      "set_registry" => :credentials
     },
     "conductor_github" => {
       # Creates/updates a Credential holding a GitHub token.

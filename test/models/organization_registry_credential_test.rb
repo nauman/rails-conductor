@@ -1,0 +1,124 @@
+require "test_helper"
+
+# One registry login per organization, shared by its kamal apps. Every app held its
+# own copy of the same registry token; when it expired, every app failed at
+# `docker login` at once, and the fix was the same secret set once per app. With
+# one credential, a rotation is one change.
+class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
+  setup do
+    user = User.create!(email: "reg@example.com")
+    @user = user
+    @org = Organization.create_for(user, name: "Acme")
+    @server = @org.servers.create!(name: "fleet", status: "online", ip_address: "192.0.2.10")
+    @app = @org.apps.create!(name: "Appone", slug: "appone", server: @server, deploy_method: "kamal")
+    @app.env_variables.create!(key: "KAMAL_IMAGE_NAMESPACE", value: "acme")
+  end
+
+  def store(username: "hub-user", password: "fleet-token", server: nil)
+    input = { "action" => "set_registry", "organization_id" => @org.id, "username" => username, "password" => password }
+    input["registry_server"] = server if server
+    ConductorAppConfigTool.new(user: @user).call(input)
+  end
+
+  test "a kamal app with no login of its own inherits the organization's, as a deploy secret" do
+    assert store.success?
+
+    env = @app.reload.deploy_env_pairs.to_h
+    assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
+    assert_equal "hub-user", env["KAMAL_REGISTRY_USERNAME"]
+    assert_includes @app.deploy_secret_keys, "KAMAL_REGISTRY_PASSWORD"
+    assert_equal "hub-user", @app.registry_env["KAMAL_REGISTRY_USERNAME"]
+    assert_equal "hub-user", KamalConfig.new(@app).send(:registry_username)
+  end
+
+  test "the stored token is encrypted at rest and never in the tool's reply" do
+    result = store
+
+    cred = @org.registry_credential_for("docker.io")
+    assert_equal "fleet-token", cred.api_secret
+    refute_includes Credential.connection.select_value("SELECT api_secret FROM credentials WHERE id = #{cred.id}").to_s, "fleet-token"
+    refute_includes result.value.except(:_organization).to_json, "fleet-token"
+  end
+
+  test "the app's own password wins, and set_registry names the apps that still override" do
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_PASSWORD", value: "app-own", secret: true)
+    result = store
+
+    assert_equal "app-own", @app.reload.deploy_env_pairs.to_h["KAMAL_REGISTRY_PASSWORD"]
+    assert_equal [ "Appone" ], result.value[:overridden_by]
+  end
+
+  test "a different username on the app inherits nothing: someone else's token cannot log it in" do
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_USERNAME", value: "someone-else")
+    store
+
+    assert_empty @app.reload.inherited_registry_pairs
+  end
+
+  test "the same username on the app inherits only the password" do
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_USERNAME", value: "hub-user")
+    store
+
+    assert_equal [ [ "KAMAL_REGISTRY_PASSWORD", "fleet-token" ] ], @app.reload.inherited_registry_pairs
+  end
+
+  test "Docker Hub's other names find the same credential; another registry does not" do
+    store(server: "https://index.docker.io/v1/")
+
+    assert @org.registry_credential_for("docker.io")
+    assert @org.registry_credential_for("registry-1.docker.io")
+    assert_nil @org.registry_credential_for("ghcr.io")
+
+    @app.env_variables.create!(key: "KAMAL_REGISTRY_SERVER", value: "ghcr.io")
+    assert_empty @app.reload.inherited_registry_pairs
+  end
+
+  test "storing again rotates the one credential rather than adding a second" do
+    store(password: "old")
+    store(password: "new")
+
+    assert_equal 1, @org.credentials.for_provider(Credential::REGISTRY_PROVIDER).count
+    assert_equal "new", @app.reload.deploy_env_pairs.to_h["KAMAL_REGISTRY_PASSWORD"]
+  end
+
+  test "an inactive credential is not used" do
+    store
+    @org.registry_credential_for("docker.io").update!(active: false)
+
+    assert_empty @app.reload.inherited_registry_pairs
+  end
+
+  test "only kamal apps inherit a registry login" do
+    store
+    docker_app = @org.apps.create!(name: "Apptwo", slug: "apptwo", server: @server, deploy_method: "docker")
+
+    assert_empty docker_app.inherited_registry_pairs
+  end
+
+  test "the pre-swap migration container never receives the registry login" do
+    store
+    @app.env_variables.create!(key: "OTHER", value: "x")
+
+    env = @app.reload.migration_env
+    refute env.key?("KAMAL_REGISTRY_PASSWORD")
+    refute env.key?("KAMAL_REGISTRY_USERNAME")
+    assert_equal "x", env["OTHER"]
+  end
+
+  test "readiness no longer asks for a registry password the organization supplies" do
+    store
+    result = AppReadinessTool.new(user: @user).call("app_id" => @app.id)
+
+    refute_includes result.value[:missing].map { |m| m[:key] }, "KAMAL_REGISTRY_PASSWORD"
+  end
+
+  test "a blank password or username is refused" do
+    refute store(password: "").success?
+    refute store(username: " ").success?
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "storing the registry login is owner-only" do
+    assert_equal :credentials, ToolAuthorization::OWNER_ONLY_ACTIONS.dig("conductor_app_config", "set_registry")
+  end
+end

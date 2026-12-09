@@ -250,8 +250,7 @@ class KamalOps
 
   def checkout_dir = File.join(workspace, @app.slug)
   def workspace = ENV.fetch("KAMAL_WORKSPACE", Rails.root.join("tmp", "kamal").to_s)
-  def kamal_bin = "BUNDLE_GEMFILE=#{Shellwords.escape(conductor_gemfile)} bundle exec kamal"
-  def conductor_gemfile = ENV["CONDUCTOR_GEMFILE"].presence || Rails.root.join("Gemfile").to_s
+  def kamal_bin = KamalCommand.executable
   def bounded(tail) = [ [ tail.to_i, 1 ].max, MAX_TAIL ].min
   def gateway = @gateway ||= KamalGateway.new(destination: destination_name)
   def destination_name = @app.self_describing? ? KamalConfig::DESTINATION : nil

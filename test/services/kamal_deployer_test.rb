@@ -268,7 +268,7 @@ class KamalDeployerTest < ActiveSupport::TestCase
     command = kamal_run[:command].last
 
     assert_includes command, "BUNDLE_GEMFILE=#{Rails.root.join('Gemfile')}"
-    assert_includes command, "bundle exec kamal deploy"
+    assert_includes command, "kamal_ext/exe/kamal deploy"
     refute_includes command, "./bin/kamal", "the app's binstub can't resolve Kamal"
   end
 

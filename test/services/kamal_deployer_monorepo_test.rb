@@ -19,7 +19,7 @@ class KamalDeployerMonorepoTest < ActiveSupport::TestCase
 
     # Match the actual kamal invocation, not any command whose path merely
     # contains "kamal" — the test workspace is itself under a kamal-* tmpdir.
-    def kamal_runs = runs.select { |r| r[:command].last.to_s.match?(/bundle exec kamal\b/) }
+    def kamal_runs = runs.select { |r| r[:command].last.to_s.match?(/kamal_ext\/exe\/kamal\b/) }
     def git_runs = runs.select { |r| r[:command].first == "git" || r[:command].last.to_s.include?("git ") }
   end
 
@@ -364,7 +364,7 @@ class KamalDeployerMonorepoTest < ActiveSupport::TestCase
 
     run = shell.runs.last
     assert run, "precondition: ops must have invoked kamal"
-    assert_match(/bundle exec kamal\b/, run[:command].last.to_s)
+    assert_match(/kamal_ext\/exe\/kamal\b/, run[:command].last.to_s)
     assert_equal File.realpath(app_dir), run[:chdir],
                  "ops ran in #{run[:chdir]} instead of the app directory"
   end

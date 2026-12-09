@@ -50,7 +50,7 @@ class RegistryImage
   # is why it is derived rather than assumed.
   def image_name = @app.try(:image_name).presence || @app.slug
 
-  def env = @env ||= (@app.respond_to?(:env_hash) ? @app.env_hash : {})
+  def env = @env ||= (@app.respond_to?(:registry_env) ? @app.registry_env : {})
 
   def registry_host = env["KAMAL_REGISTRY_SERVER"].presence || "ghcr.io"
 

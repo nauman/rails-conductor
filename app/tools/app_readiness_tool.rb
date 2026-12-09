@@ -103,8 +103,9 @@ class AppReadinessTool
       "the app's Environment Variables page, marked sensitive — the value is in the repo's " \
       "config/master.key, or your vault if it was seeded there"
     when "KAMAL_REGISTRY_PASSWORD"
-      "store a registry token once with conductor_github action=set_token, or add it on the " \
-      "Environment Variables page marked sensitive"
+      "store the organization's registry login once, piped on stdin: " \
+      "`bin/conductor set-registry <org> <username> [--server <registry>]` (every kamal app " \
+      "without its own KAMAL_REGISTRY_PASSWORD uses it)"
     when "DATABASE_URL"
       "either provision a database (conductor_database action=provision with app_id and no name, " \
       "so Conductor derives and holds it), or add the existing URL on the Environment Variables " \
