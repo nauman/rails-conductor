@@ -103,9 +103,14 @@ class AppReadinessTool
       "the app's Environment Variables page, marked sensitive — the value is in the repo's " \
       "config/master.key, or your vault if it was seeded there"
     when "KAMAL_REGISTRY_PASSWORD"
-      "store the organization's registry login once, piped on stdin: " \
-      "`bin/conductor set-registry <org> <username> [--server <registry>]` (every kamal app " \
-      "without its own KAMAL_REGISTRY_PASSWORD uses it)"
+      if app.self_describing?
+        "store the organization's registry login once, piped on stdin: " \
+        "`bin/conductor set-registry <org> <username> [--server <registry>]` (every self-describing " \
+        "kamal app without its own KAMAL_REGISTRY_PASSWORD uses it)"
+      else
+        "this app's registry is named in its repository's deploy.yml, so it keeps its own login: " \
+        "`bin/conductor set-env <app> KAMAL_REGISTRY_PASSWORD --secret` with the value on stdin"
+      end
     when "DATABASE_URL"
       "either provision a database (conductor_database action=provision with app_id and no name, " \
       "so Conductor derives and holds it), or add the existing URL on the Environment Variables " \
