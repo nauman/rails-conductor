@@ -793,17 +793,20 @@ class App < ApplicationRecord
     deploy_method == "kamal"
   end
 
-  # Printed on EVERY deploy of an app whose migration gate is off, by every deploy
-  # path. Nothing infers `migrates` — probing the image failed open twice — so
-  # the only question is whether the person who switched it off still means it.
+  # Printed on EVERY deploy of an app whose migration gate is off and which has no
+  # `migrate_command`, by the Docker and Kamal deployers. (An app WITH a
+  # migrate_command and the gate off gets KamalDeployer#run_post_swap_check's own
+  # line: its migration still ran, only the post-deploy check is skipped.)
+  # Nothing infers `migrates` — probing the image failed open twice — so the
+  # only question is whether the person who switched it off still means it.
   # Correct for a non-Rails or database-less app; a 500 waiting to happen for a
   # Rails one.
   def migration_gate_off_warning
     "MIGRATION GATE OFF for #{name}: this deploy will NOT run db:migrate and will " \
       "NOT stop on pending migrations. If this app is a Rails app, that means a release " \
       "can go live against an out-of-date schema and 500 in production. Turn the gate on " \
-      "for this app to fix it. A non-Rails app with its own migration sets a migrate " \
-      "command instead; one with no database is correct to see this line every deploy."
+      "for this app to fix it. A non-Rails app with its own migration sets " \
+      "`migrate_command` instead; one with no database is correct to see this line every deploy."
   end
 
   # "owner/repo" parsed from the repository URL (https or ssh form), for the
