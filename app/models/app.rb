@@ -400,7 +400,68 @@ class App < ApplicationRecord
     if (url = derived_database_url(server: server))
       pairs << [ "DATABASE_URL", url ]
     end
+    pairs.concat(inherited_registry_pairs)
     pairs.sort_by(&:first)
+  end
+
+  REGISTRY_LOGIN_KEYS = %w[KAMAL_REGISTRY_USERNAME KAMAL_REGISTRY_PASSWORD].freeze
+  REGISTRY_ENV_KEYS = (%w[KAMAL_REGISTRY_SERVER KAMAL_IMAGE_NAMESPACE] + REGISTRY_LOGIN_KEYS).freeze
+
+  # The registry this app's images live on — what Kamal logs in to. Kamal's
+  # default is Docker Hub, and so is ours (KamalConfig#registry_server).
+  def registry_server = env_hash["KAMAL_REGISTRY_SERVER"].presence || Credential::DEFAULT_REGISTRY
+
+  # Does this app carry its own registry password for `server`? An app's own value
+  # always wins over the organization's shared credential, so a stale per-app copy
+  # quietly overrides a fresh shared one — set_registry reports these.
+  def registry_override?(server = registry_server)
+    Credential.registry_host(registry_server) == Credential.registry_host(server) &&
+      env_hash["KAMAL_REGISTRY_PASSWORD"].present?
+  end
+
+  # The organization's shared registry login, for a kamal app that does not carry
+  # its own (Organization#registry_credential_for). One credential for the fleet,
+  # so a token rotation is one change, not one per app.
+  #
+  # The pair travels together: a password is useless with someone else's username.
+  # If the app names a DIFFERENT username than the credential's, nothing is
+  # inherited — logging in as the app's user with another user's token can only
+  # fail, and failing at `docker login` names the problem better than a guess.
+  #
+  # Only a SELF-DESCRIBING app inherits. Its registry is the one Conductor writes into
+  # the generated overlay (KamalConfig#registry_server), so the login and the server
+  # agree by construction. A grandfathered app's registry comes from its repository's
+  # own deploy.yml, which may name another registry entirely — handing it the shared
+  # login could send a Docker Hub token to ghcr.io. Such an app keeps its own.
+  def inherited_registry_pairs
+    return [] unless kamal? && self_describing?
+
+    own = env_hash
+    return [] if own["KAMAL_REGISTRY_PASSWORD"].present?
+
+    cred = organization&.registry_credential_for(registry_server)
+    return [] unless cred && cred.api_key.present? && cred.api_secret.present?
+
+    username = own["KAMAL_REGISTRY_USERNAME"].presence
+    return [] if username && username != cred.api_key
+
+    pairs = [ [ "KAMAL_REGISTRY_PASSWORD", cred.api_secret ] ]
+    pairs << [ "KAMAL_REGISTRY_USERNAME", cred.api_key ] unless username
+    pairs
+  end
+
+  # The registry settings as a deploy will see them: the app's own, plus the
+  # organization's shared login where the app has none, and ALWAYS the resolved
+  # server. What KamalConfig and RegistryImage read, so a lookup and a deploy cannot
+  # disagree about where they log in — RegistryImage defaults to ghcr.io while Kamal
+  # defaults to Docker Hub, which would have sent a Docker Hub login to GitHub.
+  #
+  # The resolved server only for a SELF-DESCRIBING app, whose registry Conductor
+  # writes. A grandfathered app's registry is in its own repo's deploy.yml; guessing
+  # it here would attach the app's own login to a registry it never uses.
+  def registry_env
+    env = env_hash.slice(*REGISTRY_ENV_KEYS).merge(inherited_registry_pairs.to_h)
+    self_describing? ? env.merge("KAMAL_REGISTRY_SERVER" => registry_server) : env
   end
 
   # Keys Conductor must declare as Kamal `env.secret` so they're actually
@@ -410,6 +471,7 @@ class App < ApplicationRecord
   def deploy_secret_keys(server: self.server)
     keys = env_variables.secrets.map(&:key)
     keys << "DATABASE_URL" if derived_database_url(server: server)
+    keys << "KAMAL_REGISTRY_PASSWORD" if inherited_registry_pairs.to_h.key?("KAMAL_REGISTRY_PASSWORD")
     keys.uniq
   end
 
@@ -938,7 +1000,10 @@ class App < ApplicationRecord
   # `server:` is the box the migration RUNS on — during a transfer, the target —
   # so a derived DATABASE_URL points at the database that box will serve from.
   def migration_env(server: self.server)
-    deploy_env_pairs(server: server).to_h.merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
+    # Never the registry login: the migration is a one-off app container, and the
+    # pull that precedes it reads the control machine's docker login, not this env.
+    deploy_env_pairs(server: server).to_h.except(*REGISTRY_LOGIN_KEYS)
+                                    .merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
   end
 
   def env_hash

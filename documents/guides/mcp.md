@@ -232,6 +232,29 @@ Whatever the source, the secret flows **source → stdin → TLS body** and touc
 argv nor an agent's transcript. There's no dependency on any particular vault — `set-env`
 reads whatever you pipe it.
 
+### One registry login for the organization
+
+Kamal apps push and pull images with a registry login. Store it **once per organization**
+rather than as `KAMAL_REGISTRY_PASSWORD` on every app, so a token rotation is one change:
+
+```bash
+# Docker Hub (the default registry); the token is read from stdin.
+printf %s "$REGISTRY_TOKEN" | bin/conductor set-registry my-org my-hub-user
+# Another registry:
+printf %s "$REGISTRY_TOKEN" | bin/conductor set-registry my-org my-user --server ghcr.io
+```
+
+Every self-describing kamal app whose registry is that server and that does **not** set its
+own `KAMAL_REGISTRY_PASSWORD` uses it on its next deploy. A grandfathered app
+(`self_describing: false`) keeps its own login: its registry is whatever its repository's
+`deploy.yml` names, which Conductor does not read. An app's own value still wins; the
+reply lists the apps that override it, so a stale per-app copy can be unset with
+`conductor_app_config action=unset_env`. Owner-only.
+
+Conductor runs Kamal through `lib/kamal_ext/exe/kamal`, which logs in with
+`docker login --password-stdin` on the control machine and on every host: the registry
+password is never a command-line argument, so it is not in any process list.
+
 ## Tokens & scope
 
 Three kinds of bearer credential work:

@@ -128,6 +128,9 @@ class KamalOps
 
   def ops_env(key_file, ssh_home)
     env = @app.env_variables.each_with_object({}) { |v, h| h[v.key] = v.value }
+    # Same as a deploy: Kamal evaluates the repo's deploy.yml first, and it may
+    # ENV.fetch the registry login the organization now supplies.
+    env.merge!(@app.inherited_registry_pairs.to_h)
     env["DEPLOY_SERVER_IP"] ||= server&.ip_address
     env["DEPLOY_SSH_USER"]  ||= server&.ssh_user_or_default
     env["APP_HOST"]         ||= @app.domain if @app.domain.present?
@@ -250,8 +253,7 @@ class KamalOps
 
   def checkout_dir = File.join(workspace, @app.slug)
   def workspace = ENV.fetch("KAMAL_WORKSPACE", Rails.root.join("tmp", "kamal").to_s)
-  def kamal_bin = "BUNDLE_GEMFILE=#{Shellwords.escape(conductor_gemfile)} bundle exec kamal"
-  def conductor_gemfile = ENV["CONDUCTOR_GEMFILE"].presence || Rails.root.join("Gemfile").to_s
+  def kamal_bin = KamalCommand.executable
   def bounded(tail) = [ [ tail.to_i, 1 ].max, MAX_TAIL ].min
   def gateway = @gateway ||= KamalGateway.new(destination: destination_name)
   def destination_name = @app.self_describing? ? KamalConfig::DESTINATION : nil

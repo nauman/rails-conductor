@@ -1130,20 +1130,18 @@ class KamalDeployer
   #     Conductor deploys the app, it doesn't bundle it.
   #
   # So: run Conductor's own bundled Kamal, pinning BUNDLE_GEMFILE because the
-  # working directory is the target app's checkout.
-  def kamal_bin
-    "BUNDLE_GEMFILE=#{esc(conductor_gemfile)} bundle exec kamal"
-  end
-
-  # Conductor's Gemfile — the bundle that actually has Kamal in it.
-  def conductor_gemfile
-    ENV["CONDUCTOR_GEMFILE"].presence || Rails.root.join("Gemfile").to_s
-  end
+  # working directory is the target app's checkout — through KamalCommand.executable,
+  # which also keeps the registry password off the command line.
+  def kamal_bin = KamalCommand.executable
 
   # Conductor's env vars become Kamal's process env (deploy.yml ERB reads e.g.
   # DEPLOY_SERVER_IP / KAMAL_REGISTRY_USERNAME), plus the SSH key for net-ssh.
   def deploy_env
     env = app.env_variables.each_with_object({}) { |v, h| h[v.key] = v.value }
+    # The organization's shared registry login, where the app carries none.
+    # inherited_registry_pairs already decided precedence (an app's own non-blank
+    # value wins), so merge outright: `||=` would keep a blank app value over it.
+    env.merge!(app.inherited_registry_pairs.to_h)
     # Some legacy app repos use this ERB selector to choose their Caddy branch.
     # Keep that grammar at the adapter boundary, derived from the canonical
     # App#port, so the stored env value can neither drift nor follow an app onto

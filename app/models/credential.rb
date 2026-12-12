@@ -1,5 +1,20 @@
 class Credential < ApplicationRecord
-  PROVIDERS = %w[cloudflare amazon_ses aws hetzner digitalocean stripe sendgrid github github_app].freeze
+  PROVIDERS = %w[cloudflare amazon_ses aws hetzner digitalocean stripe sendgrid github github_app container_registry].freeze
+
+  # A container-registry login shared by an organization's kamal apps (see
+  # App#inherited_registry_pairs): endpoint = registry server, api_key = username,
+  # api_secret = the password or access token.
+  REGISTRY_PROVIDER = "container_registry"
+  DEFAULT_REGISTRY = "docker.io" # Kamal's own default; KamalConfig#registry_server agrees.
+  DOCKER_HUB_ALIASES = %w[docker.io index.docker.io registry-1.docker.io registry.hub.docker.com].freeze
+
+  # One spelling per registry, so "index.docker.io" and "https://docker.io/" find
+  # the same credential. Docker Hub answers to several names; Kamal logs in to
+  # whichever the app's config says, and they all accept the same login.
+  def self.registry_host(server)
+    host = server.to_s.strip.downcase.sub(%r{\Ahttps?://}, "").sub(%r{/.*\z}, "")
+    DOCKER_HUB_ALIASES.include?(host) ? DEFAULT_REGISTRY : host
+  end
 
   belongs_to :organization, optional: true
 

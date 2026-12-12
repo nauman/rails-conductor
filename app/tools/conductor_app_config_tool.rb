@@ -7,7 +7,8 @@ class ConductorAppConfigTool
     "set_env"         => SetEnvVariableTool,
     "unset_env"       => UnsetEnvVariableTool,
     "gen_deploy_key"  => GenerateDeployKeyTool,
-    "install_webhook" => InstallWebhookTool
+    "install_webhook" => InstallWebhookTool,
+    "set_registry"    => SetRegistryCredentialTool
   }.freeze
 
   DEFINITION = {
@@ -16,19 +17,23 @@ class ConductorAppConfigTool
       "set_env (create/update an env var on an app — app_id/app_name, key, value, optional secret; scope: 'migration' stores a migration-only secret that reaches the pre-swap migrate_command and never the running app — e.g. a schema-owner MIGRATOR_DATABASE_URL), " \
       "unset_env (remove an env var from an app — app_id/app_name, key, optional scope; idempotent. Use to drop a manual DATABASE_URL on a dedicated app so the derived DSN takes over), " \
       "gen_deploy_key (generate a read-only SSH deploy key for the app's private repo — app_id/app_name), " \
-      "install_webhook (wire push-to-deploy — install a GitHub push webhook pointing at Conductor + enable auto_deploy in one call; needs an org GitHub token — app_id/app_name).",
+      "install_webhook (wire push-to-deploy — install a GitHub push webhook pointing at Conductor + enable auto_deploy in one call; needs an org GitHub token — app_id/app_name), " \
+      "set_registry (store the ORGANIZATION's container-registry login once — username, password, optional registry_server (default docker.io), optional organization; every kamal app without its own KAMAL_REGISTRY_PASSWORD uses it. Never type the password here: pipe it via `bin/conductor set-registry <org> <username> [--server <host>]`).",
     input_schema: {
       type: "object",
       properties: {
-        action:            { type: "string", enum: %w[set_env unset_env gen_deploy_key install_webhook], description: "Which config operation" },
+        action:            { type: "string", enum: %w[set_env unset_env gen_deploy_key install_webhook set_registry], description: "Which config operation" },
         app_id:            { type: "integer", description: "target app by id" },
         app_name:          { type: "string",  description: "target app by name" },
         key:               { type: "string",  description: "set_env: variable name (UPPER_SNAKE_CASE)" },
         value:             { type: "string",  description: "set_env: variable value. For SECRETS, do NOT paste the literal here (it enters the transcript) — instead pipe it in via `bin/conductor set-env <app> <key> --secret` (stdin → TLS body), never argv. See documents/guides/mcp.md." },
         secret:            { type: "boolean", description: "set_env: mark the value secret (masked in UI)" },
         scope:             { type: "string",  enum: %w[runtime migration], description: "set_env/unset_env: 'runtime' (default) is given to the app's containers; 'migration' is given ONLY to the pre-swap migration (always secret)" },
-        organization_slug: { type: "string",  description: "set_env: org slug fallback when the app is unscoped" },
-        organization_id:   { type: "integer", description: "set_env: org id fallback (overrides slug)" }
+        username:          { type: "string",  description: "set_registry: the registry login (e.g. the Docker Hub account)" },
+        password:          { type: "string",  description: "set_registry: the registry password or access token. Do NOT paste it here — pipe it via `bin/conductor set-registry`." },
+        registry_server:   { type: "string",  description: "set_registry: registry host (default docker.io)" },
+        organization_slug: { type: "string",  description: "set_env: org slug fallback when the app is unscoped; set_registry: the org" },
+        organization_id:   { type: "integer", description: "set_env: org id fallback (overrides slug); set_registry: the org" }
       },
       required: %w[action]
     }
