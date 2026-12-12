@@ -621,6 +621,20 @@ class KamalDeployerTest < ActiveSupport::TestCase
     assert cmds.any? { |c| c.include?("db:abort_if_pending_migrations") }, "verifies no pending migrations remain"
   end
 
+  # A Kamal app need not be Rails: a Node, Go or static image has no bin/rails, so
+  # running db:migrate in it fails every deploy. The `migrates` setting the Docker
+  # path already honours is the declared opt-out; Kamal must honour it too.
+  test "an app that does not migrate deploys without running bin/rails" do
+    @app.update!(migrates: false)
+    shell = FakeShell.new
+    with_env("RAILS_MASTER_KEY" => "k") { deploy_with(shell) }
+
+    assert_equal "succeeded", @deployment.reload.status, @deployment.log.to_s.last(2000)
+    cmds = shell.runs.map { |r| r[:command].last.to_s }
+    refute cmds.any? { |c| c.include?("bin/rails") }, "no Rails command may run for a non-migrating app"
+    assert_match(/MIGRATION GATE OFF/, @deployment.log.to_s, "the opt-out is announced every deploy")
+  end
+
   test "a failed migration fails the deploy — never marked succeeded (the recurring-500 guard)" do
     shell = FailOnShell.new("db:migrate")
     with_env("RAILS_MASTER_KEY" => "k") do
