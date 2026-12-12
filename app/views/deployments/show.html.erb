@@ -1,11 +1,11 @@
-<% content_for :title, "Deployment ##{@deployment.id} · #{@app.name} · Conductor" %>
+<% content_for :title, "#{@deployment.app_label} · Conductor" %>
 <%= turbo_stream_from @deployment %>
 
 <%# One deploy. The header answers "did it work, how long, who asked for it" — the four
     boxes underneath used to repeat the status badge twice and print two clock times. %>
 <%= render layout: "shared/page_head",
       locals: {
-        eyebrow: @app.name,
+        eyebrow: @deployment.app_label,
         title: case @deployment.status
                when "succeeded" then "Deploy succeeded."
                when "failed"    then "Deploy failed."
@@ -19,6 +19,10 @@
           { value: @deployment.status, label: @deployment.cause_class.presence&.humanize&.downcase || "status",
             tone: %w[failed blocked].include?(@deployment.status) ? :danger : :default },
           { value: @deployment.formatted_duration, label: "duration" },
+          # The per-app number is what the eyebrow says; the id is the fleet-wide one
+          # every tool takes, and it is labelled as such so a gap is not read as a
+          # missing deploy.
+          { value: @deployment.id, label: "fleet-wide id" },
           { value: @deployment.commit_sha&.first(7) || "—", label: "commit" },
           { value: @deployment.created_at.strftime("%b %d, %H:%M"), label: "started" },
           { value: @deployment.user&.email || "automation", label: "triggered by" }
@@ -29,6 +33,8 @@
   <% end %>
   <%= rui_button("Back to app", url: app_path(@app), variant: :outline, color: :slate) %>
 <% end %>
+
+<%= render "deployments/evidence", deployment: @deployment %>
 
 <section class="max-w-7xl mx-auto px-4 py-8">
   <%# The log is the page. Dark surface because it is terminal output, not UI chrome. %>

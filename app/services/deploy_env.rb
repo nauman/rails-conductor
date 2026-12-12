@@ -26,10 +26,15 @@ class DeployEnv
   # app's stored value quietly override the deploy's own decision.
   RESERVED = %w[PORT RAILS_ENV RAILS_LOG_TO_STDOUT].freeze
 
-  def initialize(app, server: nil, deployment_id: nil)
+  # migration: true describes the PRE-SWAP MIGRATION's env instead of the
+  # release's: the runtime env plus the app's migration-only keys, in a file of
+  # its own, so a migrator credential never shares a file — or a container — with
+  # the release that serves traffic.
+  def initialize(app, server: nil, deployment_id: nil, migration: false)
     @app = app
     @server = server || app.server
     @deployment_id = deployment_id
+    @migration = migration
   end
 
   # Ordinary values as `-e`, sensitive ones behind `--env-file`. Ordinary values stay
@@ -54,7 +59,7 @@ class DeployEnv
   #
   # PER DEPLOY, so two deploys of the same app cannot overwrite each other's file
   # mid-flight — a build takes minutes and overlapping deploys are ordinary.
-  def file_dir = "/tmp/conductor-env-#{@app.resource_key}-#{@deployment_id}"
+  def file_dir = "/tmp/conductor-env-#{@app.resource_key}-#{@deployment_id}#{'-migrate' if @migration}"
   def file_path = "#{file_dir}/env"
 
   # UPLOADED AS CONTENT, never echoed into a command. Writing it with a heredoc
@@ -103,9 +108,20 @@ class DeployEnv
 
   private
 
-  def pairs = @pairs ||= @app.deploy_env_pairs(server: @server).reject { |key, _| RESERVED.include?(key) }
+  def pairs
+    @pairs ||= begin
+      base = @app.deploy_env_pairs(server: @server)
+      base = base.to_h.merge(@app.migration_env_variables.to_h { |v| [ v.key, v.value ] }).to_a if @migration
+      base.reject { |key, _| RESERVED.include?(key) }
+    end
+  end
 
-  def secret_keys = @secret_keys ||= @app.deploy_secret_keys(server: @server)
+  def secret_keys
+    @secret_keys ||= begin
+      keys = @app.deploy_secret_keys(server: @server)
+      @migration ? (keys + @app.migration_env_variables.map(&:key)).uniq : keys
+    end
+  end
 
   # A NEWLINE. `docker run --env-file` reads one KEY=VALUE per line and has no
   # continuation syntax, so a multiline value arrives truncated to its first line —

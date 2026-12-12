@@ -18,7 +18,10 @@ class AppsController < ApplicationController
 
   def show
     @deployments = @app.deployments.recent.limit(10)
-    @env_variables = @app.env_variables.order(:key)
+    # Runtime keys first, then migration-only ones (labelled), so an operator can
+    # see that a migrator credential exists without the runtime list implying the
+    # app is given it.
+    @env_variables = @app.env_variables.order(:key) + @app.migration_env_variables.order(:key)
     @preflight = DeployPreflight.new(@app).check if @app.deployable?
   end
 
@@ -342,7 +345,7 @@ class AppsController < ApplicationController
       :name, :slug, :server_id, :port, :domain, :status,
       :repository_url, :branch, :app_root, :dockerfile_path, :image_name,
       :health_check_path, :ssl_enabled, :deploy_method, :notes, :self_managed,
-      :migrates
+      :migrates, :migrate_command, :seeds_needed, :build_venue
     )
   end
 

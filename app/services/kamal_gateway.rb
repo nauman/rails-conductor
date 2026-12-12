@@ -22,4 +22,5 @@ class KamalGateway
   def deploy_prebuilt = @commands.deploy(skip_push: true)
   def rollback(version) = @commands.rollback(version)
   def release_lock = @commands.lock_release
+  def resolved_config = @commands.config
 end

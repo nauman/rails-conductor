@@ -23,6 +23,7 @@ class FleetSituation
       needs_attention: needs_attention,
       subjects:        subjects,
       recent:          recent,
+      deployment_id_scope: Deployment::ID_SCOPE_NOTE,
       hint: "Resume by addressing needs_attention (each carries the app + next action), then read " \
             "`subjects` — each names the ritual its shape resolves to, its checklist progress and " \
             "whether the last run finished. `diverged: true` means an operator customised that " \
@@ -50,7 +51,7 @@ class FleetSituation
 
   def subject_row(app)
     shape = FleetCanon.shape_for(app)
-    resolved = Jazari.resolve(target: FleetCanon.target_for(app))
+    resolved = AppRunbook.new(app).resolve
 
     {
       app: app.name,
@@ -89,7 +90,8 @@ class FleetSituation
   def in_flight
     ops = []
     Deployment.in_progress.where(app_id: apps.select(:id)).includes(:app).find_each do |d|
-      ops << { type: "deployment", id: d.id, app: d.app&.name, status: d.status,
+      ops << { type: "deployment", id: d.id, app_deploy_number: d.app_sequence, deploy_label: d.app_label,
+               app: d.app&.name, status: d.status,
                started_at: d.started_at&.iso8601, forced: d.forced }
     end
     servers.find_each do |s|
@@ -110,12 +112,14 @@ class FleetSituation
         # the others need their own, and a wrong ritual gets followed.
         blockers = last.preflight_blockers
         held = Array(blockers).any? { |b| b.is_a?(Hash) && b.values_at(:key, "key").compact.first.to_s == "threads" }
-        items << attn("blocked_deploy", app, deployment_id: last.id, blockers: blockers,
+        items << attn("blocked_deploy", app, deployment_id: last.id, app_deploy_number: last.app_sequence,
+                      blockers: blockers,
                       recipe_id: held ? FleetRecipes.recipe_for_finding("deploy_hold") : nil)
       elsif last&.status == "failed"
         # Carry the reason inline so the agent gets the actionable "why" (e.g.
         # "Missing required env var(s): …") without a second read to parse the log.
-        items << attn("failed_deploy", app, deployment_id: last.id, reason: last.failure_reason)
+        items << attn("failed_deploy", app, deployment_id: last.id, app_deploy_number: last.app_sequence,
+                      reason: last.failure_reason)
       end
 
       seed = app.seed_applications.order(:created_at).last
@@ -250,7 +254,9 @@ class FleetSituation
               .where.not(status: %w[pending building deploying])
               .order(created_at: :desc).limit(@recent_limit).includes(:app)
               .map do |d|
-      { id: d.id, app: d.app&.name, status: d.status, commit: d.commit_sha&.first(7),
+      { id: d.id, app_deploy_number: d.app_sequence, deploy_label: d.app_label,
+        app: d.app&.name, status: d.status, commit: d.commit_sha&.first(7),
+        verified: d.verification&.dig("passed"),
         forced: d.forced, at: (d.completed_at || d.created_at)&.iso8601 }
     end
   end

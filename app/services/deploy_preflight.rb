@@ -164,6 +164,19 @@ class DeployPreflight
   # does NOT inspect pending migrations or drift (the real migrate runs after the
   # release swaps; live pre-deploy drift detection is slot-24 remaining work).
   def migrations_check
+    if @app.migrate_command.present?
+      if @app.native?
+        return warn(:migrations, "Migration gate",
+                    "migrate_command `#{@app.migrate_command}` is set, but native apps have no image to run it " \
+                    "from — it does not run; apply migrations by hand")
+      end
+      secrets = @app.migration_env_variables.size
+      check = @app.migrates? ? "then db:abort_if_pending_migrations after the swap as the check" : "post-deploy check off (migrates is false)"
+      return ok(:migrations, "Migration gate",
+                "pre-swap: `#{@app.migrate_command}` runs from the NEW image in a one-off container before traffic " \
+                "moves, with #{secrets} migration-only #{'secret'.pluralize(secrets)}; a failure stops the deploy. #{check.capitalize}.")
+    end
+
     if @app.kamal?
       ok(:migrations, "Migration gate",
          "post-deploy gate present (db:migrate + abort_if_pending, fail-loud). Runs AFTER the release swaps — not a pre-deploy drift check.")
@@ -177,7 +190,11 @@ class DeployPreflight
   # that only looks at successes would wave through an app with a known failure).
   def seeds_check
     last = @app.seed_applications.order(:created_at).last
-    if last.nil?
+    # A recorded failure still blocks below; only an EMPTY ledger is answered by
+    # the app saying it has nothing to seed.
+    if last.nil? && !@app.seeds_needed?
+      ok(:seeds, "Seeds", "app declares no deploy seeds")
+    elsif last.nil?
       warn(:seeds, "Seeds", "no seed run recorded for this app — run/record seeds if it needs them")
     elsif last.status == "failed" && @app.seed_on_next_deploy? && @app.kamal?
       # A seed retry is explicitly queued for THIS deploy — it will re-run the
@@ -230,13 +247,26 @@ class DeployPreflight
       age = server.audit_fresh? ? "" : " (graded #{server.last_audit_at&.to_date}; stale, and time is not evidence of a fix)"
       fail_row(:audit, "Server audit", "#{server.name} is at risk#{age} — resolve findings before deploying")
     when "attention"
-      warn(:audit, "Server audit", "#{server.name} needs attention (see last audit)")
+      warn(:audit, "Server audit", "#{server.name} needs attention: #{audit_findings(server)}")
     when "secure"
       ok(:audit, "Server audit", "#{server.name} secure (audited #{server.last_audit_at.to_date})")
     else
       warn(:audit, "Server audit",
            "#{server.name} audit state '#{server.last_audit_status}' is unrecognized — re-run the audit (not assuming secure)")
     end
+  end
+
+  # What the audit actually found, and where to read the full result. A grade
+  # without its findings is a warning nobody can act on without a second trip.
+  def audit_findings(server)
+    findings = Array(server.last_audit_findings)
+    found = if findings.empty?
+              "the findings were not recorded with this grade (it predates findings being stored)"
+            else
+              findings.map { |f| "#{f['label']}: #{f['detail']}" }.join("; ")
+            end
+    "#{found} — re-run or read it with conductor_server action=audit server_id=#{server.id} " \
+      "(audited #{server.last_audit_at&.to_date || 'on an unknown date'})"
   end
 
   # An image carries the source. Pushing it to a readable repository publishes

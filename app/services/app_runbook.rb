@@ -14,6 +14,7 @@ class AppRunbook
   end
 
   def resolve
+    realign_to_shape!
     Jazari.resolve(target: target)
   end
 
@@ -148,6 +149,72 @@ class AppRunbook
   end
 
   private
+
+  # A RUNBOOK FOLLOWS THE APP'S SHAPE, NOT THE SHAPE IT HAD WHEN SOMEONE FIRST
+  # TICKED A BOX.
+  #
+  # Jazari materializes a subject's runbook on its first edit — any tick does it —
+  # and the row keeps the recipe it was copied from. FleetCanon then resolves the
+  # app's CURRENT shape to a different recipe, but a materialized row wins over the
+  # recipe, so an app moved from docker to kamal went on being told "there is no
+  # kamal release history, so there is no rollback" on every deploy, with kamal
+  # rollback right there.
+  #
+  # So a row copied from another shape's recipe is rebuilt on the current one.
+  # What carries over is what the OPERATOR wrote: steps that were never in the old
+  # recipe, and prose that differs from it (kept under a heading naming the old
+  # shape, because it was written for that shape and a reader should know). The
+  # old recipe's own steps do not carry over — they describe a deploy this app no
+  # longer does.
+  def realign_to_shape!
+    # Cheap unlocked look first: almost every read finds nothing to do.
+    peek = Jazari::Runbook.find_by(runbookable: @app)
+    return if peek.nil? || peek.recipe_id.to_s == target.recipe_id.to_s
+
+    ActiveRecord::Base.transaction do
+      # Then decide from a LOCKED row, so two readers realigning at once cannot
+      # both classify the same steps — the second waits, sees the row already
+      # realigned, and does nothing.
+      record = Jazari::Runbook.lock.find_by(runbookable: @app)
+      next if record.nil? || record.recipe_id.to_s == target.recipe_id.to_s
+
+      rebuild_on_current_shape(record)
+    end
+  rescue Jazari::RevisionConflict
+    # Another writer got there first; the transaction rolled back, so the runbook
+    # is exactly as that writer left it, and it is realigned on the next read.
+    nil
+  end
+
+  def rebuild_on_current_shape(record)
+    old_recipe = Jazari::RecipeRegistry.fetch(record.recipe_id)
+    stock = old_recipe.checklist.to_h { |item| [ item[:id].to_s, item[:text].to_s ] }
+    current = Jazari.resolve(target: target)
+    carried = current.checklist.reject { |item| stock.key?(item[:id].to_s) }
+    # A stock step the operator REWORDED kept its id; its words are theirs, so they
+    # survive — as a note, because the step itself described the old shape.
+    reworded = current.checklist.select { |item| stock.key?(item[:id].to_s) && stock[item[:id].to_s] != item[:text].to_s }
+    prose = current.description.to_s.strip == old_recipe.description.to_s.strip ? nil : current.description.to_s.strip
+
+    # Reset and rebuild commit together or not at all (the caller's transaction):
+    # a conflict on the rebuild must not leave the reset standing.
+    fresh = Jazari.reset(target: target, expected_revision: current.revision)
+    return if carried.empty? && reworded.empty? && prose.blank?
+
+    Jazari.customize(target: target, expected_revision: fresh.revision, topic: topic_for(fresh),
+                     description: realigned_description(fresh, record.recipe_id, prose, reworded),
+                     checklist: fresh.checklist + carried,
+                     origin: "shape-change:#{record.recipe_id}->#{target.recipe_id}")
+  end
+
+  def realigned_description(fresh, old_recipe_id, prose, reworded)
+    description = fresh.description.to_s.strip
+    return description if prose.blank? && reworded.empty?
+
+    notes = [ prose.presence, *reworded.map { |item| "- (was step `#{item[:id]}`) #{item[:text]}" } ].compact
+    "#{description}\n\n## Notes carried over from the previous runbook (#{old_recipe_id})\n" \
+      "Written for this app's earlier shape — check they still apply.\n\n#{notes.join("\n\n")}"
+  end
 
   def open_run
     existing = runs.where(finished_at: nil).order(id: :desc).first

@@ -738,6 +738,8 @@ class AppDeployer
   # no host port, so it cannot collide with the incumbent, and a failure means
   # nothing has been touched yet.
   def run_gated_migrations
+    return run_configured_migration if app.migrate_command.present?
+
     unless app.migrates?
       # NAG EVERY DEPLOY, don't just note it once.
       #
@@ -774,14 +776,73 @@ class AppDeployer
     true
   end
 
+  # The app's own migration command, in the same one-off container shape as the
+  # gate above, with the migration-only secrets in an env file of their own that
+  # exists only for this command. The post-deploy check stays: abort_if_pending
+  # after it, unless the app says it does not migrate the Rails way.
+  def run_configured_migration
+    menv = DeployEnv.new(app, server: app.server, deployment_id: deployment.id, migration: true)
+    started = Time.current
+    log "=== pre-swap migration: #{migration_scrubber.command(app.migrate_command)} (one-off container, incumbent untouched) ==="
+    unless menv.upload!(ssh)
+      record_migration(started, status: "failed", exit_code: nil, output: "could not write the migration env file")
+      return fail_with("could not write the migration env file to #{app.server.name} — nothing was migrated " \
+                       "and nothing was stopped")
+    end
+
+    words = Shellwords.split(app.migrate_command).map { |w| esc(w) }.join(" ")
+    command = migration_command(words, env: menv)
+    # Scrub the RAW command, then escape it for display: escaping first turns a
+    # secret like ab$cd into ab\$cd, which a literal-value scrub no longer matches.
+    shown = Shellwords.split(migration_scrubber.command(app.migrate_command)).map { |w| esc(w) }.join(" ")
+    log "> #{migration_command(shown, env: menv, redacted: true)}"
+    result = ssh.execute_with_status(command)
+    ok = result[:success]
+    output = migration_scrubber.scrub([ result[:output], result[:stderr] ].compact_blank.join("\n"))
+    log(ok ? output : "FAILED (exit #{result[:exit_code].inspect}): #{output}") if output.present? || !ok
+    record_migration(started, status: ok ? "succeeded" : "failed",
+                     exit_code: result[:exit_code] || (ok ? 0 : nil), output: output)
+    unless ok
+      return fail_with("pre-swap migration `#{migration_scrubber.command(app.migrate_command)}` failed — nothing was stopped, the " \
+                       "running release is untouched")
+    end
+    return true unless app.migrates?
+
+    return true if run(migration_command("bin/rails db:abort_if_pending_migrations"))
+
+    fail_with("pending migrations remain after `#{migration_scrubber.command(app.migrate_command)}` — nothing was stopped, the running " \
+              "release is untouched")
+  rescue DeployEnv::Unsupported => e
+    record_migration(started, status: "failed", exit_code: nil, output: e.message)
+    fail_with("#{e.message} Nothing was migrated or stopped.")
+  ensure
+    begin
+      menv&.remove!(ssh)
+    rescue StandardError => e
+      report_cleanup_failure("migration env file", e)
+    end
+  end
+
+  def migration_scrubber = @migration_scrubber ||= MigrationOutputScrubber.new(app, server: app.server)
+
+  def record_migration(started, status:, exit_code:, output:)
+    deployment.update!(migration: {
+      "command" => migration_scrubber.command(app.migrate_command), "image" => image_ref(release_tag), "server" => app.server&.name,
+      "status" => status, "exit_code" => exit_code, "output" => output.to_s.last(PreSwapMigration::OUTPUT_LIMIT),
+      "started_at" => started.iso8601, "finished_at" => Time.current.iso8601
+    })
+  end
+
   # `--rm` and no published port: it cannot collide with the incumbent, and it leaves
   # nothing behind. It carries the same env the release will, because a migration
   # needs the same DATABASE_URL the app will use — and the SAME image reference the
   # container start uses, so the schema is verified against the code that will serve.
-  def migration_command(command)
-    parts = [ "docker run --rm" ]
+  def migration_command(command, env: deploy_env, redacted: false)
+    # A configured migration carries a migrator credential, and a failing one
+    # prints it; the daemon keeps and forwards nothing (see PreSwapMigration).
+    parts = [ env.equal?(deploy_env) ? "docker run --rm" : "docker run --rm --log-driver none" ]
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
-    parts << deploy_env_flags
+    parts << env.flags(redacted: redacted)
     parts << "-e RAILS_ENV=production"
     parts << esc(image_ref(release_tag))
     parts << command

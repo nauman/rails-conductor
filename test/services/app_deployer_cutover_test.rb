@@ -25,7 +25,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     def execute_with_status(cmd)
       @commands << cmd
       failed = @fail_on && cmd.include?(@fail_on)
-      { success: !failed, output: output_for(cmd), stderr: failed ? "forced failure" : "" }
+      { success: !failed, exit_code: failed ? 5 : 0, output: output_for(cmd), stderr: failed ? "forced failure" : "" }
     end
 
     def output = @last_output.to_s
@@ -282,6 +282,87 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
                "no candidate should exist to discard"
     assert_not ssh.commands.any? { |c| c.include?("kamal-proxy deploy") }
     assert_not ssh.commands.any? { |c| c.match?(/docker stop oldcid999/) }
+  end
+
+  # The docker path already migrated from the new image before cutover. With a
+  # migrate_command it runs THAT, with migration-only secrets in their own env file
+  # — uploaded as file content, never in the command — and records the outcome.
+  test "a configured migrate_command runs in the pre-cutover container with migration-only secrets" do
+    @app.update!(migrate_command: "bin/migrate --all")
+    @app.migration_env_variables.create!(key: "MIGRATOR_DATABASE_URL", value: "postgres://owner:pw5555@db/x")
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    migrate = index_of(ssh, %r{docker run --rm --log-driver none .* shop:abc1234def bin/migrate --all})
+    candidate = index_of(ssh, /docker run -d --name app-#{@app.id}-r1/)
+    assert migrate, ssh.commands.inspect
+    assert migrate < candidate, "the migration must pass before anything is started"
+    refute(ssh.commands.any? { |c| c.include?("db:migrate") && !c.include?("abort_if") },
+           "the configured command replaces db:migrate")
+    assert(ssh.commands.any? { |c| c.include?("db:abort_if_pending_migrations") }, "the gate stays as the check")
+    refute_includes ssh.commands.join("\n"), "pw5555"
+    upload = ssh.uploads.find { |content, _, _| content.include?("MIGRATOR_DATABASE_URL=") }
+    assert upload, "migration-only secret must travel as file content"
+    assert_equal 0o600, upload[2]
+    assert(ssh.commands.any? { |c| c.match?(/rm -rf .*conductor-env-.*-migrate/) }, "the migration env file is removed")
+    assert_equal "succeeded", @deployment.reload.migration["status"]
+  end
+
+  # Audit round 2: a failing migration prints its connection string bare, with no
+  # KEY= in front, and assignment-based scrubbing cannot see it.
+  test "a bare secret in the migration's output is redacted from the log and the record" do
+    @app.update!(migrate_command: "bin/migrate")
+    @app.migration_env_variables.create!(key: "MIGRATOR_DATABASE_URL", value: "postgres://owner:pw4321@db/x")
+    ssh = FakeSsh.new(fail_on: "bin/migrate")
+    ssh.define_singleton_method(:output_for) { |cmd| cmd.include?("bin/migrate") ? "could not connect: postgres://owner:pw4321@db/x" : "" }
+    cutover(ssh)
+
+    refute_includes @deployment.reload.migration["output"], "pw4321"
+    refute_includes @deployment.log.to_s, "pw4321"
+  end
+
+  test "a secret pasted into the command is redacted before it is shell-escaped for the log" do
+    @app.migration_env_variables.create!(key: "MIGRATOR_TOKEN", value: "ab$cd9")
+    @app.update_columns(migrate_command: "bin/migrate --token ab$cd9")
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    refute_includes @deployment.reload.log.to_s, "ab\\$cd9"
+    refute_includes @deployment.log.to_s, "ab$cd9"
+  end
+
+  test "a secret spelled with shell escapes in the command is still redacted everywhere it is shown" do
+    @app.migration_env_variables.create!(key: "MIGRATOR_TOKEN", value: "release$token42")
+    @app.update_columns(migrate_command: 'bin/migrate --token release\\$token42')
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    log = @deployment.reload.log.to_s
+    refute_includes log, "token42"
+    refute_includes @deployment.migration["command"], "token42"
+  end
+
+  test "migration-only secrets are not in the release container's env file" do
+    @app.update!(migrate_command: "bin/migrate")
+    @app.env_variables.create!(key: "RUNTIME_SECRET", value: "rt", secret: true)
+    @app.migration_env_variables.create!(key: "MIGRATOR_DATABASE_URL", value: "postgres://owner:pw@db/x")
+    ssh = FakeSsh.new
+    cutover(ssh)
+
+    runtime_upload = ssh.uploads.find { |content, path, _| content.include?("RUNTIME_SECRET=") && !path.include?("-migrate") }
+    assert runtime_upload
+    refute_includes runtime_upload[0], "MIGRATOR_DATABASE_URL"
+  end
+
+  test "a failed configured migration stops before anything starts and records the failure" do
+    @app.update!(migrate_command: "bin/migrate")
+    ssh = FakeSsh.new(fail_on: "bin/migrate")
+    results = cutover(ssh)
+
+    assert_not results[:run_gated_migrations]
+    assert_not ssh.commands.any? { |c| c.match?(/docker run -d --name app-#{@app.id}-r1/) }
+    assert_equal "failed", @deployment.reload.migration["status"]
+    assert_equal 5, @deployment.migration["exit_code"]
   end
 
   test "requested seeds run in the candidate and are recorded before cutover" do

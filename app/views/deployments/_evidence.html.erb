@@ -1,0 +1,40 @@
+<%# What this deploy proved, beside what it logged: the pre-swap migration's outcome
+    and the post-deploy verification. Neither is shown when it did not happen —
+    an absent check is not a passed one, and the page must not suggest otherwise. %>
+<% migration = deployment.migration %>
+<% verification = deployment.verification %>
+<% if migration.present? || verification.present? || deployment.succeeded? %>
+  <section class="max-w-7xl mx-auto px-4 pt-8 grid gap-4 md:grid-cols-2">
+    <% if migration.present? %>
+      <%= render layout: "shared/panel", locals: { title: "Pre-swap migration", meta: migration["status"] } do %>
+        <dl class="p-4 space-y-2 text-sm">
+          <div><dt class="font-mono text-2xs uppercase tracking-label text-muted">Command</dt><dd class="font-mono text-body"><%= migration["command"] %></dd></div>
+          <div><dt class="font-mono text-2xs uppercase tracking-label text-muted">Image</dt><dd class="font-mono text-body break-all"><%= migration["image"] %></dd></div>
+          <div><dt class="font-mono text-2xs uppercase tracking-label text-muted">Exit code</dt><dd class="font-mono text-body"><%= migration["exit_code"].inspect %></dd></div>
+        </dl>
+        <% if migration["output"].present? %>
+          <pre class="max-h-64 overflow-auto border-t border-border bg-fill p-4 font-mono text-2xs text-body whitespace-pre-wrap"><%= migration["output"] %></pre>
+        <% end %>
+      <% end %>
+    <% end %>
+
+    <% if deployment.succeeded? %>
+      <%= render layout: "shared/panel",
+            locals: { title: "Verification",
+                      meta: verification.nil? ? "pending" : (verification["passed"] ? "verified" : "not verified") } do %>
+        <% if verification.nil? %>
+          <p class="p-4 text-sm text-muted">Running: running commit vs target, cache-busted health check, registry privacy.</p>
+        <% else %>
+          <ul class="divide-y divide-border">
+            <% Array(verification["checks"]).each do |check| %>
+              <li class="flex items-start gap-3 px-4 py-2 text-sm">
+                <span class="font-mono text-2xs uppercase tracking-label <%= check["status"] == "pass" ? "text-primary" : (check["status"] == "skip" ? "text-muted" : "text-danger-deep") %>"><%= check["status"] %></span>
+                <span><span class="font-medium text-ink"><%= check["key"].to_s.humanize %></span> — <span class="text-body"><%= check["detail"] %></span></span>
+              </li>
+            <% end %>
+          </ul>
+        <% end %>
+      <% end %>
+    <% end %>
+  </section>
+<% end %>
