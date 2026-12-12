@@ -34,6 +34,26 @@ module NoRealSshInTests
 end
 Net::SSH.singleton_class.prepend(NoRealSshInTests)
 
+# The same rule for the container registry. Every Kamal deploy asks one who can
+# read the image (ImageVisibilityGate), so without this every deployer test would
+# dial docker.io. The prober already answers "unknown" to a refused connection —
+# which warns and lets the deploy go on — so refusing instantly changes no test's
+# behaviour. A test that is ABOUT the answer injects one (`http:` on
+# RegistryVisibility, or `RegistryVisibility.stub(:new, …)`).
+module NoRealRegistryInTests
+  REFUSED = Object.new.tap do |refused|
+    def refused.start(host, *, **)
+      raise Errno::ECONNREFUSED, "the test suite refused a real registry connection to #{host} — " \
+                                 "inject a fake (http:) instead of relying on a live connect failing"
+    end
+  end
+
+  def initialize(app, http: nil, **)
+    super(app, http: http || REFUSED, **)
+  end
+end
+RegistryVisibility.prepend(NoRealRegistryInTests)
+
 module ActiveSupport
   class TestCase
     # Run tests in parallel. The pg gem segfaults in forked workers on macOS, so

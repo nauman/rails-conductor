@@ -168,6 +168,18 @@ class App < ApplicationRecord
                    ci_refused_detail: detail.to_s.presence)
   end
 
+  # The registry's latest answer to "who can read this image?", kept so the app
+  # page can show it without asking again. Written by the deploy that asked —
+  # see ImageVisibilityGate — and it names the repository it is about, because a
+  # verdict outlives the namespace it was given for.
+  def record_image_visibility!(result)
+    update_columns(image_visibility: {
+      "status" => result.status.to_s, "registry" => result.registry,
+      "repository" => result.repository, "detail" => result.detail,
+      "checked_at" => Time.current.iso8601
+    })
+  end
+
   # Cleared on success, or the record becomes its own stale fact (ADR 0010): a fault
   # fixed weeks ago still reading as current.
   def clear_ci_refusal!
@@ -738,9 +750,7 @@ class App < ApplicationRecord
     existing = deployments.in_progress.order(created_at: :desc).first
     return [ existing, :already_running, nil ] if existing
 
-    # The deploy is the moment the image gets pushed, so it is the moment worth
-    # paying a registry round trip to ask who will be able to read it.
-    preflight = DeployPreflight.new(self, visibility: RegistryVisibility.new(self)).check
+    preflight = DeployPreflight.new(self).check
     blockers_json = preflight.blocked? ? preflight_blockers_json(preflight) : nil
 
     if preflight.blocked? && !force
