@@ -75,7 +75,7 @@
               container.scrollTop = container.scrollHeight;
             }
 
-            if (data.type === "status" && (data.status === "succeeded" || data.status === "failed")) {
+            if (data.type === "status" && ["succeeded", "failed", "blocked"].includes(data.status)) {
               if (indicator) indicator.textContent = "Completed";
               sub.unsubscribe();
               setTimeout(function() { window.location.reload(); }, 1000);
