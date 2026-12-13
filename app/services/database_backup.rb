@@ -179,6 +179,12 @@ class DatabaseBackup
     derived = app&.derived_database_url(server: backup.server || app&.server)
     return derived if derived.present?
 
+    # A DATABASE_URL stored in Conductor is the app's own word for where its data
+    # is, and it holds while the app is stopped, when the container probes below
+    # find nothing.
+    stored = app&.env_hash&.dig("DATABASE_URL").to_s.strip
+    return stored if stored.start_with?("postgres")
+
     container = dump_source_container(app)
     return nil unless container
 

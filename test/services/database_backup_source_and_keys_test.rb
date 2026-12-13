@@ -68,6 +68,17 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     refute_includes cmd, "docker exec"
   end
 
+  test "a stopped app's DATABASE_URL stored in Conductor beats a leftover accessory" do
+    kamal = app("stored", "kamal")
+    svc = kamal.kamal_service_candidates.first
+    kamal.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@new-pg:5432/stored", secret: true)
+
+    cmd = dump_command(kamal, running: [ "#{svc}-postgres" ])
+
+    assert_includes cmd, "new-pg:5432/stored"
+    refute_includes cmd, "docker exec"
+  end
+
   test "a containerised app with no database source never falls back to the host's postgres" do
     assert_nil dump_command(app("quiet", "kamal"))
     assert_nil dump_command(app("memo", "docker"))

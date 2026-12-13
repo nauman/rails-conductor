@@ -44,6 +44,14 @@ class BackupConfigToolTest < ActiveSupport::TestCase
     assert @backup.reload.enabled
   end
 
+  test "enabled=true on an enabled backup keeps a due run due" do
+    due = 1.hour.ago.change(usec: 0)
+    @backup.update_column(:next_run_at, due)
+
+    assert call(enabled: true).success?
+    assert_equal due, @backup.reload.next_run_at
+  end
+
   test "credential_id repoints the backup to a storage credential with S3 keys" do
     assert call(credential_id: @keys.id).success?
     assert_equal @keys, @backup.reload.credential

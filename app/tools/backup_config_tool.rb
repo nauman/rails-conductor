@@ -39,10 +39,9 @@ class BackupConfigTool
     if changes.any?
       Backup.transaction do
         backups.each do |backup|
-          backup.assign_attributes(changes)
-          backup.next_run_at = nil if changes[:enabled] == false
-          backup.save!
-          backup.calculate_next_run if changes[:enabled] && backup.respond_to?(:calculate_next_run)
+          # Backup's after_save recalculates next_run_at only when `enabled`
+          # actually changes, so re-enabling an enabled backup keeps a due run due.
+          backup.update!(changes)
         end
       end
     end
