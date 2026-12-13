@@ -375,6 +375,21 @@ class App < ApplicationRecord
   # unused host port.
   def published_port = port.presence
 
+  # Where a docker release publishes its port on the host.
+  #
+  # An app WITH a domain is served through its edge, and the published port is
+  # how a host Caddy reaches it, so it keeps the all-interface bind. An app with
+  # NO domain has no edge: nothing outside the box should reach it, and Docker
+  # writes its own iptables rules AHEAD of ufw, so an all-interface publish would
+  # expose it to the internet whatever the firewall says. Bind it to loopback, or
+  # publish nothing when it has no port (reachable on the docker network only).
+  def host_port_flags
+    return [ "-p #{published_port}:#{runtime_port}" ] if domain.present?
+    return [] if published_port.blank?
+
+    [ "-p 127.0.0.1:#{published_port}:#{runtime_port}" ]
+  end
+
   # The provisioned dedicated database backing this app ON a given server
   # (dedicated mode). Server-scoped because during a transfer the app has a
   # dedicated DB on BOTH the source and target box (same container name), so the

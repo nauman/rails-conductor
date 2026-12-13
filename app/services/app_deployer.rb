@@ -363,9 +363,9 @@ class AppDeployer
       "--label role=web",
       "--label destination=production",
       "--label conductor.infra_revision=#{app.infra_revision}",
-      "--label conductor.release=#{Shellwords.escape(release_tag)}",
-      "-p #{published_port}:#{runtime_port}"
+      "--label conductor.release=#{Shellwords.escape(release_tag)}"
     ]
+    prefix.concat(app.host_port_flags)
     # Join the shared docker network so a container-name DB host (conductor-postgres)
     # resolves — without it the app lands on the default bridge and crash-loops on
     # `could not translate host name`.
@@ -560,6 +560,16 @@ class AppDeployer
     discard_candidate("candidate never became healthy")
   end
 
+  # A private app with no host port is reached on the docker network, by the
+  # container's IP, the same way a candidate is.
+  def stop_first_health_url
+    return "http://localhost:#{app.published_port}#{app.health_check_path}" if app.published_port.present?
+
+    run("docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' #{Shellwords.escape(app.container_name)}")
+    ip = ssh.output.to_s.split.first
+    ip.present? ? "http://#{ip}:#{app.runtime_port}#{app.health_check_path}" : nil
+  end
+
   def candidate_health_url
     port = app.runtime_port
     return "http://127.0.0.1:#{candidate_host_port}#{app.health_check_path}" unless proxy_targets_container?
@@ -692,8 +702,8 @@ class AppDeployer
 
   def health_check
     return true if app.health_check_path.blank?
-
-    url = "http://localhost:#{app.published_port}#{app.health_check_path}"
+    url = stop_first_health_url
+    return fail_step("could not resolve the container's address for the health check") if url.nil?
 
     # Wait for container to be ready (max 60 seconds)
     log "Waiting for health check at #{url}"
