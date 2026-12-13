@@ -60,26 +60,48 @@ class SetRegistryCredentialTool
     username = given if username.blank?
     return Result.fail("#{source.name} has no KAMAL_REGISTRY_USERNAME; pass username") if username.blank?
 
-    server = Credential.registry_host(source.registry_server)
-    if input["registry_server"].present? && Credential.registry_host(input["registry_server"]) != server
-      return Result.fail("#{source.name}'s login is for #{server}, not #{Credential.registry_host(input['registry_server'])}")
-    end
+    server, err = source_registry(source, env, input["registry_server"])
+    return Result.fail(err) if err
 
     store(org, server, username, password, adopted_from: source.name)
+  end
+
+  # [registry_host, error]. The token is only good for the registry it was issued by.
+  # A self-describing app's registry is the one Conductor writes (KamalConfig), and an
+  # explicit KAMAL_REGISTRY_SERVER names it. A grandfathered app's registry lives in its
+  # repository's deploy.yml, which Conductor does not read: the default (docker.io) is a
+  # guess there, so the operator must name the server rather than let a GHCR token
+  # overwrite the organization's Docker Hub login.
+  def source_registry(source, env, requested)
+    requested = Credential.registry_host(requested) if requested.present?
+    known = Credential.registry_host(source.registry_server) if source.self_describing? || env["KAMAL_REGISTRY_SERVER"].present?
+
+    if known && requested && known != requested
+      return [ nil, "#{source.name}'s login is for #{known}, not #{requested}" ]
+    end
+    server = known || requested
+    return [ nil, "#{source.name} is grandfathered and sets no KAMAL_REGISTRY_SERVER, so its registry is in its repository; " \
+                  "pass registry_server to say which registry its login is for" ] unless server
+
+    [ server, nil ]
   end
 
   # [source_app, organization, error]. The source must be an app the actor may see,
   # and in the organization being configured: one org's token never becomes another's.
   def adoption_source(input)
     ref = input["adopt_from_app"].to_s.strip
-    key = ref.match?(/\A\d+\z/) ? "app_id" : "app_name"
-    source = find_app(key => ref)
+    lookup = ref.match?(/\A\d+\z/) ? { id: ref } : { name: ref }
 
     if input["organization_id"].present? || input["organization_slug"].present?
       org, err = resolve_organization(input)
       return [ nil, nil, err ] unless org
-      return [ nil, nil, "App #{ref} is not in organization #{org.name}" ] unless source && source.organization_id == org.id
+      # App names are unique only within an organization: look in this one.
+      source = visible_apps.where(organization_id: org.id).find_by(lookup)
+      return [ nil, nil, "App #{ref} is not in organization #{org.name}" ] unless source
     else
+      matches = visible_apps.where(lookup).limit(2).to_a
+      return [ nil, nil, "More than one app is named #{ref}; pass organization_id or the app id" ] if matches.size > 1
+      source = matches.first
       return [ nil, nil, "App not found: #{ref}" ] unless source
       org = source.organization
       return [ nil, nil, "App #{ref} has no organization" ] unless org

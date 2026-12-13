@@ -264,4 +264,40 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     refute result.success?
     assert_nil @org.registry_credential_for("docker.io")
   end
+
+  test "a grandfathered source with no registry named is refused: its registry is in its repo" do
+    give_source_login
+    @app.update_column(:self_describing, false)
+
+    result = adopt("Appone")
+    refute result.success?
+    assert_match(/pass registry_server/, result.error)
+    assert_nil @org.registry_credential_for("docker.io")
+
+    assert adopt("Appone", registry_server: "ghcr.io").success?
+    assert_equal "kept-token", @org.registry_credential_for("ghcr.io").api_secret
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "a source whose registry is known cannot be stored under another registry" do
+    give_source_login
+    result = adopt("Appone", registry_server: "ghcr.io")
+    refute result.success?
+    assert_nil @org.registry_credential_for("ghcr.io")
+  end
+
+  test "an admin naming the organization finds its app even when another org has the same name" do
+    give_source_login
+    @user.update!(admin: true)
+    stranger = User.create!(email: "twin@example.com")
+    other_org = Organization.create_for(stranger, name: "Twin")
+    other_server = other_org.servers.create!(name: "twin", status: "online", ip_address: "192.0.2.30")
+    other_org.apps.create!(name: "Appone", slug: "appone-twin", server: other_server, deploy_method: "kamal")
+
+    result = adopt("Appone", organization_id: @org.id)
+    assert result.success?, result.error
+    assert_equal "kept-token", @org.registry_credential_for("docker.io").api_secret
+
+    refute adopt("Appone").success?, "an ambiguous name with no organization must not pick one"
+  end
 end
