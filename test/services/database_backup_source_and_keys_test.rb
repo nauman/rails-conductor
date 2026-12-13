@@ -108,6 +108,17 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     assert_nil DatabaseBackup.new(backup_for(kamal)).send(:resolve_database_url, ssh)
   end
 
+  test "a running app whose DSN cannot be read is not dumped from an accessory" do
+    kamal = app("busy", "kamal")
+    svc = kamal.kamal_service_candidates.first
+    kamal.define_singleton_method(:derived_database_url) { |*| nil }
+    ssh = ssh_with([ "#{svc}-postgres" ])
+    plain = ssh.method(:execute)
+    ssh.define_singleton_method(:execute) { |cmd| cmd.start_with?("echo ") ? (@o = "c0ffee\n"; true) : plain.call(cmd) }
+
+    assert_nil DatabaseBackup.new(backup_for(kamal)).send(:build_dump_command, ssh, "/tmp/x.sql.gz")
+  end
+
   test "a containerised app with no database source never falls back to the host's postgres" do
     assert_nil dump_command(app("quiet", "kamal"))
     assert_nil dump_command(app("memo", "docker"))

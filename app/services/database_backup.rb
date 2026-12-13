@@ -180,10 +180,11 @@ class DatabaseBackup
     return derived if derived.present?
 
     container = dump_source_container(app)
+    @app_container_running = container.present? && container_running?(ssh, container)
     # A running container is the only authority on what it uses: when it cannot
     # say, the backup fails rather than guess from the stored value, which may be
     # a set_env not yet deployed. The stored value speaks only for a stopped app.
-    return stored_database_url(app) unless container && container_running?(ssh, container)
+    return stored_database_url(app) unless @app_container_running
 
     live_database_url(ssh, container)
   end
@@ -246,7 +247,9 @@ class DatabaseBackup
     # its kamal postgres accessory. Never before the DSN, because an app that
     # moved databases can leave its old accessory running, and dumping that would
     # report success while protecting none of the current data.
-    accessory = url.blank? ? accessory_db_container(ssh, app) : nil
+    # And only for a STOPPED app: a running one whose DSN could not be read
+    # fails rather than guess.
+    accessory = url.blank? && !@app_container_running ? accessory_db_container(ssh, app) : nil
     if accessory
       %(docker exec #{esc(accessory)} sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}"' | gzip > #{output_path})
     elsif url.present? && net.present?
