@@ -304,4 +304,146 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
 
     refute adopt("Appone").success?, "an ambiguous name with no organization must not pick one"
   end
+
+  # apply_to_app: a grandfathered app cannot inherit (its registry is in its repo), so
+  # Conductor copies the organization's stored login into the app's own variable.
+  def grandfathered(name = "Legacy", slug = "legacy")
+    @org.apps.create!(name: name, slug: slug, server: @server, deploy_method: "kamal").tap do |app|
+      app.update_column(:self_describing, false)
+    end
+  end
+
+  def apply(ref, **extra)
+    ConductorAppConfigTool.new(user: @user).call({ "action" => "set_registry", "apply_to_app" => ref }.merge(extra.stringify_keys))
+  end
+
+  test "apply_to_app writes the organization's login into a grandfathered app's own password, as a secret" do
+    store(password: "org-token-q7")
+    legacy = grandfathered
+    legacy.env_variables.create!(key: "KAMAL_REGISTRY_USERNAME", value: "hub-user")
+    legacy.env_variables.create!(key: "KAMAL_REGISTRY_PASSWORD", value: "expired", secret: true)
+
+    result = apply("Legacy", registry_server: "docker.io")
+
+    assert result.success?, result.error
+    var = legacy.reload.env_variables.find_by(key: "KAMAL_REGISTRY_PASSWORD")
+    assert_equal "org-token-q7", var.value
+    assert var.secret
+    assert_equal "Legacy", result.value[:applied_to]
+    assert_equal "org-token-q7", legacy.deploy_env_pairs.to_h["KAMAL_REGISTRY_PASSWORD"]
+  end
+
+  test "the applied secret is in neither the reply nor the McpCall audit record" do
+    store(password: "org-token-q7")
+    grandfathered
+    input = { "action" => "set_registry", "apply_to_app" => "Legacy", "registry_server" => "docker.io" }
+    result = ConductorAppConfigTool.new(user: @user).call(input)
+    assert result.success?, result.error
+
+    refute_includes result.value.except(:_organization).to_json, "org-token-q7"
+    call = McpCall.record(tool_name: "conductor_app_config", arguments: input, result: result,
+                          duration_ms: 1, user: @user, organization: @org)
+    refute_includes call.reload.attributes.to_json, "org-token-q7"
+  end
+
+  test "a grandfathered app with no registry named is refused: its registry is in its repo" do
+    store
+    legacy = grandfathered
+
+    result = apply("Legacy")
+    refute result.success?
+    assert_match(/pass registry_server/, result.error)
+    refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+
+    refute apply("Legacy", registry_server: "").success?
+  end
+
+  test "an app that sets KAMAL_REGISTRY_SERVER needs no registry_server, and a conflicting one is refused" do
+    store
+    legacy = grandfathered
+    legacy.env_variables.create!(key: "KAMAL_REGISTRY_SERVER", value: "docker.io")
+
+    refute apply("Legacy", registry_server: "ghcr.io").success?
+    assert apply("Legacy").success?
+  end
+
+  test "no stored login for the app's registry is refused" do
+    store
+    legacy = grandfathered
+
+    result = apply("Legacy", registry_server: "ghcr.io")
+    refute result.success?
+    assert_match(/no complete stored registry login .username and password. for ghcr.io/, result.error)
+    refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+  end
+
+  test "an app that logs in as a different user is refused: the token would not log it in" do
+    store
+    legacy = grandfathered
+    legacy.env_variables.create!(key: "KAMAL_REGISTRY_USERNAME", value: "someone-else")
+
+    refute apply("Legacy", registry_server: "docker.io").success?
+    refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+  end
+
+  test "a self-describing app is refused: it inherits already" do
+    store
+    result = apply("Appone")
+    refute result.success?
+    assert_match(/inherits/, result.error)
+    refute @app.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+  end
+
+  test "another organization's app cannot receive this organization's login" do
+    store
+    stranger = User.create!(email: "far@example.com")
+    other_org = Organization.create_for(stranger, name: "Faraway")
+    other_server = other_org.servers.create!(name: "far", status: "online", ip_address: "192.0.2.40")
+    foreign = other_org.apps.create!(name: "Foreign", slug: "foreign-far", server: other_server, deploy_method: "kamal")
+    foreign.update_column(:self_describing, false)
+
+    refute apply("Foreign", registry_server: "docker.io").success?
+
+    @user.update!(admin: true)
+    result = apply("Foreign", registry_server: "docker.io", organization_id: @org.id)
+    refute result.success?
+    assert_match(/not in organization/, result.error)
+    refute foreign.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+  end
+
+  test "apply_to_app refuses a username, a password, or adopt_from_app alongside it" do
+    store
+    grandfathered
+    refute apply("Legacy", registry_server: "docker.io", password: "typed").success?
+    refute apply("Legacy", registry_server: "docker.io", username: "hub-user").success?
+    refute apply("Legacy", registry_server: "docker.io", adopt_from_app: "Appone").success?
+  end
+
+  test "an app with no registry username gets the organization's username with the password" do
+    store
+    legacy = grandfathered
+
+    assert apply("Legacy", registry_server: "docker.io").success?
+    env = legacy.reload.env_hash
+    assert_equal "hub-user", env["KAMAL_REGISTRY_USERNAME"]
+    assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
+  end
+
+  test "apply_to_app records the registry host, so a later image lookup sends the login only there" do
+    store
+    legacy = grandfathered
+    assert apply("Legacy", registry_server: "docker.io").success?
+
+    assert_equal "docker.io", legacy.reload.env_hash["KAMAL_REGISTRY_SERVER"]
+    assert_equal "docker.io", Credential.registry_host(legacy.registry_env["KAMAL_REGISTRY_SERVER"])
+  end
+
+  test "a stored login with no username is refused rather than installed half" do
+    store
+    @org.registry_credential_for("docker.io").update_column(:api_key, "")
+    legacy = grandfathered
+
+    refute apply("Legacy", registry_server: "docker.io").success?
+    refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
+  end
 end
