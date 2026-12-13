@@ -79,6 +79,19 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     refute_includes cmd, "docker exec"
   end
 
+  test "a running app's live DSN beats a stored DATABASE_URL not yet deployed" do
+    kamal = app("live", "kamal")
+    kamal.define_singleton_method(:derived_database_url) { |*| nil }
+    kamal.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@next-pg:5432/live", secret: true)
+    ssh = Object.new
+    ssh.define_singleton_method(:execute) { |cmd| @o = cmd.include?("printenv DATABASE_URL") ? "postgres://u:p@old-pg:5432/live\n" : ""; true }
+    ssh.define_singleton_method(:output) { @o }
+
+    url = DatabaseBackup.new(backup_for(kamal)).send(:resolve_database_url, ssh)
+
+    assert_equal "postgres://u:p@old-pg:5432/live", url
+  end
+
   test "a containerised app with no database source never falls back to the host's postgres" do
     assert_nil dump_command(app("quiet", "kamal"))
     assert_nil dump_command(app("memo", "docker"))

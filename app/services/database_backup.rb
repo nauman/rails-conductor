@@ -179,12 +179,12 @@ class DatabaseBackup
     derived = app&.derived_database_url(server: backup.server || app&.server)
     return derived if derived.present?
 
-    # A DATABASE_URL stored in Conductor is the app's own word for where its data
-    # is, and it holds while the app is stopped, when the container probes below
-    # find nothing.
-    stored = app&.env_hash&.dig("DATABASE_URL").to_s.strip
-    return stored if stored.start_with?("postgres")
+    live_database_url(ssh, app).presence || stored_database_url(app)
+  end
 
+  # What the RUNNING container uses. It wins over the stored value, which may be
+  # a set_env not yet deployed.
+  def live_database_url(ssh, app)
     container = dump_source_container(app)
     return nil unless container
 
@@ -194,6 +194,13 @@ class DatabaseBackup
 
     ssh.execute("docker exec #{container} #{RAILS_DSN_PROBE}")
     ssh.output.to_s[/CONDUCTOR_DSN=(\S+)/, 1]
+  end
+
+  # A DATABASE_URL stored in Conductor: the app's own word for where its data is
+  # while it is stopped and no container can be asked.
+  def stored_database_url(app)
+    stored = app&.env_hash&.dig("DATABASE_URL").to_s.strip
+    stored.start_with?("postgres") ? stored : nil
   end
 
   # Build the dump command, most-reliable source first:
