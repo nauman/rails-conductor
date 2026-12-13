@@ -363,9 +363,9 @@ class AppDeployer
       "--label role=web",
       "--label destination=production",
       "--label conductor.infra_revision=#{app.infra_revision}",
-      "--label conductor.release=#{Shellwords.escape(release_tag)}",
-      "-p #{published_port}:#{runtime_port}"
+      "--label conductor.release=#{Shellwords.escape(release_tag)}"
     ]
+    prefix.concat(app.host_port_flags)
     # Join the shared docker network so a container-name DB host (conductor-postgres)
     # resolves — without it the app lands on the default bridge and crash-loops on
     # `could not translate host name`.
@@ -692,6 +692,10 @@ class AppDeployer
 
   def health_check
     return true if app.health_check_path.blank?
+    if app.published_port.blank?
+      log "No host port published (private app on the docker network) — skipping the HTTP health check"
+      return true
+    end
 
     url = "http://localhost:#{app.published_port}#{app.health_check_path}"
 

@@ -136,7 +136,6 @@ class DockerRollback
   end
 
   def run_command(version)
-    published_port = app.published_port
     runtime_port = app.runtime_port
     parts = [
       "docker run -d",
@@ -146,9 +145,8 @@ class DockerRollback
       "--label role=web",
       "--label destination=production",
       "--label conductor.infra_revision=#{app.infra_revision}",
-      "--label conductor.release=#{esc(version)}",
-      "-p #{published_port}:#{runtime_port}"
-    ]
+      "--label conductor.release=#{esc(version)}"
+    ] + app.host_port_flags
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
     parts += [ "-e PORT=#{runtime_port}", "-e RAILS_ENV=production", "-e RAILS_LOG_TO_STDOUT=true" ]
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")
