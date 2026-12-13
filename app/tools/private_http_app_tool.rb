@@ -23,16 +23,15 @@ class PrivateHttpAppTool
   # 512 in dash, so the limit is set in KiB: at most this, at least half of it.
   # Only MAX_OUTPUT bytes come back.
   MAX_DOWNLOAD = 10 * 1024 * 1024
-  DEFAULT_TIMEOUT = 60
-  # Below Conductor's proxy response_timeout (120s) with room for SSH, so a
-  # caller never sees a 504 while a POST is still running.
-  # Deadlines, end to end, under the proxy's 120s: the upload gets
-  # UPLOAD_DEADLINE; the run gets the curl timeout + PREFLIGHT_TIMEOUT +
-  # RUN_SLACK (SSH connect and reporting). 15 + 75 + 8 + 15 = 113.
-  MAX_TIMEOUT = 75
-  UPLOAD_DEADLINE = 15
-  RUN_SLACK = 15
-  CLEANUP_DEADLINE = 5
+  # The whole call fits inside the shortest timeout on Conductor's own request
+  # path: Thruster's HTTP_WRITE_TIMEOUT (30s by default; kamal-proxy allows
+  # 120s). It also keeps one of Conductor's six request slots from being held
+  # long. Upload + preflight + run slack + curl: 4 + 3 + 4 + 15 = 26s.
+  DEFAULT_TIMEOUT = 12
+  MAX_TIMEOUT = 15
+  UPLOAD_DEADLINE = 4
+  RUN_SLACK = 4
+  CLEANUP_DEADLINE = 3
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
   NO_TOOLS = 92
@@ -43,7 +42,7 @@ class PrivateHttpAppTool
   # Everything the script runs besides curl; checked before the request goes out.
   TOOLS = %w[curl base64 head tr wc mktemp grep timeout docker].freeze
   # Seconds the whole docker preflight may take, however many containers match.
-  PREFLIGHT_TIMEOUT = 8
+  PREFLIGHT_TIMEOUT = 3
   # SshConnection errors that can only happen before a session exists. A
   # timeout is NOT here: it can fire after curl has sent the request.
   SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Could not resolve hostname|No SSH key|No IP address)/
@@ -236,7 +235,7 @@ class PrivateHttpAppTool
       "own=$(timeout #{PREFLIGHT_TIMEOUT} sh -c '#{preflight(app)}')",
       "case \"$own\" in",
       "  yes) ;;",
-      "  none) echo 'no running container of #{app.resource_key} publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP} ;;",
+      "  none) echo 'no running container of #{app.resource_key} (infra revision #{app.infra_revision.to_i}) publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP} ;;",
       "  *) echo 'docker could not be inspected in time; nothing was sent' >&2; exit #{INSPECT_FAILED} ;;",
       "esac",
       "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
@@ -268,31 +267,42 @@ class PrivateHttpAppTool
   # An abandoned worker is not left to live forever: it runs under its own
   # Timeout of `seconds + WORKER_GRACE`, and if it finishes late it runs
   # `on_late` (cleanup for work the caller has given up on).
-  WORKER_GRACE = 30
+  WORKER_GRACE = 10
 
   def within(seconds, on_late: nil)
     late = false
+    done = false
     lock = Mutex.new
     worker = Thread.new do
       Thread.current.report_on_exception = false
-      value = Timeout.timeout(seconds + WORKER_GRACE) { yield }
-      run_late = lock.synchronize { late }
-      on_late&.call if run_late
-      value
+      begin
+        Timeout.timeout(seconds + WORKER_GRACE) { yield }
+      ensure
+        # However the work ended (done, raised, timed out): if the caller had
+        # already given up on it, clean up, under its own bound. Reading `late`
+        # and setting `done` together closes the race with the caller.
+        gave_up = lock.synchronize { done = true; late }
+        if on_late && gave_up
+          begin
+            Timeout.timeout(CLEANUP_DEADLINE) { on_late.call }
+          rescue StandardError, Timeout::Error
+            nil
+          end
+        end
+      end
     end
     return worker.value if worker.join(seconds)
 
-    finished = lock.synchronize do
-      late = true
-      !worker.alive?
-    end
+    finished = lock.synchronize { late = true unless done; done }
     # It finished between the join and the flag: a result in time after all.
     finished ? worker.value : :deadline
   rescue StandardError
     nil
   end
 
-  # Does a running container labelled service=<resource key> publish
+  # Does a running container labelled service=<resource key>, built for the
+  # app's CURRENT infra revision (an older one may still run, wired to the old
+  # database or shape), publish
   # 127.0.0.1:<port> over TCP? Prints yes, none, or failed (docker could not be
   # asked); nothing at all if the timeout cut it off. Run under one timeout by the
   # caller, inside single quotes, so it holds no single quote.
@@ -301,7 +311,8 @@ class PrivateHttpAppTool
     key = app.resource_key.to_s
     raise ArgumentError, "unexpected resource key #{key}" unless key.match?(/\A[a-z0-9-]+\z/)
 
-    "ids=$(docker ps -q -f label=service=#{key}) || { echo failed; exit 0; }; " \
+    "ids=$(docker ps -q -f label=service=#{key} -f label=conductor.infra_revision=#{app.infra_revision.to_i}) " \
+      "|| { echo failed; exit 0; }; " \
       "for cid in $ids; do " \
       "m=$(docker port \"$cid\") || { echo failed; exit 0; }; " \
       "printf \"%s\\n\" \"$m\" | grep -q \"^[0-9]*/tcp -> 127[.]0[.]0[.]1:#{port}\\$\" && { echo yes; exit 0; }; " \

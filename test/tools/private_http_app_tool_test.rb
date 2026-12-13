@@ -461,7 +461,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   # A bin dir with a fake curl that records its args and body file, runs
   # `write` (shell) to produce the response into -o, and prints `status`; plus
   # links to the real tools the script needs, except those in `without`.
-  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil, docker_fails: false)
+  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil, docker_fails: false, revision: nil)
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
     %w[sh mktemp rm head printf wc tr base64 cat grep].each do |name|
@@ -475,7 +475,8 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
         #!/bin/sh
         #{docker_fails ? 'echo "Cannot connect to the Docker daemon" >&2; exit 1' : ':'}
         case "$1" in
-          ps) [ "$4" = "label=service=#{service}" ] && echo cid123; exit 0 ;; # no match is still success
+          ps) [ "$4 $6" = "label=service=#{service} label=conductor.infra_revision=#{revision || @script_app.infra_revision.to_i}" ] && echo cid123
+              exit 0 ;; # no match is still success
           port) [ "$2" = cid123 ] && echo '#{published.include?("/") ? published : "8080/tcp -> #{published}"}' ;;
         esac
       SH
@@ -610,6 +611,25 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "executed: a container from an older infra revision is never called" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      stale = @script_app.infra_revision.to_i - 1
+      _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, revision: stale) })
+      assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
+      assert_match(/infra revision/, err)
+      refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
+  test "within: a late worker that then times out still cleans up" do
+    cleaned = Queue.new
+    stub_const(PrivateHttpAppTool, :WORKER_GRACE, 0.2) do
+      assert_equal :deadline, tool.send(:within, 0.1, on_late: -> { cleaned << :late }) { sleep 5 }
+      assert_equal :late, Timeout.timeout(2) { cleaned.pop }
+    end
+  end
+
   test "executed: a UDP-only mapping on the port does not count" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     in_a_sandbox do |dir|
@@ -632,7 +652,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, published: "127.0.0.1:5432") })
       assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
-      assert_match(/no running container of app-\d+ publishes/, err)
+      assert_match(/no running container of app-\d+ \(infra revision \d+\) publishes/, err)
       refute File.exist?("#{dir}/curl-args")
       refute File.exist?(@request_file), "the request file is deleted even when nothing is sent"
     end
@@ -661,8 +681,8 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   end
 
   test "timeout is capped below the proxy budget" do
-    assert_includes script_for("path" => "/", "timeout" => 500), "-m 75 "
-    assert_includes script_for("path" => "/"), "-m 60 "
+    assert_includes script_for("path" => "/", "timeout" => 500), "-m 15 "
+    assert_includes script_for("path" => "/"), "-m 12 "
   end
 
   test "is operator-level and not read-only" do
