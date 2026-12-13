@@ -58,6 +58,16 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     assert_includes dump_command(kamal, running: [ "ledger-db", "#{svc}-postgres" ]), "docker exec ledger-db"
   end
 
+  test "an app that names its own database is dumped from that, not a leftover accessory" do
+    kamal = app("moved", "kamal")
+    svc = kamal.kamal_service_candidates.first
+    kamal.define_singleton_method(:derived_database_url) { |*| "postgres://u:p@shared-pg:5432/moved" }
+    cmd = DatabaseBackup.new(backup_for(kamal)).send(:build_dump_command, ssh_with([ "#{svc}-postgres" ]), "/tmp/x.sql.gz")
+
+    assert_includes cmd, "shared-pg:5432/moved"
+    refute_includes cmd, "docker exec"
+  end
+
   test "a containerised app with no database source never falls back to the host's postgres" do
     assert_nil dump_command(app("quiet", "kamal"))
     assert_nil dump_command(app("memo", "docker"))

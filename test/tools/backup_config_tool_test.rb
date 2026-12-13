@@ -9,7 +9,7 @@ class BackupConfigToolTest < ActiveSupport::TestCase
                              repository_url: "https://github.com/x/pad.git")
     @token = @org.credentials.create!(name: "cf api token", provider: "cloudflare", api_key: "TOKEN-zz1")
     @keys = @org.credentials.create!(name: "r2 keys", provider: "cloudflare", api_key: "AK-zz2", api_secret: "SK-zz3",
-                                     verified_at: Time.current)
+                                     account_id: "acct9", verified_at: Time.current)
     @backup = @org.backups.create!(app: @app, server: @server, provider: "cloudflare_r2", bucket_name: "bk-backups",
                                    status: "failed", credential: @token, enabled: true)
   end
@@ -53,6 +53,15 @@ class BackupConfigToolTest < ActiveSupport::TestCase
     result = call(credential_id: @token.id)
     refute result.success?
     assert_match(/no S3 access key and secret/, result.error)
+  end
+
+  test "a credential that cannot reach the backup's destination is refused" do
+    aws = @org.credentials.create!(name: "aws keys", provider: "aws", api_key: "A", api_secret: "S", region: "eu-west-1")
+    no_account = @org.credentials.create!(name: "r2 no account", provider: "cloudflare", api_key: "A", api_secret: "S")
+
+    assert_match(/cannot upload to backup/, call(credential_id: aws.id).error)
+    assert_match(/cannot upload to backup/, call(credential_id: no_account.id).error)
+    assert_equal @token, @backup.reload.credential
   end
 
   test "another organization's credential is refused" do

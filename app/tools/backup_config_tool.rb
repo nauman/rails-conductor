@@ -28,6 +28,11 @@ class BackupConfigTool
       cred = app.organization&.credentials&.find_by(id: input["credential_id"])
       return Result.fail("Credential #{input['credential_id']} is not in #{app.name}'s organization") unless cred
       return Result.fail("Credential #{cred.name.inspect} has no S3 access key and secret; it cannot upload a backup") unless storage_keys?(cred)
+      mismatch = backups.find { |b| !fits?(cred, b.provider) }
+      if mismatch
+        return Result.fail("Credential #{cred.name.inspect} (#{cred.provider}) cannot upload to backup #{mismatch.id}'s " \
+                           "#{mismatch.provider} destination")
+      end
       changes[:credential] = cred
     end
 
@@ -56,6 +61,17 @@ class BackupConfigTool
   private
 
   def storage_keys?(cred) = cred.api_key.present? && cred.api_secret.present?
+
+  # A credential fits a destination when it is that vendor's kind (cloudflare for
+  # R2, aws for S3) and carries what the vendor's endpoint needs, such as R2's
+  # account id. Other S3-compatible vendors keep their keys on any credential kind.
+  def fits?(cred, provider)
+    kind = BackupDefaults::PROVIDER_BY_CREDENTIAL.key(provider)
+    return false if kind && cred.provider != kind
+    vendor = BackupVendors[provider]
+    return true unless vendor
+    vendor.fields.all? { |field| field == :region || cred.public_send(field).present? }
+  end
 
   def describe(backup)
     cred = backup.credential

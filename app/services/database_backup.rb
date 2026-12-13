@@ -223,7 +223,14 @@ class DatabaseBackup
 
     url = resolve_database_url(ssh)
     net = app&.deploy_network
-    if url.present? && net.present?
+    # Only when the app cannot name its own database (stopped, no derived URL):
+    # its kamal postgres accessory. Never before the DSN, because an app that
+    # moved databases can leave its old accessory running, and dumping that would
+    # report success while protecting none of the current data.
+    accessory = url.blank? ? accessory_db_container(ssh, app) : nil
+    if accessory
+      %(docker exec #{esc(accessory)} sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}"' | gzip > #{output_path})
+    elsif url.present? && net.present?
       "docker run --rm --network #{esc(net)} #{esc(PostgresContainerClient::DEFAULT_IMAGE)} pg_dump #{esc(url)} | gzip > #{output_path}"
     elsif url.present?
       "pg_dump #{esc(url)} | gzip > #{output_path}"
@@ -248,24 +255,25 @@ class DatabaseBackup
 
   # The app's dedicated DB container name if one is actually running on the box,
   # else nil. Named <slug>-db by DedicatedDbProvisioner.
-  # A kamal app's own postgres ACCESSORY counts too: kamal names it
-  # `<service>-<accessory>`, so `<service>-db` or `<service>-postgres`. It keeps
-  # running while the app is stopped, which is when the app container cannot be
-  # asked for its DATABASE_URL.
   def dedicated_db_container(ssh, app)
     return nil unless app
-    db_container_candidates(app).find do |name|
+    running_container(ssh, [ "#{app.slug}-db" ])
+  end
+
+  # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,
+  # so `<service>-db` or `<service>-postgres`. It keeps running while the app is
+  # stopped, which is when the app container cannot be asked for its DATABASE_URL.
+  def accessory_db_container(ssh, app)
+    return nil unless app&.kamal?
+    names = app.kamal_service_candidates.flat_map { |svc| [ "#{svc}-db", "#{svc}-postgres" ] }
+    running_container(ssh, names.uniq - [ "#{app.slug}-db" ])
+  end
+
+  def running_container(ssh, names)
+    names.find do |name|
       ssh.execute("docker ps -q -f name=^#{esc(name)}$")
       ssh.output.to_s.strip.present?
     end
-  end
-
-  def db_container_candidates(app)
-    names = [ "#{app.slug}-db" ]
-    if app.kamal?
-      app.kamal_service_candidates.each { |svc| names << "#{svc}-db" << "#{svc}-postgres" }
-    end
-    names.uniq
   end
 
   # A shell expression resolving to the app's running container id, or nil for a
