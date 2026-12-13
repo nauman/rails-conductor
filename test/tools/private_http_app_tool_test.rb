@@ -166,7 +166,11 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       worker = Queue.new
       assert_equal :deadline, t.send(:within, 0.1) { worker << Thread.current; sleep 10 }
       thread = worker.pop
-      thread.join(2)
+      begin
+        thread.join(2)
+      rescue Timeout::Error
+        nil # join re-raises how the worker ended: the timeout is the point
+      end
       refute thread.alive?, "the abandoned worker should end at seconds + WORKER_GRACE"
     end
   end
