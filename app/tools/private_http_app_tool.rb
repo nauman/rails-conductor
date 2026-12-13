@@ -81,6 +81,10 @@ class PrivateHttpAppTool
   end
 
   def call(input)
+    # A malformed app_id (an array, say) would become an IN query and pick one.
+    if input.key?("app_id") && !input["app_id"].to_s.match?(/\A\d+\z/)
+      return Result.fail("app_id must be a single app id.")
+    end
     # App names are unique only within an organization: a request must never go
     # to whichever same-named app the lookup happens to return.
     if input["app_id"].blank? && input["app_name"].present? &&
@@ -115,23 +119,18 @@ class PrivateHttpAppTool
 
     ssh = SshConnection.new(app.server)
     request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
-    uploaded = begin
-      Timeout.timeout(UPLOAD_DEADLINE) { ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600) }
-    rescue Timeout::Error
-      false
-    end
+    uploaded = within(UPLOAD_DEADLINE) { ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600) }
+    uploaded = false if uploaded == :deadline
     unless uploaded
       upload_error = ssh.error.presence || "upload took over #{UPLOAD_DEADLINE}s" # read before cleanup resets it
       remove_request_file(ssh, request_file) # a partial upload may have left it
       return Result.ok(not_sent(app, http_method, path, upload_error.to_s))
     end
-    res = begin
-      Timeout.timeout(timeout + PREFLIGHT_TIMEOUT + RUN_SLACK) do
-        ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
-      end
-    rescue Timeout::Error
-      { success: false, exit_code: nil, stdout: "", stderr: "", deadline: true }
+    res = within(timeout + PREFLIGHT_TIMEOUT + RUN_SLACK) do
+      ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
     end
+    res = { success: false, exit_code: nil, stdout: "", stderr: "", deadline: true } if res == :deadline
+    res = { success: false, exit_code: nil, stdout: "", stderr: "" } unless res.is_a?(Hash)
     ssh_error = res[:deadline] ? "no reply within the call's deadline" : ssh.error.to_s
     # The script deletes the file itself once it starts; if it never printed a
     # result it may not have started, so delete it from here too.
@@ -151,8 +150,8 @@ class PrivateHttpAppTool
       body:      parsed[:body],
       body_encoding: parsed[:encoding],
       # An answer cut off mid-download (curl failed after a status) is partial too.
-      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed] ||
-                 (parsed[:status].present? && (!res[:success] || parsed[:curl_rc].to_i.nonzero?)),
+      truncated: (parsed[:bytes].to_i > parsed[:returned].to_i) || parsed[:oversize] || parsed[:encode_failed] ||
+                 (parsed[:status].present? && (!res[:success] || parsed[:curl_rc].to_i != 0)),
       bytes:     parsed[:bytes],
       error:     error_text(res, ssh_error),
       message:   message(app, http_method, path, res, parsed, request, ssh_error),
@@ -252,7 +251,19 @@ class PrivateHttpAppTool
   end
 
   def remove_request_file(ssh, request_file)
-    Timeout.timeout(CLEANUP_DEADLINE) { ssh.execute("rm -f '#{request_file}'") }
+    within(CLEANUP_DEADLINE) { ssh.execute("rm -f '#{request_file}'") }
+  end
+
+  # Run the block in its own thread and stop WAITING after `seconds`, returning
+  # :deadline. Timeout.timeout is not enough: net-ssh's ensure block can still
+  # block on closing a stalled session after it fires. An abandoned thread
+  # finishes or dies on its own; it touches only its SSH connection.
+  def within(seconds)
+    worker = Thread.new do
+      Thread.current.report_on_exception = false
+      yield
+    end
+    worker.join(seconds) ? worker.value : :deadline
   rescue StandardError
     nil
   end
@@ -337,14 +348,16 @@ class PrivateHttpAppTool
       "The uploaded request was missing on #{app.server.name}; nothing was sent."
     elsif res[:exit_code] == NO_TOOLS
       "#{app.server.name} lacks a tool the call needs (#{res[:stderr].to_s.strip}); nothing was sent."
+    elsif res[:exit_code] == NO_TEMP
+      "#{app.server.name} could not create temp files (disk full or /tmp not writable?); nothing was sent."
     elsif res[:exit_code] == INSPECT_FAILED
       "Docker on #{app.server.name} could not be inspected in time; nothing was sent. Try again."
     elsif res[:exit_code] == NOT_THIS_APP
       "#{app.name}'s container is not running with 127.0.0.1:#{app.published_port} published; nothing was sent. Deploy it, or fix the app's port."
     elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)
       "Conductor could not open SSH to #{app.server.name} (#{ssh_error}); nothing was sent."
-    elsif status && (!res[:success] || parsed[:curl_rc].to_i.nonzero?)
-      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{parsed[:curl_rc].nonzero? || res[:exit_code]})."
+    elsif status && (!res[:success] || parsed[:curl_rc].to_i != 0)
+      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{parsed[:curl_rc].to_i.zero? ? res[:exit_code] : parsed[:curl_rc]})."
     elsif status && parsed[:encode_failed]
       "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response could not be encoded for transport."
     elsif request == "not_sent"

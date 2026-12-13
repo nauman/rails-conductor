@@ -73,7 +73,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       assert_equal "sent", res.value[:request]
       assert_equal 200, res.value[:status]
       assert_equal %({"is_reachable":"safe"}), res.value[:body]
-      refute res.value[:truncated]
+      assert_equal false, res.value[:truncated]
 
       cmd = commands.first
       path, (config, mode) = @uploads.first
@@ -133,17 +133,46 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "within stops waiting at the deadline, even if the block never returns" do
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_equal :deadline, tool.send(:within, 0.2) { sleep 3 }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1
+    assert_equal 42, tool.send(:within, 1) { 42 }
+  end
+
   test "a run past the deadline is uncertain" do
     app = make_app
     fake = Object.new
     fake.define_singleton_method(:error) { nil }
     fake.define_singleton_method(:upload_content) { |*, **| true }
     fake.define_singleton_method(:execute) { |_| "" }
-    fake.define_singleton_method(:execute_with_status) { |_| raise Timeout::Error }
+    fake.define_singleton_method(:execute_with_status) { |_| sleep 3 }
+    t = tool
+    # Real `within`, with every deadline shortened to 0.2s.
+    real = t.method(:within)
+    t.define_singleton_method(:within) { |_seconds, &blk| real.call(0.2, &blk) }
     SshConnection.stub(:new, ->(*) { fake }) do
-      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => 1)
+      res = t.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => 1)
       assert_equal "uncertain", res.value[:request]
       assert_match(/deadline/, res.value[:error])
+    end
+  end
+
+  test "a malformed app_id is refused" do
+    make_app
+    [ [ 1, 2 ], "1 OR 1=1", { "x" => 1 } ].each do |bad|
+      res = tool.call("app_id" => bad, "path" => "/")
+      assert res.failure?, "#{bad.inspect} should be refused"
+      assert_match(/single app id/, res.error)
+    end
+  end
+
+  test "a temp-file failure is reported as such" do
+    app = make_app
+    with_ssh(stdout: "", success: false, exit_code: PrivateHttpAppTool::NO_TEMP, error: "Remote command failed") do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      assert_equal "not_sent", res.value[:request]
+      assert_match(/temp files/, res.value[:message])
     end
   end
 
@@ -159,7 +188,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     with_ssh(stdout: remote_out("part", status: 200, rc: 18)) do
       res = tool.call("app_id" => app.id, "path" => "/")
       refute res.value[:ok]
-      assert res.value[:truncated]
+      assert_equal true, res.value[:truncated]
       assert_match(/did not arrive whole \(curl exit 18\)/, res.value[:message])
     end
   end
@@ -188,7 +217,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     with_ssh(stdout: remote_out("ok", bytes: 5)) do
       res = tool.call("app_id" => app.id, "path" => "/")
       refute res.value[:ok]
-      assert res.value[:truncated]
+      assert_equal true, res.value[:truncated]
     end
     with_ssh(stdout: "#{PrivateHttpAppTool::BODY_MARKER}not base64!\n#{PrivateHttpAppTool::STATUS_MARKER}200 2 0 0") do
       refute tool.call("app_id" => app.id, "path" => "/").value[:ok]
@@ -200,7 +229,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     with_ssh(stdout: "#{PrivateHttpAppTool::BODY_MARKER}#{Base64.strict_encode64('x')}\n#{PrivateHttpAppTool::STATUS_MARKER}200") do
       res = tool.call("app_id" => app.id, "path" => "/")
       refute res.value[:ok]
-      assert res.value[:truncated]
+      assert_equal true, res.value[:truncated]
     end
   end
 
@@ -281,7 +310,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       res = tool.call("app_id" => app.id, "path" => "/")
       refute res.value[:ok]
       assert_equal "sent", res.value[:request]
-      assert res.value[:truncated]
+      assert_equal true, res.value[:truncated]
       assert_match(/could not be encoded/, res.value[:message])
     end
   end
@@ -297,7 +326,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
       assert_equal "sent", res.value[:request]
       assert_equal 200, res.value[:status]
-      assert res.value[:truncated]
+      assert_equal true, res.value[:truncated]
       assert_match(/did not arrive whole/, res.value[:message])
     end
   end
