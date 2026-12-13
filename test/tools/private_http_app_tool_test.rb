@@ -123,6 +123,37 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "delivery state follows the framed curl exit, not the SSH one" do
+    app = make_app
+    with_ssh(stdout: remote_out("", status: "000", rc: 7)) do # SSH said 0
+      assert_equal "not_sent", tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => 1).value[:request]
+    end
+    with_ssh(stdout: "") do # SSH success, no frame: no evidence either way
+      assert_equal "uncertain", tool.call("app_id" => app.id, "path" => "/").value[:request]
+    end
+  end
+
+  test "a run past the deadline is uncertain" do
+    app = make_app
+    fake = Object.new
+    fake.define_singleton_method(:error) { nil }
+    fake.define_singleton_method(:upload_content) { |*, **| true }
+    fake.define_singleton_method(:execute) { |_| "" }
+    fake.define_singleton_method(:execute_with_status) { |_| raise Timeout::Error }
+    SshConnection.stub(:new, ->(*) { fake }) do
+      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => 1)
+      assert_equal "uncertain", res.value[:request]
+      assert_match(/deadline/, res.value[:error])
+    end
+  end
+
+  test "a non-finite number is refused rather than sent as null" do
+    app = make_app
+    res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "n" => [ 1, Float::INFINITY ] })
+    assert res.failure?
+    assert_match(/finite/, res.error)
+  end
+
   test "a framed curl failure is honoured even if SSH reports success" do
     app = make_app
     with_ssh(stdout: remote_out("part", status: 200, rc: 18)) do
@@ -365,7 +396,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   # A bin dir with a fake curl that records its args and body file, runs
   # `write` (shell) to produce the response into -o, and prints `status`; plus
   # links to the real tools the script needs, except those in `without`.
-  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil)
+  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil, docker_fails: false)
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
     %w[sh mktemp rm head printf wc tr base64 cat grep].each do |name|
@@ -377,8 +408,9 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       service ||= @script_app.resource_key
       File.write(File.join(bin, "docker"), <<~SH)
         #!/bin/sh
+        #{docker_fails ? 'echo "Cannot connect to the Docker daemon" >&2; exit 1' : ':'}
         case "$1" in
-          ps) [ "$4" = "label=service=#{service}" ] && echo cid123 ;;
+          ps) [ "$4" = "label=service=#{service}" ] && echo cid123; exit 0 ;; # no match is still success
           port) [ "$2" = cid123 ] && echo '#{published.include?("/") ? published : "8080/tcp -> #{published}"}' ;;
         esac
       SH
@@ -503,6 +535,16 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "executed: docker that cannot be asked is not reported as a missing container" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, docker_fails: true) })
+      assert_equal PrivateHttpAppTool::INSPECT_FAILED, code
+      assert_match(/could not be inspected/, err)
+      refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
   test "executed: a UDP-only mapping on the port does not count" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     in_a_sandbox do |dir|
@@ -554,7 +596,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   end
 
   test "timeout is capped below the proxy budget" do
-    assert_includes script_for("path" => "/", "timeout" => 500), "-m 80 "
+    assert_includes script_for("path" => "/", "timeout" => 500), "-m 75 "
     assert_includes script_for("path" => "/"), "-m 60 "
   end
 

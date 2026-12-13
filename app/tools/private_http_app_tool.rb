@@ -26,15 +26,20 @@ class PrivateHttpAppTool
   DEFAULT_TIMEOUT = 60
   # Below Conductor's proxy response_timeout (120s) with room for SSH, so a
   # caller never sees a 504 while a POST is still running.
-  # Budget: two SSH connects (SshConnection::TIMEOUT, 10s each) + the preflight
-  # (PREFLIGHT_TIMEOUT) + this, under the proxy's 120s.
-  MAX_TIMEOUT = 80
+  # Deadlines, end to end, under the proxy's 120s: the upload gets
+  # UPLOAD_DEADLINE; the run gets the curl timeout + PREFLIGHT_TIMEOUT +
+  # RUN_SLACK (SSH connect and reporting). 15 + 75 + 8 + 15 = 113.
+  MAX_TIMEOUT = 75
+  UPLOAD_DEADLINE = 15
+  RUN_SLACK = 15
+  CLEANUP_DEADLINE = 5
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
   NO_TOOLS = 92
   NO_REQUEST_FILE = 93
   NOT_THIS_APP = 94
-  NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP ].freeze
+  INSPECT_FAILED = 95
+  NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP, INSPECT_FAILED ].freeze
   # Everything the script runs besides curl; checked before the request goes out.
   TOOLS = %w[curl base64 head tr wc mktemp grep timeout docker].freeze
   # Seconds the whole docker preflight may take, however many containers match.
@@ -100,7 +105,7 @@ class PrivateHttpAppTool
     end
 
     body = input.key?("body") ? encode_body(input["body"]) : nil
-    return Result.fail("body must be a JSON object, array, string, number or boolean.") if body == :invalid
+    return Result.fail("body must be a JSON object, array, string, finite number or boolean.") if body == :invalid
     return Result.fail("body is over #{MAX_BODY} bytes.") if body && body.bytesize > MAX_BODY
     return Result.fail("A GET takes no body.") if body && http_method == "GET"
 
@@ -110,13 +115,24 @@ class PrivateHttpAppTool
 
     ssh = SshConnection.new(app.server)
     request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
-    unless ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
-      upload_error = ssh.error.to_s # read before cleanup, which resets it
-      remove_request_file(ssh, request_file) # a partial upload may have left it
-      return Result.ok(not_sent(app, http_method, path, upload_error))
+    uploaded = begin
+      Timeout.timeout(UPLOAD_DEADLINE) { ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600) }
+    rescue Timeout::Error
+      false
     end
-    res = ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
-    ssh_error = ssh.error.to_s
+    unless uploaded
+      upload_error = ssh.error.presence || "upload took over #{UPLOAD_DEADLINE}s" # read before cleanup resets it
+      remove_request_file(ssh, request_file) # a partial upload may have left it
+      return Result.ok(not_sent(app, http_method, path, upload_error.to_s))
+    end
+    res = begin
+      Timeout.timeout(timeout + PREFLIGHT_TIMEOUT + RUN_SLACK) do
+        ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
+      end
+    rescue Timeout::Error
+      { success: false, exit_code: nil, stdout: "", stderr: "", deadline: true }
+    end
+    ssh_error = res[:deadline] ? "no reply within the call's deadline" : ssh.error.to_s
     # The script deletes the file itself once it starts; if it never printed a
     # result it may not have started, so delete it from here too.
     remove_request_file(ssh, request_file) unless res[:stdout].to_s.include?(STATUS_MARKER) || NOT_RUN.include?(res[:exit_code])
@@ -149,9 +165,21 @@ class PrivateHttpAppTool
   # Every body is sent as JSON: a string becomes a JSON string, so "hello" and
   # "true" arrive as the strings they are.
   def encode_body(body)
+    return :invalid unless finite?(body)
+
     case body
     when Hash, Array, String, Numeric, true, false then body.to_json
     else :invalid
+    end
+  end
+
+  # JSON has no Infinity or NaN; to_json would quietly send null in their place.
+  def finite?(value)
+    case value
+    when Float then value.finite?
+    when Hash then value.values.all? { |v| finite?(v) }
+    when Array then value.all? { |v| finite?(v) }
+    else true
     end
   end
 
@@ -200,7 +228,11 @@ class PrivateHttpAppTool
       "[ -f \"$c\" ] || { echo 'the request file is missing; nothing was sent' >&2; exit #{NO_REQUEST_FILE}; }",
       "for t in #{TOOLS.join(' ')}; do command -v \"$t\" >/dev/null 2>&1 || { echo \"$t is not installed; nothing was sent\" >&2; exit #{NO_TOOLS}; }; done",
       "own=$(timeout #{PREFLIGHT_TIMEOUT} sh -c '#{preflight(app)}')",
-      "[ -n \"$own\" ] || { echo 'no running container of #{app.resource_key} publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP}; }",
+      "case \"$own\" in",
+      "  yes) ;;",
+      "  none) echo 'no running container of #{app.resource_key} publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP} ;;",
+      "  *) echo 'docker could not be inspected in time; nothing was sent' >&2; exit #{INSPECT_FAILED} ;;",
+      "esac",
       "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
       "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl})",
       "rc=$?",
@@ -220,7 +252,7 @@ class PrivateHttpAppTool
   end
 
   def remove_request_file(ssh, request_file)
-    ssh.execute("rm -f '#{request_file}'")
+    Timeout.timeout(CLEANUP_DEADLINE) { ssh.execute("rm -f '#{request_file}'") }
   rescue StandardError
     nil
   end
@@ -234,15 +266,19 @@ class PrivateHttpAppTool
   end
 
   # Does a running container labelled service=<resource key> publish
-  # 127.0.0.1:<port> over TCP? Prints 1 if so. Run under one timeout by the
+  # 127.0.0.1:<port> over TCP? Prints yes, none, or failed (docker could not be
+  # asked); nothing at all if the timeout cut it off. Run under one timeout by the
   # caller, inside single quotes, so it holds no single quote.
   def preflight(app)
     port = app.published_port.to_i
     key = app.resource_key.to_s
     raise ArgumentError, "unexpected resource key #{key}" unless key.match?(/\A[a-z0-9-]+\z/)
 
-    "for cid in $(docker ps -q -f label=service=#{key}); do " \
-      "docker port \"$cid\" | grep -q \"^[0-9]*/tcp -> 127[.]0[.]0[.]1:#{port}\\$\" && { echo 1; break; }; done"
+    "ids=$(docker ps -q -f label=service=#{key}) || { echo failed; exit 0; }; " \
+      "for cid in $ids; do " \
+      "m=$(docker port \"$cid\") || { echo failed; exit 0; }; " \
+      "printf \"%s\\n\" \"$m\" | grep -q \"^[0-9]*/tcp -> 127[.]0[.]0[.]1:#{port}\\$\" && { echo yes; exit 0; }; " \
+      "done; echo none"
   end
 
   def not_sent(app, http_method, path, error)
@@ -280,13 +316,19 @@ class PrivateHttpAppTool
   # "sent": the app answered. "not_sent": the request provably never left (SSH
   # down, script refused, nothing listening). "uncertain": curl may have sent
   # it and lost the answer — a POST may have taken effect; do not blindly retry.
-  def request_state(res, parsed, http_method, ssh_error)
-    return "sent" if parsed[:status]
+  def request_state(res, parsed, _http_method, ssh_error)
     return "not_sent" if NOT_RUN.include?(res[:exit_code])
-    return "not_sent" if CURL_NOT_SENT.include?(res[:exit_code]) && res[:stdout].to_s.include?(STATUS_MARKER)
+
+    if res[:stdout].to_s.include?(STATUS_MARKER)
+      # The frame is the evidence: curl's own exit code, not the SSH one.
+      return "sent" if parsed[:status]
+      return "not_sent" if CURL_NOT_SENT.include?(parsed[:curl_rc])
+
+      return "uncertain"
+    end
     return "not_sent" if res[:stdout].to_s.empty? && ssh_error.to_s.match?(SSH_NOT_STARTED)
 
-    http_method == "GET" && res[:success] ? "sent" : "uncertain"
+    "uncertain"
   end
 
   def message(app, http_method, path, res, parsed, request, ssh_error)
@@ -295,6 +337,8 @@ class PrivateHttpAppTool
       "The uploaded request was missing on #{app.server.name}; nothing was sent."
     elsif res[:exit_code] == NO_TOOLS
       "#{app.server.name} lacks a tool the call needs (#{res[:stderr].to_s.strip}); nothing was sent."
+    elsif res[:exit_code] == INSPECT_FAILED
+      "Docker on #{app.server.name} could not be inspected in time; nothing was sent. Try again."
     elsif res[:exit_code] == NOT_THIS_APP
       "#{app.name}'s container is not running with 127.0.0.1:#{app.published_port} published; nothing was sent. Deploy it, or fix the app's port."
     elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)
