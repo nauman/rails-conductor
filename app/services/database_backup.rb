@@ -179,15 +179,21 @@ class DatabaseBackup
     derived = app&.derived_database_url(server: backup.server || app&.server)
     return derived if derived.present?
 
-    live_database_url(ssh, app).presence || stored_database_url(app)
+    container = dump_source_container(app)
+    # A running container is the only authority on what it uses: when it cannot
+    # say, the backup fails rather than guess from the stored value, which may be
+    # a set_env not yet deployed. The stored value speaks only for a stopped app.
+    return stored_database_url(app) unless container && container_running?(ssh, container)
+
+    live_database_url(ssh, container)
   end
 
-  # What the RUNNING container uses. It wins over the stored value, which may be
-  # a set_env not yet deployed.
-  def live_database_url(ssh, app)
-    container = dump_source_container(app)
-    return nil unless container
+  def container_running?(ssh, container)
+    ssh.execute("echo #{container}")
+    ssh.output.to_s.strip.present?
+  end
 
+  def live_database_url(ssh, container)
     ssh.execute("docker exec #{container} printenv DATABASE_URL")
     env_url = ssh.output.to_s.strip
     return env_url if env_url.start_with?("postgres")

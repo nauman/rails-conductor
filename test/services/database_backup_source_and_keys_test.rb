@@ -84,12 +84,28 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     kamal.define_singleton_method(:derived_database_url) { |*| nil }
     kamal.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@next-pg:5432/live", secret: true)
     ssh = Object.new
-    ssh.define_singleton_method(:execute) { |cmd| @o = cmd.include?("printenv DATABASE_URL") ? "postgres://u:p@old-pg:5432/live\n" : ""; true }
+    ssh.define_singleton_method(:execute) do |cmd|
+      @o = if cmd.include?("printenv DATABASE_URL") then "postgres://u:p@old-pg:5432/live\n"
+           elsif cmd.start_with?("echo ") then "c0ffee\n"
+           else "" end
+      true
+    end
     ssh.define_singleton_method(:output) { @o }
 
     url = DatabaseBackup.new(backup_for(kamal)).send(:resolve_database_url, ssh)
 
     assert_equal "postgres://u:p@old-pg:5432/live", url
+  end
+
+  test "a running app whose DSN cannot be read gets no URL, not the stored one" do
+    kamal = app("mute", "kamal")
+    kamal.define_singleton_method(:derived_database_url) { |*| nil }
+    kamal.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@next-pg:5432/mute", secret: true)
+    ssh = Object.new
+    ssh.define_singleton_method(:execute) { |cmd| @o = cmd.start_with?("echo ") ? "c0ffee\n" : ""; true }
+    ssh.define_singleton_method(:output) { @o }
+
+    assert_nil DatabaseBackup.new(backup_for(kamal)).send(:resolve_database_url, ssh)
   end
 
   test "a containerised app with no database source never falls back to the host's postgres" do
