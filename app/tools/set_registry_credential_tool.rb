@@ -116,7 +116,9 @@ class SetRegistryCredentialTool
     return Result.fail(err) if err
 
     cred = org.registry_credential_for(server)
-    return Result.fail("#{org.name} has no stored registry login for #{server}; store or adopt one first") unless cred&.api_secret.present?
+    unless cred&.api_secret.present? && cred.api_key.present?
+      return Result.fail("#{org.name} has no complete stored registry login (username and password) for #{server}; store or adopt one first")
+    end
 
     own_user = env["KAMAL_REGISTRY_USERNAME"].to_s.strip
     if own_user.present? && own_user != cred.api_key

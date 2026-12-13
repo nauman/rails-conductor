@@ -373,7 +373,7 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
 
     result = apply("Legacy", registry_server: "ghcr.io")
     refute result.success?
-    assert_match(/no stored registry login for ghcr.io/, result.error)
+    assert_match(/no complete stored registry login .username and password. for ghcr.io/, result.error)
     refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
   end
 
@@ -436,5 +436,14 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
 
     assert_equal "docker.io", legacy.reload.env_hash["KAMAL_REGISTRY_SERVER"]
     assert_equal "docker.io", Credential.registry_host(legacy.registry_env["KAMAL_REGISTRY_SERVER"])
+  end
+
+  test "a stored login with no username is refused rather than installed half" do
+    store
+    @org.registry_credential_for("docker.io").update_column(:api_key, "")
+    legacy = grandfathered
+
+    refute apply("Legacy", registry_server: "docker.io").success?
+    refute legacy.reload.env_variables.exists?(key: "KAMAL_REGISTRY_PASSWORD")
   end
 end
