@@ -24,7 +24,7 @@ class BackupConfigToolTest < ActiveSupport::TestCase
 
     row = result.value[:backups].first
     assert_equal true, row[:enabled]
-    assert_equal({ id: @token.id, name: "cf api token", provider: "cloudflare", has_access_key: true, has_secret: false }, row[:credential])
+    assert_equal({ id: @token.id, name: "cf api token", provider: "cloudflare", has_access_key: true, has_secret: false, has_account_id: false }, row[:credential])
     assert_equal [ @keys.id ], result.value[:storage_credentials].map { |c| c[:id] }
     assert_empty result.value[:changed]
     assert_equal @token, @backup.reload.credential
@@ -70,6 +70,16 @@ class BackupConfigToolTest < ActiveSupport::TestCase
     assert_match(/cannot upload to backup/, call(credential_id: aws.id).error)
     assert_match(/cannot upload to backup/, call(credential_id: no_account.id).error)
     assert_equal @token, @backup.reload.credential
+  end
+
+  # R2 keys are S3 keys; the fleet stores them as `aws` credentials with an
+  # account id. The kind must not refuse them.
+  test "R2 keys stored as an aws credential with an account id can be pointed at R2" do
+    r2_as_aws = @org.credentials.create!(name: "R2 object storage", provider: "aws", api_key: "A", api_secret: "S",
+                                         account_id: "acct7")
+
+    assert call(credential_id: r2_as_aws.id).success?
+    assert_equal r2_as_aws, @backup.reload.credential
   end
 
   test "another organization's credential is refused" do
