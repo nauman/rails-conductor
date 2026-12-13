@@ -258,6 +258,15 @@ organization's credential for that app's registry. The secret goes from one encr
 column to another and is never in the input, the reply or the audit record. The source app
 must be in the same organization and must hold its own password.
 
+A grandfathered app (`self_describing: false`) cannot inherit, because its registry is in
+its repository. To give it the organization's current login without anyone handling the
+token, run `conductor_app_config action=set_registry apply_to_app=<app> registry_server=<host>`.
+It copies the stored login into that app's own `KAMAL_REGISTRY_PASSWORD`, marked secret.
+`registry_server` may be omitted when the app sets `KAMAL_REGISTRY_SERVER`. It is refused
+for a self-describing app (unset its password instead), for an app in another organization,
+and when the app's `KAMAL_REGISTRY_USERNAME` is a different user. It is a copy, so apply it
+again after rotating the organization's token.
+
 Conductor runs Kamal through `lib/kamal_ext/exe/kamal`, which logs in with
 `docker login --password-stdin` on the control machine and on every host: the registry
 password is never a command-line argument, so it is not in any process list.

@@ -14,6 +14,11 @@
 # Conductor. The secret is read from the encrypted env variable and written to the
 # encrypted credential; it never appears in the tool input, the reply, a log line or
 # the McpCall audit record. No person has to hold the token to make it org-wide.
+#
+# And the reverse, for a GRANDFATHERED app (its registry is in its repository, so it
+# cannot inherit): `apply_to_app` writes the organization's stored login into that
+# app's own KAMAL_REGISTRY_PASSWORD, again inside Conductor. It is a copy, so re-apply
+# after rotating the organization's token.
 class SetRegistryCredentialTool
   include OrgResolvable
   include ActorScoped
@@ -23,7 +28,11 @@ class SetRegistryCredentialTool
   end
 
   def call(input)
+    if input["adopt_from_app"].present? && input["apply_to_app"].present?
+      return Result.fail("pass either adopt_from_app or apply_to_app, not both")
+    end
     return adopt(input) if input["adopt_from_app"].present?
+    return apply(input) if input["apply_to_app"].present?
 
     username = input["username"].to_s.strip
     password = input["password"].to_s
@@ -45,7 +54,7 @@ class SetRegistryCredentialTool
   def adopt(input)
     return Result.fail("pass either password or adopt_from_app, not both") if input["password"].present?
 
-    source, org, err = adoption_source(input)
+    source, org, err = scoped_app(input, "adopt_from_app")
     return Result.fail(err) if err
 
     env = source.env_hash
@@ -86,10 +95,55 @@ class SetRegistryCredentialTool
     [ server, nil ]
   end
 
-  # [source_app, organization, error]. The source must be an app the actor may see,
-  # and in the organization being configured: one org's token never becomes another's.
-  def adoption_source(input)
-    ref = input["adopt_from_app"].to_s.strip
+  # Write the organization's stored login into a grandfathered app's own
+  # KAMAL_REGISTRY_PASSWORD. The token moves from the encrypted credential to the
+  # encrypted env variable; nothing returns it.
+  def apply(input)
+    if input["password"].present? || input["username"].present?
+      return Result.fail("apply_to_app copies the organization's stored login; pass no username or password")
+    end
+
+    target, org, err = scoped_app(input, "apply_to_app")
+    return Result.fail(err) if err
+    return Result.fail("#{target.name} is not a kamal app") unless target.kamal?
+    if target.self_describing?
+      return Result.fail("#{target.name} is self-describing and inherits the organization's login already: " \
+                         "unset its own KAMAL_REGISTRY_PASSWORD instead of copying one in")
+    end
+
+    env = target.env_hash
+    server, err = source_registry(target, env, input["registry_server"])
+    return Result.fail(err) if err
+
+    cred = org.registry_credential_for(server)
+    return Result.fail("#{org.name} has no stored registry login for #{server}; store or adopt one first") unless cred&.api_secret.present?
+
+    own_user = env["KAMAL_REGISTRY_USERNAME"].to_s.strip
+    if own_user.present? && own_user != cred.api_key
+      return Result.fail("#{target.name} logs in as a different user than the organization's #{server} login; " \
+                         "that token would not log it in")
+    end
+
+    var = target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_PASSWORD")
+    var.assign_attributes(value: cred.api_secret, secret: true)
+    return Result.fail(var.errors.full_messages.join(", ")) unless var.save
+
+    Result.ok({
+      organization: org.name,
+      applied_to: target.name,
+      registry_server: server,
+      username: cred.api_key,
+      applied: true,
+      message: "#{target.name} now carries #{org.name}'s #{server} login as its own KAMAL_REGISTRY_PASSWORD. " \
+               "It is a copy: re-apply after rotating the organization's token.",
+      _organization: org
+    })
+  end
+
+  # [app, organization, error]. The app must be one the actor may see, and in the
+  # organization being configured: one org's token never crosses into another's.
+  def scoped_app(input, field)
+    ref = input[field].to_s.strip
     lookup = ref.match?(/\A\d+\z/) ? { id: ref } : { name: ref }
 
     if input["organization_id"].present? || input["organization_slug"].present?
