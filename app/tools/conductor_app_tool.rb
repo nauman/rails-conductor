@@ -16,7 +16,8 @@ class ConductorAppTool
     "transfer"      => TransferAppTool,
     "retire"        => RetireAppTool,
     "runner"        => RunAppRunnerTool,
-    "edge"          => EdgeAppTool
+    "edge"          => EdgeAppTool,
+    "private_http"  => PrivateHttpAppTool
   }.freeze
 
   DEFINITION = {
@@ -34,11 +35,12 @@ class ConductorAppTool
       "retire (DECOMMISSION an app FROM a box — app_id/app_name + from_server_id/from_server_name (named EXPLICITLY, never defaulted). DISCOVERY-FIRST: a bare call SSH-inspects the box and returns what actually holds the app's port/containers/dedicated-DB (a native puma vs docker, stale idle containers, records still homed here) and mutates NOTHING; confirm:true then stops+removes the app's OWN service-labeled containers, its dedicated DB container+volume, and the stale Conductor records for THAT box, recording an audit trail + folding learnings into the runbook. Refuses to retire the app's live home (move it first) and NEVER drops a shared-cluster DB), " \
       "runner (run a one-off Rails command inside the app's LIVE container over SSH — the non-interactive `kamal console`: app_id/app_name + either `ruby` (arbitrary Ruby via `rails runner`) or `task` (a bare rails/rake task like db:migrate:status). kamal + docker apps only. Runs real code against production — a mutating script is destructive, confirm first). OWNER-ONLY for `ruby`; a bare READ-ONLY `task` from the allowlist (#{ReadOnlyRailsTasks.to_sentence}) is available to editors too. " \
       "edge (operate the app's edge through Conductor's stable DSL — operation is reconcile, redeploy, maintenance, or live; app_id/app_name; maintenance may include message; every operation requires confirm:true. Caddy apps stay on Caddy and Kamal-proxy apps stay on Kamal. OWNER-ONLY), " \
+      "private_http (call a PRIVATE docker app — no domain, loopback-only port — from its own server, so a client with Conductor access reaches it with no SSH key or public port: app_id/app_name + path (plain path, optional ?query), optional method GET|POST (default GET), body (JSON object/array/string, POST only, max 64 KB) and timeout seconds (default 60, max 180). Returns status + body. It sends the request the app receives, so a POST to a mutating endpoint mutates), " \
       "deploy, rollback, transfer, and a mutating runner are destructive/outward-facing — confirm with the user first.",
     input_schema: {
       type: "object",
       properties: {
-        action:            { type: "string", enum: %w[create update deploy readiness rollback sync_status cancel convert_database transfer_plan transfer retire runner edge], description: "Which app operation" },
+        action:            { type: "string", enum: %w[create update deploy readiness rollback sync_status cancel convert_database transfer_plan transfer retire runner edge private_http], description: "Which app operation" },
         target_server_id:   { type: "integer", description: "transfer_plan/transfer: destination server by id (or target_server_name)" },
         target_server_name: { type: "string",  description: "transfer_plan/transfer: destination server by name (or target_server_id)" },
         from_server_id:     { type: "integer", description: "retire: the box to retire the app FROM, by id (or from_server_name). Named explicitly — never defaulted." },
@@ -56,6 +58,10 @@ class ConductorAppTool
         task:              { type: "string",  description: "runner: a bare rails/rake task name to run in the live container (e.g. db:migrate:status). No arguments/shell." },
         operation:         { type: "string",  enum: %w[reconcile redeploy maintenance live], description: "edge: operation to perform through the app's configured edge" },
         message:           { type: "string",  description: "edge maintenance: message shown while the app is unavailable" },
+        path:              { type: "string",  description: "private_http: request path on the app, starting with / (optional ?query)" },
+        method:            { type: "string",  enum: %w[GET POST], description: "private_http: HTTP method (default GET)" },
+        body:              { description: "private_http: JSON request body for a POST (object, array or string)" },
+        timeout:           { type: "integer", description: "private_http: seconds to wait (default 60, max 180)" },
         name:              { type: "string",  description: "create: app name" },
         repository_url:    { type: "string",  description: "create/update: git repository URL" },
         app_root:          { type: "string",  description: "create/update: MONOREPO ONLY — relative path from the repository root to the Rails app (e.g. alfaaz-rails). Git still clones the repository; Kamal and config/deploy.yml, .kamal/secrets, config/master.key and db/seeds.rb are read from here. Omit/blank when the app is the repository root." },
