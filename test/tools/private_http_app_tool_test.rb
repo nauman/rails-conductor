@@ -22,16 +22,29 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     "#{Base64.strict_encode64(body)}\n#{PrivateHttpAppTool::STATUS_MARKER}#{status} #{bytes} #{rc} #{encrc}"
   end
 
-  # Swap SshConnection.new for a fake whose execute_with_status records commands.
-  def with_ssh(stdout:, success: true, exit_code: 0, stderr: "", error: nil)
+  # Swap SshConnection.new for a fake: uploads are kept in @uploads (path =>
+  # content), commands are recorded and answered with the given result.
+  def with_ssh(stdout:, success: true, exit_code: 0, stderr: "", error: nil, upload_ok: true)
     commands = []
+    @uploads = {}
+    uploads = @uploads
     fake = Object.new
     fake.define_singleton_method(:error) { error }
+    fake.define_singleton_method(:upload_content) do |content, path, mode:|
+      uploads[path] = [ content, mode ]
+      upload_ok
+    end
     fake.define_singleton_method(:execute_with_status) do |cmd|
       commands << cmd
       { success: success, exit_code: exit_code, stdout: stdout, stderr: stderr, output: stdout }
     end
     SshConnection.stub(:new, ->(*) { fake }) { yield commands }
+  end
+
+  # The curl config's data-binary value, unescaped.
+  def config_body(config)
+    raw = config[/^data-binary = "(.*)"$/, 1] or return nil
+    raw.gsub(/\\(.)/, '\1')
   end
 
   test "action private_http dispatches to PrivateHttpAppTool" do
@@ -52,10 +65,45 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       refute res.value[:truncated]
 
       cmd = commands.first
-      assert_includes cmd, "http://127.0.0.1:9095/v0/check_email"
+      path, (config, mode) = @uploads.first
+      assert_equal 0o600, mode
+      assert_match(%r{\A/tmp/conductor-http-\h{32}\.curlrc\z}, path)
+      assert_includes cmd, path
       assert_includes cmd, "-X POST"
-      refute_includes cmd, "someone@example.com"
-      assert_includes cmd, Base64.strict_encode64({ "to_email" => "someone@example.com" }.to_json)
+      assert_includes config, %(url = "http://127.0.0.1:9095/v0/check_email")
+      assert_equal({ "to_email" => "someone@example.com" }, JSON.parse(config_body(config)))
+      # The request is in the uploaded file only, never in the command.
+      refute_includes cmd, "someone"
+      refute_includes cmd, "check_email"
+    end
+  end
+
+  test "a failed upload sends nothing" do
+    app = make_app
+    with_ssh(stdout: "", upload_ok: false, error: "Upload failed: disk full") do |commands|
+      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
+      assert_equal "not_sent", res.value[:request]
+      assert_empty commands
+      assert_match(/could not upload/, res.value[:message])
+    end
+  end
+
+  test "SSH that timed out is uncertain, not unsent" do
+    app = make_app
+    with_ssh(stdout: "", success: false, exit_code: 1, error: "Connection timed out: read") do
+      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
+      assert_equal "uncertain", res.value[:request]
+    end
+  end
+
+  test "a body with quotes, backslashes and newlines survives the config quoting" do
+    app = make_app
+    nasty = { "s" => "a\"b\\c\nd'e $(id) `x`" }
+    with_ssh(stdout: remote_out("")) do
+      tool.call("app_id" => app.id, "method" => "POST", "path" => "/x", "body" => nasty)
+      config = @uploads.values.first.first
+      assert_equal nasty, JSON.parse(config_body(config))
+      assert_equal 1, config.lines.grep(/^data-binary/).size
     end
   end
 
@@ -199,8 +247,22 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     refute_includes McpCall.recent.first.arguments.to_json, "x@example.com"
   end
 
+  test "the Rails log filter hides private_http bodies and query values on both transports" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    rest = { "name" => "conductor_app", "input" => { "action" => "private_http", "path" => "/v0/x?email=me",
+                                                    "body" => { "to_email" => "someone@example.com" } } }
+    rpc = { "params" => { "arguments" => rest["input"].deep_dup } }
+    [ rest["input"], rpc["params"]["arguments"] ].zip([ filter.filter(rest)["input"], filter.filter(rpc)["params"]["arguments"] ]).each do |_orig, filtered|
+      refute_includes filtered.to_json, "someone"
+      refute_includes filtered.to_json, "email=me"
+      assert_equal "/v0/x?[FILTERED]", filtered["path"]
+    end
+  end
+
   # --- the generated shell, executed (test/support/shell_behaviour.rb) ---------
 
+  # The script the tool would run, with its uploaded request file written where
+  # the script expects it (the script deletes it on exit).
   def script_for(input)
     app = @script_app ||= make_app
     script = nil
@@ -208,6 +270,8 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       tool.call({ "app_id" => app.id }.merge(input))
       script = commands.first
     end
+    @uploads.each { |path, (content, _)| File.write(path, content) }
+    @request_file = @uploads.keys.first
     script
   end
 
@@ -225,15 +289,14 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     File.write(File.join(bin, "curl"), <<~SH)
       #!/bin/sh
       echo "$@" > "#{dir}/curl-args"
-      out=""; body=""
+      out=""
       while [ $# -gt 0 ]; do
         case "$1" in
           -o) out="$2"; shift ;;
-          --data-binary) body="${2#@}"; shift ;;
+          -K) /bin/cat "$2" > "#{dir}/curl-config"; shift ;;
         esac
         shift
       done
-      [ -n "$body" ] && /bin/cat "$body" > "#{dir}/curl-body"
       # Real curl dies on SIGXFSZ past ulimit -f; the fake passes the death on.
       { #{write}; } > "$out" || exit $?
       printf '%s' '#{status}'
@@ -253,7 +316,8 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       out, _err, code = run_shell(script, env: { "PATH" => fake_bin(dir, write: "printf 'ok-✓'", status: "201") })
       assert_equal 0, code
-      assert_equal({ "to_email" => "a'b@example.com" }, JSON.parse(File.read("#{dir}/curl-body")))
+      assert_equal({ "to_email" => "a'b@example.com" }, JSON.parse(config_body(File.read("#{dir}/curl-config"))))
+      refute File.exist?(@request_file), "the request file must be deleted"
       body, marker = parse_out(out)
       assert_equal "ok-✓", body.force_encoding("UTF-8")
       assert_equal "201 #{'ok-✓'.bytesize} 0 0", marker
@@ -267,17 +331,18 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     script = script_for("method" => "POST", "path" => "/x", "body" => "true")
     in_a_sandbox do |dir|
       run_shell(script, env: { "PATH" => fake_bin(dir) })
-      assert_equal '"true"', File.read("#{dir}/curl-body")
+      assert_equal '"true"', config_body(File.read("#{dir}/curl-config"))
     end
   end
 
   test "executed: without base64, curl never runs" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     in_a_sandbox do |dir|
+      # The guard runs before anything else, so the file is left for cleanup.
       _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, without: %w[base64]) })
       assert_equal PrivateHttpAppTool::NO_BASE64, code
       assert_match(/nothing was sent/, err)
-      refute File.exist?("#{dir}/curl-args"), "curl ran without a decoded body"
+      refute File.exist?("#{dir}/curl-args"), "curl ran without base64"
     end
   end
 
@@ -305,17 +370,22 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
-  test "executed: a body that does not decode never reaches curl" do
+  test "executed: a missing request file means curl never runs" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    File.delete(@request_file)
     in_a_sandbox do |dir|
-      bin = fake_bin(dir)
-      File.delete(File.join(bin, "base64"))
-      File.write(File.join(bin, "base64"), "#!/bin/sh\nexit 1\n")
-      File.chmod(0o755, File.join(bin, "base64"))
-      _out, err, code = run_shell(script, env: { "PATH" => bin })
-      assert_equal PrivateHttpAppTool::DECODE_FAILED, code
+      _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir) })
+      assert_equal PrivateHttpAppTool::NO_REQUEST_FILE, code
       assert_match(/nothing was sent/, err)
       refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
+  test "executed: a response that cannot be read is flagged, not reported empty" do
+    script = script_for("path" => "/x")
+    in_a_sandbox do |dir|
+      out, = run_shell(script, env: { "PATH" => fake_bin(dir, write: "printf data", without: %w[head]) })
+      assert_equal "1", out.split("\n#{PrivateHttpAppTool::STATUS_MARKER}").last.split[3]
     end
   end
 

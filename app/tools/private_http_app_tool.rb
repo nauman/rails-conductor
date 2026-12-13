@@ -6,9 +6,10 @@
 #
 # Deliberately narrow: docker apps with NO domain only (a public app is reached
 # through its domain), GET or POST only, a plain path, a JSON body. Nothing the
-# caller sends reaches the shell unescaped: the path is allowlisted and the body
-# travels base64-encoded. Bodies and query values never reach the audit log
-# (McpCall reads .audit_arguments / .audit_result).
+# caller sends reaches the shell or the process list: the URL and body go in a
+# curl config file uploaded with mode 0600 and deleted when the call ends.
+# Bodies and query values never reach the audit log (McpCall reads
+# .audit_arguments / .audit_result) or the Rails log (filter_parameter_logging).
 class PrivateHttpAppTool
   include ActorScoped
 
@@ -28,11 +29,12 @@ class PrivateHttpAppTool
   MAX_TIMEOUT = 100
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
-  DECODE_FAILED = 90
   NO_BASE64 = 92
-  NOT_RUN = [ NO_TEMP, DECODE_FAILED, NO_BASE64 ].freeze
-  # SshConnection errors raised before the command could start.
-  SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Connection timed out|Could not resolve hostname|No SSH key|No IP address)/
+  NO_REQUEST_FILE = 93
+  NOT_RUN = [ NO_TEMP, NO_BASE64, NO_REQUEST_FILE ].freeze
+  # SshConnection errors that can only happen before a session exists. A
+  # timeout is NOT here: it can fire after curl has sent the request.
+  SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Could not resolve hostname|No SSH key|No IP address)/
   # curl exit codes that mean no request reached the app.
   CURL_NOT_SENT = [ 6, 7 ].freeze # could not resolve / could not connect
   STATUS_MARKER = "__CONDUCTOR_HTTP__"
@@ -91,7 +93,11 @@ class PrivateHttpAppTool
     timeout = [ timeout, MAX_TIMEOUT ].min
 
     ssh = SshConnection.new(app.server)
-    res = ssh.execute_with_status(curl_command(app, http_method, path, body, timeout))
+    request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
+    unless ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
+      return Result.ok(not_sent(app, http_method, path, ssh.error.to_s))
+    end
+    res = ssh.execute_with_status(curl_command(http_method, request_file, body, timeout))
     ssh_error = ssh.error.to_s
     parsed = parse(res[:stdout].to_s)
     request = request_state(res, parsed, http_method, ssh_error)
@@ -126,47 +132,61 @@ class PrivateHttpAppTool
     end
   end
 
-  # A POSIX sh script, run by the SSH user's shell. Every interpolated value is a
-  # validated constant, an integer, the allowlisted path, or base64
-  # (A-Z a-z 0-9 + / =), so nothing can break out of the quoting.
+  # The request itself, as a curl config file (curl -K): the URL with its query
+  # and the JSON body, quoted with curl's config escapes (\\ and \"). JSON from
+  # to_json has no raw newlines, and never starts with "@", so curl reads it as
+  # literal data, not a file name.
+  def curl_config(app, path, body)
+    lines = [ "url = #{config_quote("http://127.0.0.1:#{app.published_port.to_i}#{path}")}" ]
+    if body
+      lines << "header = \"Content-Type: application/json\""
+      lines << "data-binary = #{config_quote(body)}"
+    end
+    lines.join("\n") + "\n"
+  end
+
+  def config_quote(str)
+    %("#{str.gsub('\\') { '\\\\' }.gsub('"') { '\\"' }}")
+  end
+
+  # A POSIX sh script, run by the SSH user's shell. It holds only constants,
+  # integers and the random request-file path — nothing the caller sent.
   #
-  # - The body is decoded to a file FIRST; if that fails curl never runs, so a
-  #   POST can never go out empty.
   # - curl ignores ~/.curlrc (-q, which must come first) and every proxy setting
-  #   (--noproxy '*'): the request goes to loopback and nowhere else.
+  #   (--noproxy '*'): the request goes to loopback and nowhere else. The
+  #   request file is deleted on exit, whatever happens.
   # - The response lands in a temp file. ulimit -f caps what curl can write
   #   (curl is killed past it, flagged as oversize); --max-filesize refuses a
   #   too-large declared size up front.
   # - Only the first MAX_OUTPUT bytes come back, base64-encoded so SSH chunking
-  #   cannot split a multibyte character, then the status and full size.
-  def curl_command(app, http_method, path, body, timeout)
-    url = "http://127.0.0.1:#{app.published_port.to_i}#{path}"
-    curl = [
-      "curl -q -sS --noproxy '*' -m #{timeout.to_i} --max-filesize #{MAX_DOWNLOAD}",
-      "-o \"$o\" -w '%{http_code}' -X #{http_method}"
-    ]
-    curl << "-H 'Content-Type: application/json' --data-binary @\"$b\"" if body
-    curl << "'#{url}'"
-
-    lines = [
+  #   cannot split a multibyte character, then status, full size, curl's exit
+  #   and whether reading or encoding the response failed.
+  def curl_command(http_method, request_file, body, timeout)
+    curl = "curl -q -K \"$c\" -sS --noproxy '*' -m #{timeout.to_i} --max-filesize #{MAX_DOWNLOAD} " \
+           "-o \"$o\" -w '%{http_code}' -X #{http_method}"
+    [
+      "c='#{request_file}'",
+      "trap 'rm -f \"$c\" \"$o\" \"$h\"' EXIT",
+      "[ -f \"$c\" ] || { echo 'the request file is missing; nothing was sent' >&2; exit #{NO_REQUEST_FILE}; }",
       "command -v base64 >/dev/null 2>&1 || { echo 'base64 is not installed; nothing was sent' >&2; exit #{NO_BASE64}; }",
-      "b=$(mktemp) && o=$(mktemp) || exit #{NO_TEMP}",
-      "trap 'rm -f \"$b\" \"$o\"' EXIT"
-    ]
-    if body
-      lines << "printf %s '#{Base64.strict_encode64(body)}' | base64 -d > \"$b\" || " \
-               "{ echo 'could not decode the request body; nothing was sent' >&2; exit #{DECODE_FAILED}; }"
-    end
-    lines += [
-      "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl.join(' ')})",
+      "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
+      "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl})",
       "rc=$?",
-      # A failed encode is reported in the marker (enc=1), separately from curl.
-      "enc=$(head -c #{MAX_OUTPUT} \"$o\" | base64) && encrc=0 || encrc=1",
+      # Read, then encode: each step's failure is reported (enc=1), apart from curl's.
+      "head -c #{MAX_OUTPUT} \"$o\" > \"$h\" && enc=$(base64 < \"$h\") && encrc=0 || encrc=1",
       "printf '%s' \"$enc\" | tr -d '\\n'",
       "printf '\\n#{STATUS_MARKER}%s %s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\" \"$encrc\"",
       "exit $rc"
-    ]
-    lines.join("\n")
+    ].join("\n")
+  end
+
+  def not_sent(app, http_method, path, error)
+    {
+      app: app.name, method: http_method, path: path, ok: false, status: nil, request: "not_sent",
+      exit_code: nil, body: nil, body_encoding: nil, truncated: false, bytes: nil, error: error,
+      message: "Conductor could not upload the request to #{app.server.name} (#{error}); nothing was sent.",
+      _organization: app.organization || app.server&.organization
+    }
   end
 
   def parse(raw)
@@ -199,8 +219,8 @@ class PrivateHttpAppTool
 
   def message(app, http_method, path, res, parsed, request, ssh_error)
     status = parsed[:status]
-    if res[:exit_code] == DECODE_FAILED
-      "The request body could not be decoded on #{app.server.name}; nothing was sent."
+    if res[:exit_code] == NO_REQUEST_FILE
+      "The uploaded request was missing on #{app.server.name}; nothing was sent."
     elsif res[:exit_code] == NO_BASE64
       "#{app.server.name} has no base64 tool; nothing was sent."
     elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)

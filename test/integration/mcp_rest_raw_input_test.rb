@@ -16,8 +16,10 @@ class McpRestRawInputTest < ActionDispatch::IntegrationTest
 
   test "a JSON body with nulls in an array reaches the app unchanged" do
     commands = []
+    uploads = []
     fake = Object.new
     fake.define_singleton_method(:error) { nil }
+    fake.define_singleton_method(:upload_content) { |content, _path, mode:| uploads << content; true }
     fake.define_singleton_method(:execute_with_status) do |cmd|
       commands << cmd
       { success: true, exit_code: 0, stdout: "\\n__CONDUCTOR_HTTP__200 0 0 0", stderr: "", output: "" }
@@ -31,6 +33,6 @@ class McpRestRawInputTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :success
-    assert_includes commands.first, Base64.strict_encode64("[1,null,3]")
+    assert_includes uploads.first, %(data-binary = "[1,null,3]")
   end
 end
