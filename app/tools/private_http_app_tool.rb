@@ -34,12 +34,15 @@ class PrivateHttpAppTool
   NOT_THIS_APP = 94
   NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP ].freeze
   # Everything the script runs besides curl; checked before the request goes out.
-  TOOLS = %w[base64 head tr wc mktemp grep docker].freeze
+  TOOLS = %w[curl base64 head tr wc mktemp grep docker].freeze
   # SshConnection errors that can only happen before a session exists. A
   # timeout is NOT here: it can fire after curl has sent the request.
   SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Could not resolve hostname|No SSH key|No IP address)/
   # curl exit codes that mean no request reached the app.
   CURL_NOT_SENT = [ 6, 7 ].freeze # could not resolve / could not connect
+  # The response frame: BODY_MARKER, base64, newline, STATUS_MARKER and fields.
+  # Anything before BODY_MARKER (a login banner, say) is ignored.
+  BODY_MARKER = "__CONDUCTOR_HTTP_BODY__"
   STATUS_MARKER = "__CONDUCTOR_HTTP__"
 
   def initialize(user:)
@@ -98,8 +101,9 @@ class PrivateHttpAppTool
     ssh = SshConnection.new(app.server)
     request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
     unless ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
+      upload_error = ssh.error.to_s # read before cleanup, which resets it
       remove_request_file(ssh, request_file) # a partial upload may have left it
-      return Result.ok(not_sent(app, http_method, path, ssh.error.to_s))
+      return Result.ok(not_sent(app, http_method, path, upload_error))
     end
     res = ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
     ssh_error = ssh.error.to_s
@@ -187,10 +191,17 @@ class PrivateHttpAppTool
       "rc=$?",
       # Read, then encode: each step's failure is reported (enc=1), apart from curl's.
       "head -c #{MAX_OUTPUT} \"$o\" > \"$h\" && enc=$(base64 < \"$h\") && encrc=0 || encrc=1",
+      "printf '%s' '#{BODY_MARKER}'",
       "printf '%s' \"$enc\" | tr -d '\\n'",
       "printf '\\n#{STATUS_MARKER}%s %s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\" \"$encrc\"",
       "exit $rc"
     ].join("\n")
+  end
+
+  def strict_decode(text)
+    Base64.strict_decode64(text)
+  rescue ArgumentError
+    nil
   end
 
   def remove_request_file(ssh, request_file)
@@ -224,7 +235,11 @@ class PrivateHttpAppTool
     # An incomplete marker means the script could not finish reporting.
     fields = [ fields[0], fields[1], fields[2], "1" ] unless fields.size == 4 && fields.all? { |f| f.match?(/\A\d+\z/) }
     status, bytes, rc, encrc = fields
-    decoded = Base64.decode64(raw[0...idx].strip)
+    start = raw.rindex(BODY_MARKER, idx)
+    decoded = start ? strict_decode(raw[(start + BODY_MARKER.length)...idx].strip) : nil
+    # The frame must hold exactly what the server says it read.
+    encrc = "1" if decoded.nil? || decoded.bytesize != [ bytes.to_i, MAX_OUTPUT ].min
+    decoded ||= "".b
     text = decoded.dup.force_encoding(Encoding::UTF_8)
     body, encoding = text.valid_encoding? ? [ text, "utf-8" ] : [ Base64.strict_encode64(decoded), "base64" ]
     status = status.to_i.positive? ? status.to_i : nil

@@ -17,9 +17,15 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
 
   def tool = PrivateHttpAppTool.new(user: nil)
 
+  # Request files script_for wrote that no executed script deleted.
+  teardown do
+    Array(@written_request_files).each { |f| FileUtils.rm_f(f) }
+  end
+
   # What the remote script prints: base64 body, then the marker line.
   def remote_out(body, status: 200, rc: 0, bytes: body.bytesize, encrc: 0)
-    "#{Base64.strict_encode64(body)}\n#{PrivateHttpAppTool::STATUS_MARKER}#{status} #{bytes} #{rc} #{encrc}"
+    "#{PrivateHttpAppTool::BODY_MARKER}#{Base64.strict_encode64(body)}\n" \
+      "#{PrivateHttpAppTool::STATUS_MARKER}#{status} #{bytes} #{rc} #{encrc}"
   end
 
   # Swap SshConnection.new for a fake: uploads are kept in @uploads (path =>
@@ -31,8 +37,10 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     uploads = @uploads
     executed = @executed
     fake = Object.new
-    fake.define_singleton_method(:error) { error }
-    fake.define_singleton_method(:execute) { |cmd| executed << cmd; "" }
+    current_error = error
+    fake.define_singleton_method(:error) { current_error }
+    # Like SshConnection#execute: resets the error before it runs.
+    fake.define_singleton_method(:execute) { |cmd| current_error = nil; executed << cmd; "" }
     fake.define_singleton_method(:upload_content) do |content, path, mode:|
       uploads[path] = [ content, mode ]
       upload_ok
@@ -81,13 +89,15 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
-  test "a failed upload sends nothing" do
+  test "a failed upload sends nothing, cleans up, and keeps the upload's error" do
     app = make_app
     with_ssh(stdout: "", upload_ok: false, error: "Upload failed: disk full") do |commands|
       res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
       assert_equal "not_sent", res.value[:request]
       assert_empty commands
       assert_match(/could not upload/, res.value[:message])
+      assert_equal "Upload failed: disk full", res.value[:error]
+      assert_equal [ "rm -f '#{@uploads.keys.first}'" ], @executed
     end
   end
 
@@ -113,9 +123,30 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "a login banner before the frame is ignored" do
+    app = make_app
+    with_ssh(stdout: "Welcome to the box\n#{remote_out('ok')}") do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      assert res.value[:ok]
+      assert_equal "ok", res.value[:body]
+    end
+  end
+
+  test "a frame whose size does not match is not reported whole" do
+    app = make_app
+    with_ssh(stdout: remote_out("ok", bytes: 5)) do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      refute res.value[:ok]
+      assert res.value[:truncated]
+    end
+    with_ssh(stdout: "#{PrivateHttpAppTool::BODY_MARKER}not base64!\n#{PrivateHttpAppTool::STATUS_MARKER}200 2 0 0") do
+      refute tool.call("app_id" => app.id, "path" => "/").value[:ok]
+    end
+  end
+
   test "an incomplete marker is not reported as a whole response" do
     app = make_app
-    with_ssh(stdout: "#{Base64.strict_encode64('x')}\n#{PrivateHttpAppTool::STATUS_MARKER}200") do
+    with_ssh(stdout: "#{PrivateHttpAppTool::BODY_MARKER}#{Base64.strict_encode64('x')}\n#{PrivateHttpAppTool::STATUS_MARKER}200") do
       res = tool.call("app_id" => app.id, "path" => "/")
       refute res.value[:ok]
       assert res.value[:truncated]
@@ -305,6 +336,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       script = commands.first
     end
     @uploads.each { |path, (content, _)| File.write(path, content) }
+    (@written_request_files ||= []).concat(@uploads.keys)
     @request_file = @uploads.keys.first
     script
   end
@@ -345,7 +377,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
 
   def parse_out(out)
     body, marker = out.split("\n#{PrivateHttpAppTool::STATUS_MARKER}")
-    [ Base64.decode64(body.to_s), marker ]
+    [ Base64.strict_decode64(body.to_s.delete_prefix(PrivateHttpAppTool::BODY_MARKER)), marker ]
   end
 
   test "executed: the POST body reaches curl as JSON; body, status and size come back" do
@@ -405,6 +437,17 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       assert_operator written, :<=, PrivateHttpAppTool::MAX_DOWNLOAD
       assert_equal 153, code
       assert_equal "153", marker.split[2]
+    end
+  end
+
+  test "executed: without curl, nothing was sent (not uncertain)" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      bin = fake_bin(dir)
+      File.delete(File.join(bin, "curl"))
+      _out, err, code = run_shell(script, env: { "PATH" => bin })
+      assert_equal PrivateHttpAppTool::NO_TOOLS, code
+      assert_match(/curl is not installed/, err)
     end
   end
 
