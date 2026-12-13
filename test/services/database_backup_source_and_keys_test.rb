@@ -1,0 +1,107 @@
+require "test_helper"
+
+# Four nightly backups failed on 12-13 Dec for two reasons. Three apps had no
+# reachable database (stopped, or keeping none), and the dump fell through to the
+# HOST's postgres socket: `role "deploy" does not exist` on a box with a host
+# postgres, "No such file or directory" elsewhere. One app's backup pointed at a
+# Cloudflare API token, which has no S3 secret, so the upload failed after the dump.
+class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
+  setup do
+    @user = User.create!(email: "src@example.com")
+    @org = Organization.create_for(@user, name: "Acme")
+    @server = @org.servers.create!(name: "box", status: "online", ip_address: "10.0.0.5")
+    @keys = @org.credentials.create!(name: "r2 keys", provider: "cloudflare", api_key: "AK", api_secret: "SK",
+                                     verified_at: Time.current)
+  end
+
+  def app(slug, method)
+    @org.apps.create!(name: slug.capitalize, slug: slug, server: @server, deploy_method: method,
+                      repository_url: "https://github.com/x/#{slug}.git")
+  end
+
+  def backup_for(app, credential: @keys)
+    @org.backups.create!(app: app, server: @server, provider: "cloudflare_r2", bucket_name: "bk-backups",
+                         status: "pending", credential: credential, enabled: true)
+  end
+
+  # An ssh fake answering `docker ps` for the named containers only, and nothing else.
+  def ssh_with(running)
+    ssh = Object.new
+    ssh.define_singleton_method(:execute) do |cmd|
+      @o = running.find { |name| cmd.include?("name=^#{name}$") } ? "abc123\n" : ""
+      true
+    end
+    ssh.define_singleton_method(:output) { @o }
+    ssh
+  end
+
+  def dump_command(app, running: [])
+    app.define_singleton_method(:derived_database_url) { |*| nil }
+    DatabaseBackup.new(backup_for(app)).send(:build_dump_command, ssh_with(running), "/tmp/x.sql.gz")
+  end
+
+  test "a stopped kamal app is dumped from its postgres accessory, <service>-postgres" do
+    kamal = app("notes", "kamal")
+    svc = kamal.kamal_service_candidates.first
+
+    cmd = dump_command(kamal, running: [ "#{svc}-postgres" ])
+
+    assert_includes cmd, "docker exec #{svc}-postgres"
+    assert_includes cmd, "pg_dumpall"
+  end
+
+  test "a <service>-db accessory counts too, and <slug>-db still wins first" do
+    kamal = app("ledger", "kamal")
+    svc = kamal.kamal_service_candidates.first
+
+    assert_includes dump_command(kamal, running: [ "#{svc}-db" ]), "docker exec #{svc}-db"
+    assert_includes dump_command(kamal, running: [ "ledger-db", "#{svc}-postgres" ]), "docker exec ledger-db"
+  end
+
+  test "a containerised app with no database source never falls back to the host's postgres" do
+    assert_nil dump_command(app("quiet", "kamal"))
+    assert_nil dump_command(app("memo", "docker"))
+  end
+
+  test "a native app still dumps the host DATABASE_URL" do
+    cmd = dump_command(app("hosted", "native"))
+    assert_equal %(pg_dump "$DATABASE_URL" | gzip > /tmp/x.sql.gz), cmd
+  end
+
+  test "run! with no database source fails naming the pause action, before any dump runs" do
+    kamal = app("idle", "kamal")
+    kamal.define_singleton_method(:derived_database_url) { |*| nil }
+    backup = backup_for(kamal)
+    ran = []
+    ssh = ssh_with([])
+    ssh.define_singleton_method(:execute_with_status) { |cmd| ran << cmd; { success: true, output: "", stderr: "" } }
+    prereq = Struct.new(:ok?, :installed?, :detail).new(true, false, "aws present")
+    backup.server.define_singleton_method(:ssh_configured?) { true }
+    BackupPrerequisites.stub(:new, ->(*, **) { Struct.new(:ensure!).new(prereq) }) do
+      service = DatabaseBackup.new(backup, ssh: ssh)
+      refute service.run!
+      assert_match(/No database found for Idle/, service.error)
+      assert_match(/backup_config enabled=false/, service.error)
+    end
+    assert_empty ran.grep(/pg_dump/)
+    assert_equal "failed", backup.reload.status
+  end
+
+  test "a credential with no S3 secret fails before the dump, naming the repoint action" do
+    token = @org.credentials.create!(name: "cf api token", provider: "cloudflare", api_key: "TOKEN", verified_at: Time.current)
+    backup = backup_for(app("pad", "kamal"), credential: token)
+    service = DatabaseBackup.new(backup, ssh: ssh_with([]))
+    refute service.run!
+    assert_match(/has no S3 access key and secret/, service.error)
+    assert_match(/backup_config credential_id/, service.error)
+  end
+
+  test "new backups pick a credential with S3 keys, never a bare API token" do
+    @keys.destroy!
+    @org.credentials.create!(name: "a token", provider: "cloudflare", api_key: "TOKEN", verified_at: Time.current)
+    keys = @org.credentials.create!(name: "z keys", provider: "cloudflare", api_key: "AK2", api_secret: "SK2",
+                                    verified_at: Time.current)
+
+    assert_equal keys, BackupDefaults.new(app("fresh", "kamal")).send(:storage_credential)
+  end
+end

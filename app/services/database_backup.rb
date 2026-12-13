@@ -26,6 +26,15 @@ class DatabaseBackup
       return fail_with("No credential configured")
     end
 
+    # An object-store upload needs an S3 access key AND secret. A Cloudflare API
+    # token is a credential too, but it carries no secret, and the upload then dies
+    # at the very end with "Partial credentials found in env" after the whole dump.
+    if uploads_to_object_store? && !backup.storage_keys?
+      return fail_with("Credential #{backup.credential.name.inspect} has no S3 access key and secret " \
+                       "(an API token alone cannot upload). Point this backup at a storage credential: " \
+                       "conductor_database action=backup_config credential_id=<id>")
+    end
+
     server = backup.server || backup.app&.server
     unless server&.ssh_configured?
       return fail_with("No server with SSH access")
@@ -73,7 +82,13 @@ class DatabaseBackup
     #
     # `bash -o pipefail -c` rather than `set -o pipefail`, because the SSH exec
     # shell is /bin/sh, which on Debian/Ubuntu is dash and has no pipefail.
-    dump_cmd = "bash -o pipefail -c #{esc(build_dump_command(ssh, local_path))}"
+    pipeline = build_dump_command(ssh, local_path)
+    unless pipeline
+      return fail_with("No database found for #{backup.app&.name}: no running app container, no dedicated " \
+                       "database container and no DATABASE_URL. If the app is stopped or keeps no data, " \
+                       "pause this backup: conductor_database action=backup_config enabled=false")
+    end
+    dump_cmd = "bash -o pipefail -c #{esc(pipeline)}"
     dump = ssh.execute_with_status(dump_cmd)
     unless dump[:success]
       return fail_with("Database dump failed: #{(dump[:stderr].presence || dump[:output]).to_s.strip[0, 200]}")
@@ -219,6 +234,12 @@ class DatabaseBackup
       # intellecta.co's backup fell through to the branch below, dumped an empty
       # variable, and Conductor instead picked up an abandoned container.
       %(. #{esc(backup.env_file)} && pg_dump "$DATABASE_URL" | gzip > #{output_path})
+    elsif app&.kamal? || app&.deploy_method == "docker"
+      # A containerised app's data is never in the HOST's postgres. Falling through
+      # to the host socket dumped whatever answered there: on a box with a host
+      # postgres it failed as `role "deploy" does not exist`, and with a matching
+      # role it would have "succeeded" with another app's data. nil = no source.
+      nil
     else
       # Last resort (native/host app): DATABASE_URL from the host env.
       %(pg_dump "$DATABASE_URL" | gzip > #{output_path})
@@ -227,11 +248,24 @@ class DatabaseBackup
 
   # The app's dedicated DB container name if one is actually running on the box,
   # else nil. Named <slug>-db by DedicatedDbProvisioner.
+  # A kamal app's own postgres ACCESSORY counts too: kamal names it
+  # `<service>-<accessory>`, so `<service>-db` or `<service>-postgres`. It keeps
+  # running while the app is stopped, which is when the app container cannot be
+  # asked for its DATABASE_URL.
   def dedicated_db_container(ssh, app)
     return nil unless app
-    name = "#{app.slug}-db"
-    ssh.execute("docker ps -q -f name=^#{esc(name)}$")
-    ssh.output.to_s.strip.present? ? name : nil
+    db_container_candidates(app).find do |name|
+      ssh.execute("docker ps -q -f name=^#{esc(name)}$")
+      ssh.output.to_s.strip.present?
+    end
+  end
+
+  def db_container_candidates(app)
+    names = [ "#{app.slug}-db" ]
+    if app.kamal?
+      app.kamal_service_candidates.each { |svc| names << "#{svc}-db" << "#{svc}-postgres" }
+    end
+    names.uniq
   end
 
   # A shell expression resolving to the app's running container id, or nil for a
