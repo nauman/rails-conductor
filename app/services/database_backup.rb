@@ -26,6 +26,15 @@ class DatabaseBackup
       return fail_with("No credential configured")
     end
 
+    # An object-store upload needs an S3 access key AND secret. A Cloudflare API
+    # token is a credential too, but it carries no secret, and the upload then dies
+    # at the very end with "Partial credentials found in env" after the whole dump.
+    if uploads_to_object_store? && !backup.storage_keys?
+      return fail_with("Credential #{backup.credential.name.inspect} has no S3 access key and secret " \
+                       "(an API token alone cannot upload). Point this backup at a storage credential: " \
+                       "conductor_database action=backup_config credential_id=<id>")
+    end
+
     server = backup.server || backup.app&.server
     unless server&.ssh_configured?
       return fail_with("No server with SSH access")
@@ -73,7 +82,13 @@ class DatabaseBackup
     #
     # `bash -o pipefail -c` rather than `set -o pipefail`, because the SSH exec
     # shell is /bin/sh, which on Debian/Ubuntu is dash and has no pipefail.
-    dump_cmd = "bash -o pipefail -c #{esc(build_dump_command(ssh, local_path))}"
+    pipeline = build_dump_command(ssh, local_path)
+    unless pipeline
+      return fail_with("No database found for #{backup.app&.name}: no running app container, no dedicated " \
+                       "database container and no DATABASE_URL. If the app is stopped or keeps no data, " \
+                       "pause this backup: conductor_database action=backup_config enabled=false")
+    end
+    dump_cmd = "bash -o pipefail -c #{esc(pipeline)}"
     dump = ssh.execute_with_status(dump_cmd)
     unless dump[:success]
       return fail_with("Database dump failed: #{(dump[:stderr].presence || dump[:output]).to_s.strip[0, 200]}")
@@ -165,14 +180,46 @@ class DatabaseBackup
     return derived if derived.present?
 
     container = dump_source_container(app)
+    # A native app has no container to be stopped; it keeps the host-env path.
     return nil unless container
 
+    @app_container_running = app_container_running?(ssh, app, container)
+    # A running container is the only authority on what it uses: when it cannot
+    # say, the backup fails rather than guess from the stored value, which may be
+    # a set_env not yet deployed. The stored value speaks only for a stopped app.
+    return stored_database_url(app) unless @app_container_running
+
+    live_database_url(ssh, container)
+  end
+
+  # Stopped means NO container answers to ANY of the app's identities, not just
+  # the first one dump_source_container tries: an adopted kamal app can run under
+  # its normalised service label.
+  def app_container_running?(ssh, app, container)
+    probes = [ container ]
+    if app.kamal?
+      probes += app.kamal_service_candidates.map { |svc| "$(docker ps -q --filter label=service=#{esc(svc)} | head -1)" }
+    end
+    probes.any? do |probe|
+      ssh.execute("echo #{probe}")
+      ssh.output.to_s.strip.present?
+    end
+  end
+
+  def live_database_url(ssh, container)
     ssh.execute("docker exec #{container} printenv DATABASE_URL")
     env_url = ssh.output.to_s.strip
     return env_url if env_url.start_with?("postgres")
 
     ssh.execute("docker exec #{container} #{RAILS_DSN_PROBE}")
     ssh.output.to_s[/CONDUCTOR_DSN=(\S+)/, 1]
+  end
+
+  # A DATABASE_URL stored in Conductor: the app's own word for where its data is
+  # while it is stopped and no container can be asked.
+  def stored_database_url(app)
+    stored = app&.env_hash&.dig("DATABASE_URL").to_s.strip
+    stored.start_with?("postgres") ? stored : nil
   end
 
   # Build the dump command, most-reliable source first:
@@ -208,7 +255,16 @@ class DatabaseBackup
 
     url = resolve_database_url(ssh)
     net = app&.deploy_network
-    if url.present? && net.present?
+    # Only when the app cannot name its own database (stopped, no derived URL):
+    # its kamal postgres accessory. Never before the DSN, because an app that
+    # moved databases can leave its old accessory running, and dumping that would
+    # report success while protecting none of the current data.
+    # And only for a STOPPED app: a running one whose DSN could not be read
+    # fails rather than guess.
+    accessory = url.blank? && !@app_container_running ? accessory_db_container(ssh, app) : nil
+    if accessory
+      %(docker exec #{esc(accessory)} sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}"' | gzip > #{output_path})
+    elsif url.present? && net.present?
       "docker run --rm --network #{esc(net)} #{esc(PostgresContainerClient::DEFAULT_IMAGE)} pg_dump #{esc(url)} | gzip > #{output_path}"
     elsif url.present?
       "pg_dump #{esc(url)} | gzip > #{output_path}"
@@ -219,6 +275,12 @@ class DatabaseBackup
       # intellecta.co's backup fell through to the branch below, dumped an empty
       # variable, and Conductor instead picked up an abandoned container.
       %(. #{esc(backup.env_file)} && pg_dump "$DATABASE_URL" | gzip > #{output_path})
+    elsif app&.kamal? || app&.deploy_method == "docker"
+      # A containerised app's data is never in the HOST's postgres. Falling through
+      # to the host socket dumped whatever answered there: on a box with a host
+      # postgres it failed as `role "deploy" does not exist`, and with a matching
+      # role it would have "succeeded" with another app's data. nil = no source.
+      nil
     else
       # Last resort (native/host app): DATABASE_URL from the host env.
       %(pg_dump "$DATABASE_URL" | gzip > #{output_path})
@@ -229,9 +291,25 @@ class DatabaseBackup
   # else nil. Named <slug>-db by DedicatedDbProvisioner.
   def dedicated_db_container(ssh, app)
     return nil unless app
-    name = "#{app.slug}-db"
-    ssh.execute("docker ps -q -f name=^#{esc(name)}$")
-    ssh.output.to_s.strip.present? ? name : nil
+    running_container(ssh, [ "#{app.slug}-db" ])
+  end
+
+  # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,
+  # so `<service>-db` or `<service>-postgres`. It keeps running while the app is
+  # stopped, which is when the app container cannot be asked for its DATABASE_URL.
+  # The EXACT service name only: the separator-stripped candidate of `my-app`
+  # is `myapp`, which can be another app on the same box.
+  def accessory_db_container(ssh, app)
+    return nil unless app&.kamal? && app.kamal_service.present?
+    svc = app.kamal_service
+    running_container(ssh, [ "#{svc}-db", "#{svc}-postgres" ] - [ "#{app.slug}-db" ])
+  end
+
+  def running_container(ssh, names)
+    names.find do |name|
+      ssh.execute("docker ps -q -f name=^#{esc(name)}$")
+      ssh.output.to_s.strip.present?
+    end
   end
 
   # A shell expression resolving to the app's running container id, or nil for a

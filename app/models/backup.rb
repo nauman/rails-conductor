@@ -71,6 +71,10 @@ class Backup < ApplicationRecord
   scope :recent, -> { order(created_at: :desc) }
   scope :for_provider, ->(provider) { where(provider: provider) }
   scope :enabled, -> { where(enabled: true) }
+
+  # True when the credential can sign an S3 upload: an access key and a secret.
+  # A Cloudflare API token has a key and no secret.
+  def storage_keys? = credential.present? && credential.api_key.present? && credential.api_secret.present?
   # Due AND not already running. Without the second half, a backup whose process
   # died mid-run stays "running" with next_run_at in the past, so the dispatcher
   # re-enqueues it EVERY MINUTE — a stampede that exhausted SSH on the box and
