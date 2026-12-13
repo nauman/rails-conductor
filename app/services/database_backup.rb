@@ -180,7 +180,10 @@ class DatabaseBackup
     return derived if derived.present?
 
     container = dump_source_container(app)
-    @app_container_running = container.present? && container_running?(ssh, container)
+    # A native app has no container to be stopped; it keeps the host-env path.
+    return nil unless container
+
+    @app_container_running = app_container_running?(ssh, app, container)
     # A running container is the only authority on what it uses: when it cannot
     # say, the backup fails rather than guess from the stored value, which may be
     # a set_env not yet deployed. The stored value speaks only for a stopped app.
@@ -189,9 +192,18 @@ class DatabaseBackup
     live_database_url(ssh, container)
   end
 
-  def container_running?(ssh, container)
-    ssh.execute("echo #{container}")
-    ssh.output.to_s.strip.present?
+  # Stopped means NO container answers to ANY of the app's identities, not just
+  # the first one dump_source_container tries: an adopted kamal app can run under
+  # its normalised service label.
+  def app_container_running?(ssh, app, container)
+    probes = [ container ]
+    if app.kamal?
+      probes += app.kamal_service_candidates.map { |svc| "$(docker ps -q --filter label=service=#{esc(svc)} | head -1)" }
+    end
+    probes.any? do |probe|
+      ssh.execute("echo #{probe}")
+      ssh.output.to_s.strip.present?
+    end
   end
 
   def live_database_url(ssh, container)
@@ -285,10 +297,12 @@ class DatabaseBackup
   # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,
   # so `<service>-db` or `<service>-postgres`. It keeps running while the app is
   # stopped, which is when the app container cannot be asked for its DATABASE_URL.
+  # The EXACT service name only: the separator-stripped candidate of `my-app`
+  # is `myapp`, which can be another app on the same box.
   def accessory_db_container(ssh, app)
-    return nil unless app&.kamal?
-    names = app.kamal_service_candidates.flat_map { |svc| [ "#{svc}-db", "#{svc}-postgres" ] }
-    running_container(ssh, names.uniq - [ "#{app.slug}-db" ])
+    return nil unless app&.kamal? && app.kamal_service.present?
+    svc = app.kamal_service
+    running_container(ssh, [ "#{svc}-db", "#{svc}-postgres" ] - [ "#{app.slug}-db" ])
   end
 
   def running_container(ssh, names)

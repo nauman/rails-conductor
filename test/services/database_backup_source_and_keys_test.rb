@@ -119,6 +119,37 @@ class DatabaseBackupSourceAndKeysTest < ActiveSupport::TestCase
     assert_nil DatabaseBackup.new(backup_for(kamal)).send(:build_dump_command, ssh, "/tmp/x.sql.gz")
   end
 
+  test "an accessory is matched on the exact service name, never the separator-stripped one" do
+    kamal = @org.apps.create!(name: "My app", slug: "my-app", server: @server, deploy_method: "kamal",
+                              repository_url: "https://github.com/x/my-app.git")
+    stripped = kamal.kamal_service_candidates.last
+    skip "service name has no separator" if stripped == kamal.kamal_service
+
+    assert_nil dump_command(kamal, running: [ "#{stripped}-db", "#{stripped}-postgres" ])
+  end
+
+  test "a kamal app running under its normalised service label is not treated as stopped" do
+    kamal = app("adopted", "kamal")
+    kamal.define_singleton_method(:derived_database_url) { |*| nil }
+    kamal.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@next-pg:5432/adopted", secret: true)
+    last = kamal.kamal_service_candidates.last
+    ssh = Object.new
+    ssh.define_singleton_method(:execute) do |cmd|
+      @o = cmd.start_with?("echo ") && cmd.include?("label=service=#{last} ") && !cmd.include?("role=web") ? "c0ffee\n" : ""
+      true
+    end
+    ssh.define_singleton_method(:output) { @o }
+
+    assert_nil DatabaseBackup.new(backup_for(kamal)).send(:resolve_database_url, ssh)
+  end
+
+  test "a native app never takes the stored-URL fallback; it keeps the host env" do
+    native = app("hostapp", "native")
+    native.env_variables.create!(key: "DATABASE_URL", value: "postgres://u:p@next-pg:5432/h", secret: true)
+
+    assert_equal %(pg_dump "$DATABASE_URL" | gzip > /tmp/x.sql.gz), dump_command(native)
+  end
+
   test "a containerised app with no database source never falls back to the host's postgres" do
     assert_nil dump_command(app("quiet", "kamal"))
     assert_nil dump_command(app("memo", "docker"))
