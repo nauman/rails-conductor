@@ -27,9 +27,12 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   def with_ssh(stdout:, success: true, exit_code: 0, stderr: "", error: nil, upload_ok: true)
     commands = []
     @uploads = {}
+    @executed = []
     uploads = @uploads
+    executed = @executed
     fake = Object.new
     fake.define_singleton_method(:error) { error }
+    fake.define_singleton_method(:execute) { |cmd| executed << cmd; "" }
     fake.define_singleton_method(:upload_content) do |content, path, mode:|
       uploads[path] = [ content, mode ]
       upload_ok
@@ -85,6 +88,37 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       assert_equal "not_sent", res.value[:request]
       assert_empty commands
       assert_match(/could not upload/, res.value[:message])
+    end
+  end
+
+  test "a script that never reported has its request file removed from Conductor's side" do
+    app = make_app
+    with_ssh(stdout: "", success: false, exit_code: 1, error: "SSH error: connection closed") do
+      tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
+      assert_equal [ "rm -f '#{@uploads.keys.first}'" ], @executed
+    end
+    with_ssh(stdout: remote_out("ok")) do
+      tool.call("app_id" => app.id, "path" => "/")
+      assert_empty @executed, "a script that reported cleans up after itself"
+    end
+  end
+
+  test "a failed command's error never carries the response output" do
+    app = make_app
+    out = remote_out("secret-response", status: 200, rc: 153)
+    with_ssh(stdout: out, success: false, exit_code: 153, stderr: "", error: out) do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      assert_nil res.value[:error]
+      refute_includes PrivateHttpAppTool.audit_result(res.value).to_json, "secret-response"
+    end
+  end
+
+  test "an incomplete marker is not reported as a whole response" do
+    app = make_app
+    with_ssh(stdout: "#{Base64.strict_encode64('x')}\n#{PrivateHttpAppTool::STATUS_MARKER}200") do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      refute res.value[:ok]
+      assert res.value[:truncated]
     end
   end
 
@@ -278,13 +312,17 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   # A bin dir with a fake curl that records its args and body file, runs
   # `write` (shell) to produce the response into -o, and prints `status`; plus
   # links to the real tools the script needs, except those in `without`.
-  def fake_bin(dir, write: ":", status: "200", without: [])
+  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095")
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
-    %w[mktemp rm head printf wc tr base64 cat].each do |name|
+    %w[mktemp rm head printf wc tr base64 cat grep].each do |name|
       next if without.include?(name)
       real = `command -v #{name}`.strip
       File.symlink(real, File.join(bin, name)) if real.start_with?("/")
+    end
+    unless without.include?("docker")
+      File.write(File.join(bin, "docker"), "#!/bin/sh\n[ \"$1 $2\" = 'port conductor-svc-docker-9095' ] && echo '8080/tcp -> #{published}'\n")
+      File.chmod(0o755, File.join(bin, "docker"))
     end
     File.write(File.join(bin, "curl"), <<~SH)
       #!/bin/sh
@@ -340,7 +378,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       # The guard runs before anything else, so the file is left for cleanup.
       _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, without: %w[base64]) })
-      assert_equal PrivateHttpAppTool::NO_BASE64, code
+      assert_equal PrivateHttpAppTool::NO_TOOLS, code
       assert_match(/nothing was sent/, err)
       refute File.exist?("#{dir}/curl-args"), "curl ran without base64"
     end
@@ -370,6 +408,27 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "executed: without tr (or any needed tool), curl never runs" do
+    script = script_for("path" => "/x")
+    in_a_sandbox do |dir|
+      _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, without: %w[tr]) })
+      assert_equal PrivateHttpAppTool::NO_TOOLS, code
+      assert_match(/tr is not installed/, err)
+      refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
+  test "executed: if the app's container does not publish the port, curl never runs" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, published: "127.0.0.1:5432") })
+      assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
+      assert_match(/does not publish/, err)
+      refute File.exist?("#{dir}/curl-args")
+      refute File.exist?(@request_file), "the request file is deleted even when nothing is sent"
+    end
+  end
+
   test "executed: a missing request file means curl never runs" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     File.delete(@request_file)
@@ -384,7 +443,10 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   test "executed: a response that cannot be read is flagged, not reported empty" do
     script = script_for("path" => "/x")
     in_a_sandbox do |dir|
-      out, = run_shell(script, env: { "PATH" => fake_bin(dir, write: "printf data", without: %w[head]) })
+      bin = fake_bin(dir, write: "printf data", without: %w[head])
+      File.write(File.join(bin, "head"), "#!/bin/sh\nexit 1\n") # present, but the read fails
+      File.chmod(0o755, File.join(bin, "head"))
+      out, = run_shell(script, env: { "PATH" => bin })
       assert_equal "1", out.split("\n#{PrivateHttpAppTool::STATUS_MARKER}").last.split[3]
     end
   end

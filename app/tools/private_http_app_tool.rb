@@ -29,9 +29,12 @@ class PrivateHttpAppTool
   MAX_TIMEOUT = 100
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
-  NO_BASE64 = 92
+  NO_TOOLS = 92
   NO_REQUEST_FILE = 93
-  NOT_RUN = [ NO_TEMP, NO_BASE64, NO_REQUEST_FILE ].freeze
+  NOT_THIS_APP = 94
+  NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP ].freeze
+  # Everything the script runs besides curl; checked before the request goes out.
+  TOOLS = %w[base64 head tr wc mktemp grep docker].freeze
   # SshConnection errors that can only happen before a session exists. A
   # timeout is NOT here: it can fire after curl has sent the request.
   SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Could not resolve hostname|No SSH key|No IP address)/
@@ -95,10 +98,14 @@ class PrivateHttpAppTool
     ssh = SshConnection.new(app.server)
     request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
     unless ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
+      remove_request_file(ssh, request_file) # a partial upload may have left it
       return Result.ok(not_sent(app, http_method, path, ssh.error.to_s))
     end
-    res = ssh.execute_with_status(curl_command(http_method, request_file, body, timeout))
+    res = ssh.execute_with_status(curl_command(app, http_method, request_file, timeout))
     ssh_error = ssh.error.to_s
+    # The script deletes the file itself once it starts; if it never printed a
+    # result it may not have started, so delete it from here too.
+    remove_request_file(ssh, request_file) unless res[:stdout].to_s.include?(STATUS_MARKER) || NOT_RUN.include?(res[:exit_code])
     parsed = parse(res[:stdout].to_s)
     request = request_state(res, parsed, http_method, ssh_error)
     status = parsed[:status]
@@ -115,7 +122,7 @@ class PrivateHttpAppTool
       body_encoding: parsed[:encoding],
       truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed],
       bytes:     parsed[:bytes],
-      error:     (res[:stderr].to_s.strip.presence || ssh_error.presence unless res[:success]),
+      error:     error_text(res, ssh_error),
       message:   message(app, http_method, path, res, parsed, request, ssh_error),
       _organization: app.organization || app.server&.organization
     })
@@ -150,8 +157,12 @@ class PrivateHttpAppTool
   end
 
   # A POSIX sh script, run by the SSH user's shell. It holds only constants,
-  # integers and the random request-file path — nothing the caller sent.
+  # integers, the app's container name and the random request-file path —
+  # nothing the caller sent.
   #
+  # - Before anything is sent: every tool it needs exists, and the app's own
+  #   container publishes 127.0.0.1:<port>. A stored port alone could point at
+  #   some other service on the box.
   # - curl ignores ~/.curlrc (-q, which must come first) and every proxy setting
   #   (--noproxy '*'): the request goes to loopback and nowhere else. The
   #   request file is deleted on exit, whatever happens.
@@ -161,14 +172,16 @@ class PrivateHttpAppTool
   # - Only the first MAX_OUTPUT bytes come back, base64-encoded so SSH chunking
   #   cannot split a multibyte character, then status, full size, curl's exit
   #   and whether reading or encoding the response failed.
-  def curl_command(http_method, request_file, body, timeout)
+  def curl_command(app, http_method, request_file, timeout)
     curl = "curl -q -K \"$c\" -sS --noproxy '*' -m #{timeout.to_i} --max-filesize #{MAX_DOWNLOAD} " \
            "-o \"$o\" -w '%{http_code}' -X #{http_method}"
     [
       "c='#{request_file}'",
       "trap 'rm -f \"$c\" \"$o\" \"$h\"' EXIT",
       "[ -f \"$c\" ] || { echo 'the request file is missing; nothing was sent' >&2; exit #{NO_REQUEST_FILE}; }",
-      "command -v base64 >/dev/null 2>&1 || { echo 'base64 is not installed; nothing was sent' >&2; exit #{NO_BASE64}; }",
+      "for t in #{TOOLS.join(' ')}; do command -v \"$t\" >/dev/null 2>&1 || { echo \"$t is not installed; nothing was sent\" >&2; exit #{NO_TOOLS}; }; done",
+      "docker port #{Shellwords.escape(app.container_name)} 2>/dev/null | grep -q ' -> 127\\.0\\.0\\.1:#{app.published_port.to_i}$' || " \
+      "{ echo '#{app.container_name} does not publish 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP}; }",
       "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
       "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl})",
       "rc=$?",
@@ -178,6 +191,20 @@ class PrivateHttpAppTool
       "printf '\\n#{STATUS_MARKER}%s %s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\" \"$encrc\"",
       "exit $rc"
     ].join("\n")
+  end
+
+  def remove_request_file(ssh, request_file)
+    ssh.execute("rm -f '#{request_file}'")
+  rescue StandardError
+    nil
+  end
+
+  # stderr, or the SSH failure when nothing came back. Never stdout: on a failed
+  # command SshConnection#error can hold the encoded response.
+  def error_text(res, ssh_error)
+    return nil if res[:success]
+
+    res[:stderr].to_s.strip.presence || (ssh_error.presence if res[:stdout].to_s.empty?)
   end
 
   def not_sent(app, http_method, path, error)
@@ -193,7 +220,10 @@ class PrivateHttpAppTool
     idx = raw.rindex(STATUS_MARKER)
     return { body: nil, status: nil, bytes: nil, returned: 0, encoding: nil, oversize: false, encode_failed: false } unless idx
 
-    status, bytes, rc, encrc = raw[(idx + STATUS_MARKER.length)..].to_s.split
+    fields = raw[(idx + STATUS_MARKER.length)..].to_s.split
+    # An incomplete marker means the script could not finish reporting.
+    fields = [ fields[0], fields[1], fields[2], "1" ] unless fields.size == 4 && fields.all? { |f| f.match?(/\A\d+\z/) }
+    status, bytes, rc, encrc = fields
     decoded = Base64.decode64(raw[0...idx].strip)
     text = decoded.dup.force_encoding(Encoding::UTF_8)
     body, encoding = text.valid_encoding? ? [ text, "utf-8" ] : [ Base64.strict_encode64(decoded), "base64" ]
@@ -221,8 +251,10 @@ class PrivateHttpAppTool
     status = parsed[:status]
     if res[:exit_code] == NO_REQUEST_FILE
       "The uploaded request was missing on #{app.server.name}; nothing was sent."
-    elsif res[:exit_code] == NO_BASE64
-      "#{app.server.name} has no base64 tool; nothing was sent."
+    elsif res[:exit_code] == NO_TOOLS
+      "#{app.server.name} lacks a tool the call needs (#{res[:stderr].to_s.strip}); nothing was sent."
+    elsif res[:exit_code] == NOT_THIS_APP
+      "#{app.name}'s container is not running with 127.0.0.1:#{app.published_port} published; nothing was sent. Deploy it, or fix the app's port."
     elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)
       "Conductor could not open SSH to #{app.server.name} (#{ssh_error}); nothing was sent."
     elsif status && !res[:success]
