@@ -251,6 +251,13 @@ own `KAMAL_REGISTRY_PASSWORD` uses it on its next deploy. A grandfathered app
 reply lists the apps that override it, so a stale per-app copy can be unset with
 `conductor_app_config action=unset_env`. Owner-only.
 
+If one app already holds a working login, Conductor can promote it without anyone handling
+the token: `conductor_app_config action=set_registry adopt_from_app=<app id or name>`
+copies that app's stored `KAMAL_REGISTRY_PASSWORD` and `KAMAL_REGISTRY_USERNAME` into the
+organization's credential for that app's registry. The secret goes from one encrypted
+column to another and is never in the input, the reply or the audit record. The source app
+must be in the same organization and must hold its own password.
+
 Conductor runs Kamal through `lib/kamal_ext/exe/kamal`, which logs in with
 `docker login --password-stdin` on the control machine and on every host: the registry
 password is never a command-line argument, so it is not in any process list.
