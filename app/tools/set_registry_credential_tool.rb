@@ -73,8 +73,8 @@ class SetRegistryCredentialTool
   # guess there, so the operator must name the server rather than let a GHCR token
   # overwrite the organization's Docker Hub login.
   def source_registry(source, env, requested)
-    requested = Credential.registry_host(requested) if requested.present?
-    known = Credential.registry_host(source.registry_server) if source.self_describing? || env["KAMAL_REGISTRY_SERVER"].present?
+    requested = (Credential.registry_host(requested).presence if requested.present?)
+    known = (Credential.registry_host(source.registry_server).presence if source.self_describing? || env["KAMAL_REGISTRY_SERVER"].present?)
 
     if known && requested && known != requested
       return [ nil, "#{source.name}'s login is for #{known}, not #{requested}" ]

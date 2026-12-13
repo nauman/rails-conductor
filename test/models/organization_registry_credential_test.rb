@@ -274,6 +274,10 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     assert_match(/pass registry_server/, result.error)
     assert_nil @org.registry_credential_for("docker.io")
 
+    refute adopt("Appone", registry_server: "").success?, "a blank registry is not a registry"
+    refute adopt("Appone", registry_server: "  ").success?
+    assert_nil @org.credentials.find_by(provider: Credential::REGISTRY_PROVIDER)
+
     assert adopt("Appone", registry_server: "ghcr.io").success?
     assert_equal "kept-token", @org.registry_credential_for("ghcr.io").api_secret
     assert_nil @org.registry_credential_for("docker.io")
