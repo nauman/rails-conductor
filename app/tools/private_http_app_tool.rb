@@ -7,7 +7,8 @@
 # Deliberately narrow: docker apps with NO domain only (a public app is reached
 # through its domain), GET or POST only, a plain path, a JSON body. Nothing the
 # caller sends reaches the shell unescaped: the path is allowlisted and the body
-# travels base64-encoded.
+# travels base64-encoded. Bodies and query values never reach the audit log
+# (McpCall reads .audit_arguments / .audit_result).
 class PrivateHttpAppTool
   include ActorScoped
 
@@ -16,18 +17,43 @@ class PrivateHttpAppTool
   PATH_RE = %r{\A/[A-Za-z0-9._~/-]*(\?[A-Za-z0-9._~=&%-]*)?\z}
   MAX_BODY = 64 * 1024
   MAX_OUTPUT = 64 * 1024
-  # Bytes curl may write to the server's temp file; only MAX_OUTPUT come back.
+  # Most bytes curl may write to the server's temp file, enforced by ulimit
+  # whatever the curl version. ulimit -f counts 1024-byte blocks in bash and
+  # 512 in dash, so the limit is set in KiB: at most this, at least half of it.
+  # Only MAX_OUTPUT bytes come back.
   MAX_DOWNLOAD = 10 * 1024 * 1024
   DEFAULT_TIMEOUT = 60
   # Below Conductor's proxy response_timeout (120s) with room for SSH, so a
   # caller never sees a 504 while a POST is still running.
   MAX_TIMEOUT = 100
-  # Exit code when the request body cannot be decoded: curl is never run.
+  # Script exits before curl runs: no temp files, body not decodable.
+  NO_TEMP = 91
   DECODE_FAILED = 90
-  STATUS_MARKER = "__CONDUCTOR_HTTP_STATUS__"
+  # curl exit codes that mean no request reached the app.
+  CURL_NOT_SENT = [ 6, 7 ].freeze # could not resolve / could not connect
+  STATUS_MARKER = "__CONDUCTOR_HTTP__"
 
   def initialize(user:)
     @user = user
+  end
+
+  # What the audit log keeps of the call's input: no body, no query values.
+  def self.audit_arguments(args)
+    args = args.dup
+    args["body"] = "[OMITTED #{args['body'].to_json.bytesize} bytes]" if args.key?("body")
+    args["path"] = strip_query(args["path"]) if args.key?("path")
+    args
+  end
+
+  # What the audit log keeps of the result: status and sizes, not the body.
+  def self.audit_result(value)
+    return value unless value.is_a?(Hash)
+
+    value.merge(body: "[OMITTED]", path: strip_query(value[:path]), message: strip_query(value[:message].to_s))
+  end
+
+  def self.strip_query(str)
+    str.to_s.gsub(/\?\S*/, "?[OMITTED]")
   end
 
   def call(input)
@@ -45,7 +71,7 @@ class PrivateHttpAppTool
 
     path = input["path"].to_s
     unless path.match?(PATH_RE)
-      return Result.fail("Invalid path '#{path[0, 200]}'. Give a plain path starting with / (letters, digits, . _ ~ - /, optional ?query).")
+      return Result.fail("Invalid path. Give a plain path starting with / (letters, digits, . _ ~ - /, optional ?query).")
     end
 
     body = input.key?("body") ? encode_body(input["body"]) : nil
@@ -57,24 +83,25 @@ class PrivateHttpAppTool
     timeout = DEFAULT_TIMEOUT unless timeout.positive?
     timeout = [ timeout, MAX_TIMEOUT ].min
 
-    command = curl_command(app, http_method, path, body, timeout)
-    res = SshConnection.new(app.server).execute_with_status(command)
-    response_body, status, bytes = split_status(res[:stdout].to_s)
-    truncated = bytes.to_i > response_body.bytesize
+    res = SshConnection.new(app.server).execute_with_status(curl_command(app, http_method, path, body, timeout))
+    parsed = parse(res[:stdout].to_s)
+    request = request_state(res, parsed, http_method)
+    status = parsed[:status]
 
     Result.ok({
       app:       app.name,
       method:    http_method,
       path:      path,
       ok:        res[:success] && status.to_i.between?(200, 299),
-      status:    status&.to_i,
+      status:    status,
+      request:   request,
       exit_code: res[:exit_code],
-      body:      response_body,
-      truncated: truncated,
-      bytes:     bytes&.to_i,
+      body:      parsed[:body],
+      body_encoding: parsed[:encoding],
+      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize],
+      bytes:     parsed[:bytes],
       error:     (res[:stderr].to_s.strip.presence unless res[:success]),
-      body_sent: (res[:exit_code] != DECODE_FAILED),
-      message:   message(app, http_method, path, res, status),
+      message:   message(app, http_method, path, res, status, request),
       _organization: app.organization || app.server&.organization
     })
   end
@@ -98,8 +125,11 @@ class PrivateHttpAppTool
   #   POST can never go out empty.
   # - curl ignores ~/.curlrc (-q, which must come first) and every proxy setting
   #   (--noproxy '*'): the request goes to loopback and nowhere else.
-  # - The response lands in a temp file, capped at MAX_DOWNLOAD, and only the
-  #   first MAX_OUTPUT bytes come back over SSH, followed by the status and size.
+  # - The response lands in a temp file. ulimit -f caps what curl can write
+  #   (curl is killed past it, flagged as oversize); --max-filesize refuses a
+  #   too-large declared size up front.
+  # - Only the first MAX_OUTPUT bytes come back, base64-encoded so SSH chunking
+  #   cannot split a multibyte character, then the status and full size.
   def curl_command(app, http_method, path, body, timeout)
     url = "http://127.0.0.1:#{app.published_port.to_i}#{path}"
     curl = [
@@ -110,7 +140,7 @@ class PrivateHttpAppTool
     curl << "'#{url}'"
 
     lines = [
-      "b=$(mktemp) && o=$(mktemp) || exit 91",
+      "b=$(mktemp) && o=$(mktemp) || exit #{NO_TEMP}",
       "trap 'rm -f \"$b\" \"$o\"' EXIT"
     ]
     if body
@@ -118,28 +148,50 @@ class PrivateHttpAppTool
                "{ echo 'could not decode the request body; nothing was sent' >&2; exit #{DECODE_FAILED}; }"
     end
     lines += [
-      "code=$(#{curl.join(' ')})",
+      "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl.join(' ')})",
       "rc=$?",
-      "head -c #{MAX_OUTPUT} \"$o\"",
-      "printf '\\n#{STATUS_MARKER}%s %s' \"$code\" \"$(wc -c < \"$o\" | tr -d ' ')\"",
+      "head -c #{MAX_OUTPUT} \"$o\" | base64 | tr -d '\\n'",
+      "printf '\\n#{STATUS_MARKER}%s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\"",
       "exit $rc"
     ]
     lines.join("\n")
   end
 
-  def split_status(raw)
+  def parse(raw)
     idx = raw.rindex(STATUS_MARKER)
-    return [ raw, nil, nil ] unless idx
+    return { body: nil, status: nil, bytes: nil, returned: 0, encoding: nil, oversize: false } unless idx
 
-    status, bytes = raw[(idx + STATUS_MARKER.length)..].to_s.split
-    [ raw[0...idx].delete_suffix("\n"), status.presence, bytes ]
+    status, bytes, rc = raw[(idx + STATUS_MARKER.length)..].to_s.split
+    decoded = Base64.decode64(raw[0...idx].strip)
+    text = decoded.dup.force_encoding(Encoding::UTF_8)
+    body, encoding = text.valid_encoding? ? [ text, "utf-8" ] : [ Base64.strict_encode64(decoded), "base64" ]
+    status = status.to_i.positive? ? status.to_i : nil
+    # Killed by SIGXFSZ (128+25) or refused by --max-filesize (63): over the cap.
+    oversize = [ 153, 63 ].include?(rc.to_i)
+
+    { body: body, status: status, bytes: bytes&.to_i, returned: decoded.bytesize, encoding: encoding, oversize: oversize }
   end
 
-  def message(app, http_method, path, res, status)
+  # "sent": the app answered. "not_sent": the request provably never left (SSH
+  # down, script refused, nothing listening). "uncertain": curl may have sent
+  # it and lost the answer — a POST may have taken effect; do not blindly retry.
+  def request_state(res, parsed, http_method)
+    return "sent" if parsed[:status]
+    return "not_sent" if res[:exit_code].nil? || [ NO_TEMP, DECODE_FAILED ].include?(res[:exit_code])
+    return "not_sent" if CURL_NOT_SENT.include?(res[:exit_code])
+
+    http_method == "GET" && res[:success] ? "sent" : "uncertain"
+  end
+
+  def message(app, http_method, path, res, status, request)
     if res[:exit_code] == DECODE_FAILED
       "The request body could not be decoded on #{app.server.name}; nothing was sent."
-    elsif !res[:success]
-      "Could not reach #{app.name} on 127.0.0.1:#{app.published_port} (curl exit #{res[:exit_code] || '?'}) — is it deployed and up?"
+    elsif status && !res[:success]
+      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{res[:exit_code]})."
+    elsif request == "not_sent"
+      "Could not reach #{app.name} on 127.0.0.1:#{app.published_port} (exit #{res[:exit_code] || 'none: SSH failed'}) — nothing was sent. Is it deployed and up?"
+    elsif request == "uncertain"
+      "#{http_method} #{path} on #{app.name} got no answer (curl exit #{res[:exit_code]}); it may or may not have taken effect."
     else
       "#{http_method} #{path} on #{app.name} returned HTTP #{status || '?'}."
     end
