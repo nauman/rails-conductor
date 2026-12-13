@@ -29,6 +29,10 @@ class PrivateHttpAppTool
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
   DECODE_FAILED = 90
+  NO_BASE64 = 92
+  NOT_RUN = [ NO_TEMP, DECODE_FAILED, NO_BASE64 ].freeze
+  # SshConnection errors raised before the command could start.
+  SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Connection timed out|Could not resolve hostname|No SSH key|No IP address)/
   # curl exit codes that mean no request reached the app.
   CURL_NOT_SENT = [ 6, 7 ].freeze # could not resolve / could not connect
   STATUS_MARKER = "__CONDUCTOR_HTTP__"
@@ -41,7 +45,7 @@ class PrivateHttpAppTool
   def self.audit_arguments(args)
     args = args.dup
     args["body"] = "[OMITTED #{args['body'].to_json.bytesize} bytes]" if args.key?("body")
-    args["path"] = strip_query(args["path"]) if args.key?("path")
+    args["path"] = strip_path_query(args["path"]) if args.key?("path")
     args
   end
 
@@ -49,11 +53,14 @@ class PrivateHttpAppTool
   def self.audit_result(value)
     return value unless value.is_a?(Hash)
 
-    value.merge(body: "[OMITTED]", path: strip_query(value[:path]), message: strip_query(value[:message].to_s))
+    value.merge(body: "[OMITTED]", path: strip_path_query(value[:path]),
+                message: value[:message].to_s.gsub(/\?\S*/, "?[OMITTED]"))
   end
 
-  def self.strip_query(str)
-    str.to_s.gsub(/\?\S*/, "?[OMITTED]")
+  # Everything after the first "?", whatever it holds: a refused path may carry
+  # spaces or newlines.
+  def self.strip_path_query(path)
+    path.to_s.sub(/\?.*/m, "?[OMITTED]")
   end
 
   def call(input)
@@ -83,25 +90,27 @@ class PrivateHttpAppTool
     timeout = DEFAULT_TIMEOUT unless timeout.positive?
     timeout = [ timeout, MAX_TIMEOUT ].min
 
-    res = SshConnection.new(app.server).execute_with_status(curl_command(app, http_method, path, body, timeout))
+    ssh = SshConnection.new(app.server)
+    res = ssh.execute_with_status(curl_command(app, http_method, path, body, timeout))
+    ssh_error = ssh.error.to_s
     parsed = parse(res[:stdout].to_s)
-    request = request_state(res, parsed, http_method)
+    request = request_state(res, parsed, http_method, ssh_error)
     status = parsed[:status]
 
     Result.ok({
       app:       app.name,
       method:    http_method,
       path:      path,
-      ok:        res[:success] && status.to_i.between?(200, 299),
+      ok:        res[:success] && status.to_i.between?(200, 299) && !parsed[:encode_failed],
       status:    status,
       request:   request,
       exit_code: res[:exit_code],
       body:      parsed[:body],
       body_encoding: parsed[:encoding],
-      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize],
+      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed],
       bytes:     parsed[:bytes],
-      error:     (res[:stderr].to_s.strip.presence unless res[:success]),
-      message:   message(app, http_method, path, res, status, request),
+      error:     (res[:stderr].to_s.strip.presence || ssh_error.presence unless res[:success]),
+      message:   message(app, http_method, path, res, parsed, request, ssh_error),
       _organization: app.organization || app.server&.organization
     })
   end
@@ -140,6 +149,7 @@ class PrivateHttpAppTool
     curl << "'#{url}'"
 
     lines = [
+      "command -v base64 >/dev/null 2>&1 || { echo 'base64 is not installed; nothing was sent' >&2; exit #{NO_BASE64}; }",
       "b=$(mktemp) && o=$(mktemp) || exit #{NO_TEMP}",
       "trap 'rm -f \"$b\" \"$o\"' EXIT"
     ]
@@ -150,8 +160,10 @@ class PrivateHttpAppTool
     lines += [
       "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl.join(' ')})",
       "rc=$?",
-      "head -c #{MAX_OUTPUT} \"$o\" | base64 | tr -d '\\n'",
-      "printf '\\n#{STATUS_MARKER}%s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\"",
+      # A failed encode is reported in the marker (enc=1), separately from curl.
+      "enc=$(head -c #{MAX_OUTPUT} \"$o\" | base64) && encrc=0 || encrc=1",
+      "printf '%s' \"$enc\" | tr -d '\\n'",
+      "printf '\\n#{STATUS_MARKER}%s %s %s %s' \"${code:-000}\" \"$(wc -c < \"$o\" | tr -d ' ')\" \"$rc\" \"$encrc\"",
       "exit $rc"
     ]
     lines.join("\n")
@@ -159,9 +171,9 @@ class PrivateHttpAppTool
 
   def parse(raw)
     idx = raw.rindex(STATUS_MARKER)
-    return { body: nil, status: nil, bytes: nil, returned: 0, encoding: nil, oversize: false } unless idx
+    return { body: nil, status: nil, bytes: nil, returned: 0, encoding: nil, oversize: false, encode_failed: false } unless idx
 
-    status, bytes, rc = raw[(idx + STATUS_MARKER.length)..].to_s.split
+    status, bytes, rc, encrc = raw[(idx + STATUS_MARKER.length)..].to_s.split
     decoded = Base64.decode64(raw[0...idx].strip)
     text = decoded.dup.force_encoding(Encoding::UTF_8)
     body, encoding = text.valid_encoding? ? [ text, "utf-8" ] : [ Base64.strict_encode64(decoded), "base64" ]
@@ -169,29 +181,38 @@ class PrivateHttpAppTool
     # Killed by SIGXFSZ (128+25) or refused by --max-filesize (63): over the cap.
     oversize = [ 153, 63 ].include?(rc.to_i)
 
-    { body: body, status: status, bytes: bytes&.to_i, returned: decoded.bytesize, encoding: encoding, oversize: oversize }
+    { body: body, status: status, bytes: bytes&.to_i, returned: decoded.bytesize, encoding: encoding,
+      oversize: oversize, encode_failed: encrc.to_i != 0 }
   end
 
   # "sent": the app answered. "not_sent": the request provably never left (SSH
   # down, script refused, nothing listening). "uncertain": curl may have sent
   # it and lost the answer — a POST may have taken effect; do not blindly retry.
-  def request_state(res, parsed, http_method)
+  def request_state(res, parsed, http_method, ssh_error)
     return "sent" if parsed[:status]
-    return "not_sent" if res[:exit_code].nil? || [ NO_TEMP, DECODE_FAILED ].include?(res[:exit_code])
-    return "not_sent" if CURL_NOT_SENT.include?(res[:exit_code])
+    return "not_sent" if NOT_RUN.include?(res[:exit_code])
+    return "not_sent" if CURL_NOT_SENT.include?(res[:exit_code]) && res[:stdout].to_s.include?(STATUS_MARKER)
+    return "not_sent" if res[:stdout].to_s.empty? && ssh_error.to_s.match?(SSH_NOT_STARTED)
 
     http_method == "GET" && res[:success] ? "sent" : "uncertain"
   end
 
-  def message(app, http_method, path, res, status, request)
+  def message(app, http_method, path, res, parsed, request, ssh_error)
+    status = parsed[:status]
     if res[:exit_code] == DECODE_FAILED
       "The request body could not be decoded on #{app.server.name}; nothing was sent."
+    elsif res[:exit_code] == NO_BASE64
+      "#{app.server.name} has no base64 tool; nothing was sent."
+    elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)
+      "Conductor could not open SSH to #{app.server.name} (#{ssh_error}); nothing was sent."
     elsif status && !res[:success]
       "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{res[:exit_code]})."
+    elsif status && parsed[:encode_failed]
+      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response could not be encoded for transport."
     elsif request == "not_sent"
-      "Could not reach #{app.name} on 127.0.0.1:#{app.published_port} (exit #{res[:exit_code] || 'none: SSH failed'}) — nothing was sent. Is it deployed and up?"
+      "Could not reach #{app.name} on 127.0.0.1:#{app.published_port} (exit #{res[:exit_code]}) — nothing was sent. Is it deployed and up?"
     elsif request == "uncertain"
-      "#{http_method} #{path} on #{app.name} got no answer (curl exit #{res[:exit_code]}); it may or may not have taken effect."
+      "#{http_method} #{path} on #{app.name} got no answer (exit #{res[:exit_code]}); it may or may not have taken effect."
     else
       "#{http_method} #{path} on #{app.name} returned HTTP #{status || '?'}."
     end

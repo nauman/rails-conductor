@@ -18,14 +18,15 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   def tool = PrivateHttpAppTool.new(user: nil)
 
   # What the remote script prints: base64 body, then the marker line.
-  def remote_out(body, status: 200, rc: 0, bytes: body.bytesize)
-    "#{Base64.strict_encode64(body)}\n#{PrivateHttpAppTool::STATUS_MARKER}#{status} #{bytes} #{rc}"
+  def remote_out(body, status: 200, rc: 0, bytes: body.bytesize, encrc: 0)
+    "#{Base64.strict_encode64(body)}\n#{PrivateHttpAppTool::STATUS_MARKER}#{status} #{bytes} #{rc} #{encrc}"
   end
 
   # Swap SshConnection.new for a fake whose execute_with_status records commands.
-  def with_ssh(stdout:, success: true, exit_code: 0, stderr: "")
+  def with_ssh(stdout:, success: true, exit_code: 0, stderr: "", error: nil)
     commands = []
     fake = Object.new
+    fake.define_singleton_method(:error) { error }
     fake.define_singleton_method(:execute_with_status) do |cmd|
       commands << cmd
       { success: success, exit_code: exit_code, stdout: stdout, stderr: stderr, output: stdout }
@@ -90,10 +91,34 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
-  test "SSH failure: not_sent" do
+  # SshConnection#failure_result's real contract: exit 1, empty output, the
+  # reason only in #error.
+  test "SSH that never connected: not_sent, with the SSH reason" do
     app = make_app
-    with_ssh(stdout: "", success: false, exit_code: nil, stderr: "Authentication failed") do
-      assert_equal "not_sent", tool.call("app_id" => app.id, "path" => "/").value[:request]
+    with_ssh(stdout: "", success: false, exit_code: 1, error: "Authentication failed: nauman@10.0.0.1") do
+      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
+      assert_equal "not_sent", res.value[:request]
+      assert_match(/could not open SSH/, res.value[:message])
+      assert_match(/Authentication failed/, res.value[:error])
+    end
+  end
+
+  test "SSH that dropped mid-command: uncertain" do
+    app = make_app
+    with_ssh(stdout: "", success: false, exit_code: 1, error: "SSH error: connection closed by remote host") do
+      res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
+      assert_equal "uncertain", res.value[:request]
+    end
+  end
+
+  test "a response that could not be encoded is not ok, but the request was sent" do
+    app = make_app
+    with_ssh(stdout: remote_out("", status: 200, bytes: 50, encrc: 1)) do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      refute res.value[:ok]
+      assert_equal "sent", res.value[:request]
+      assert res.value[:truncated]
+      assert_match(/could not be encoded/, res.value[:message])
     end
   end
 
@@ -154,6 +179,16 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       assert_includes stored, "?[OMITTED]"
       assert_includes call.result, '"status":200'
     end
+  end
+
+  test "a refused path's whole query stays out of the audit log" do
+    input = { "action" => "private_http", "app_id" => make_app.id, "path" => "/search?q=another example&email=me" }
+    result = ConductorAppTool.new(user: nil).call(input)
+    assert result.failure?
+    McpCall.record(tool_name: "conductor_app", arguments: input, result: result, duration_ms: 1)
+    stored = McpCall.recent.first.arguments.to_json
+    refute_includes stored, "example"
+    refute_includes stored, "email=me"
   end
 
   test "a refused call's body stays out of the audit log too" do
@@ -221,7 +256,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       assert_equal({ "to_email" => "a'b@example.com" }, JSON.parse(File.read("#{dir}/curl-body")))
       body, marker = parse_out(out)
       assert_equal "ok-✓", body.force_encoding("UTF-8")
-      assert_equal "201 #{'ok-✓'.bytesize} 0", marker
+      assert_equal "201 #{'ok-✓'.bytesize} 0 0", marker
       args = File.read("#{dir}/curl-args")
       assert args.start_with?("-q "), "-q must be curl's first argument"
       assert_includes args, "--noproxy *"
@@ -236,11 +271,11 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
-  test "executed: without a base64 decoder, curl never runs" do
+  test "executed: without base64, curl never runs" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     in_a_sandbox do |dir|
       _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, without: %w[base64]) })
-      assert_equal PrivateHttpAppTool::DECODE_FAILED, code
+      assert_equal PrivateHttpAppTool::NO_BASE64, code
       assert_match(/nothing was sent/, err)
       refute File.exist?("#{dir}/curl-args"), "curl ran without a decoded body"
     end
@@ -253,7 +288,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       out, = run_shell(script, env: { "PATH" => fake_bin(dir, write: "head -c #{n} /dev/zero") })
       body, marker = parse_out(out)
       assert_equal PrivateHttpAppTool::MAX_OUTPUT, body.bytesize
-      assert_equal "200 #{n} 0", marker
+      assert_equal "200 #{n} 0 0", marker
     end
   end
 
@@ -266,7 +301,21 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       written = marker.split[1].to_i
       assert_operator written, :<=, PrivateHttpAppTool::MAX_DOWNLOAD
       assert_equal 153, code
-      assert_match(/ 153\z/, marker)
+      assert_equal "153", marker.split[2]
+    end
+  end
+
+  test "executed: a body that does not decode never reaches curl" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      bin = fake_bin(dir)
+      File.delete(File.join(bin, "base64"))
+      File.write(File.join(bin, "base64"), "#!/bin/sh\nexit 1\n")
+      File.chmod(0o755, File.join(bin, "base64"))
+      _out, err, code = run_shell(script, env: { "PATH" => bin })
+      assert_equal PrivateHttpAppTool::DECODE_FAILED, code
+      assert_match(/nothing was sent/, err)
+      refute File.exist?("#{dir}/curl-args")
     end
   end
 
