@@ -61,12 +61,11 @@ class BackupConfigTool
 
   def storage_keys?(cred) = cred.api_key.present? && cred.api_secret.present?
 
-  # A credential fits a destination when it is that vendor's kind (cloudflare for
-  # R2, aws for S3) and carries what the vendor's endpoint needs, such as R2's
-  # account id. Other S3-compatible vendors keep their keys on any credential kind.
+  # A credential fits a destination when it carries what the vendor's endpoint
+  # needs, such as R2's account id. The credential's KIND is not checked: R2 keys
+  # are S3 keys, and this fleet stores them as `aws` credentials. An AWS key with
+  # no account id still cannot be pointed at R2.
   def fits?(cred, provider)
-    kind = BackupDefaults::PROVIDER_BY_CREDENTIAL.key(provider)
-    return false if kind && cred.provider != kind
     vendor = BackupVendors[provider]
     return true unless vendor
     vendor.fields.all? { |field| field == :region || cred.public_send(field).present? }
@@ -84,7 +83,8 @@ class BackupConfigTool
       last_run_at: backup.last_run_at&.iso8601,
       next_run_at: backup.next_run_at&.iso8601,
       credential: cred && { id: cred.id, name: cred.name, provider: cred.provider,
-                            has_access_key: cred.api_key.present?, has_secret: cred.api_secret.present? }
+                            has_access_key: cred.api_key.present?, has_secret: cred.api_secret.present?,
+                            has_account_id: cred.account_id.present? }
     }
   end
 
@@ -95,6 +95,7 @@ class BackupConfigTool
 
     app.organization.credentials.where(provider: BackupDefaults::PROVIDER_BY_CREDENTIAL.keys, active: true)
        .order(:id).select { |c| storage_keys?(c) }
-       .map { |c| { id: c.id, name: c.name, provider: c.provider, verified: c.verified_at.present? } }
+       .map { |c| { id: c.id, name: c.name, provider: c.provider, verified: c.verified_at.present?,
+                    has_account_id: c.account_id.present? } }
   end
 end
