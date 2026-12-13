@@ -177,4 +177,131 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
   test "storing the registry login is owner-only" do
     assert_equal :credentials, ToolAuthorization::OWNER_ONLY_ACTIONS.dig("conductor_app_config", "set_registry")
   end
+
+  # Adopting: Conductor copies an app's stored login into the org credential, so
+  # no person has to hold the token to make it org-wide.
+  def give_source_login(app = @app, username: "hub-user", password: "kept-token")
+    app.env_variables.create!(key: "KAMAL_REGISTRY_USERNAME", value: username)
+    app.env_variables.create!(key: "KAMAL_REGISTRY_PASSWORD", value: password, secret: true)
+  end
+
+  def adopt(ref, **extra)
+    ConductorAppConfigTool.new(user: @user).call({ "action" => "set_registry", "adopt_from_app" => ref }.merge(extra.stringify_keys))
+  end
+
+  test "adopt_from_app copies the app's stored login into the organization's credential" do
+    give_source_login
+    other = @org.apps.create!(name: "Apptwo", slug: "apptwo", server: @server, deploy_method: "kamal")
+
+    result = adopt("Appone")
+
+    assert result.success?, result.error
+    cred = @org.registry_credential_for("docker.io")
+    assert_equal "kept-token", cred.api_secret
+    assert_equal "hub-user", cred.api_key
+    assert_equal "Appone", result.value[:adopted_from]
+    assert_equal [ "Appone" ], result.value[:overridden_by]
+    assert_equal "kept-token", other.reload.deploy_env_pairs.to_h["KAMAL_REGISTRY_PASSWORD"]
+  end
+
+  test "adopt_from_app takes an app id too" do
+    give_source_login
+    assert adopt(@app.id.to_s).success?
+    assert_equal "kept-token", @org.registry_credential_for("docker.io").api_secret
+  end
+
+  test "the adopted secret is in neither the reply nor the McpCall audit record" do
+    give_source_login(password: "kept-token-zz9")
+    input = { "action" => "set_registry", "adopt_from_app" => "Appone", "organization_id" => @org.id }
+    result = ConductorAppConfigTool.new(user: @user).call(input)
+    assert result.success?, result.error
+
+    refute_includes result.value.except(:_organization).to_json, "kept-token-zz9"
+    call = McpCall.record(tool_name: "conductor_app_config", arguments: input, result: result,
+                          duration_ms: 1, user: @user, organization: @org)
+    refute_includes call.reload.attributes.to_json, "kept-token-zz9"
+  end
+
+  test "a source app with no registry password of its own is refused and stores nothing" do
+    result = adopt("Appone")
+
+    refute result.success?
+    assert_match(/no KAMAL_REGISTRY_PASSWORD/, result.error)
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "a source app that does not exist is refused" do
+    result = adopt("Nope")
+
+    refute result.success?
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "another organization's app cannot be adopted, even by an admin naming this org" do
+    stranger = User.create!(email: "other@example.com")
+    other_org = Organization.create_for(stranger, name: "Elsewhere")
+    other_server = other_org.servers.create!(name: "elsewhere", status: "online", ip_address: "192.0.2.20")
+    foreign = other_org.apps.create!(name: "Foreign", slug: "foreign", server: other_server, deploy_method: "kamal")
+    give_source_login(foreign, password: "foreign-token")
+
+    refute adopt("Foreign").success?, "a member of Acme only must not reach Elsewhere's app"
+
+    @user.update!(admin: true)
+    result = adopt("Foreign", organization_id: @org.id)
+    refute result.success?
+    assert_match(/not in organization/, result.error)
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "adopt_from_app with a password as well is refused" do
+    give_source_login
+    refute adopt("Appone", password: "typed").success?
+  end
+
+  test "a username that differs from the source app's login is refused" do
+    give_source_login
+    result = adopt("Appone", username: "someone-else")
+    refute result.success?
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "a grandfathered source with no registry named is refused: its registry is in its repo" do
+    give_source_login
+    @app.update_column(:self_describing, false)
+
+    result = adopt("Appone")
+    refute result.success?
+    assert_match(/pass registry_server/, result.error)
+    assert_nil @org.registry_credential_for("docker.io")
+
+    refute adopt("Appone", registry_server: "").success?, "a blank registry is not a registry"
+    refute adopt("Appone", registry_server: "  ").success?
+    assert_nil @org.credentials.find_by(provider: Credential::REGISTRY_PROVIDER)
+
+    assert adopt("Appone", registry_server: "ghcr.io").success?
+    assert_equal "kept-token", @org.registry_credential_for("ghcr.io").api_secret
+    assert_nil @org.registry_credential_for("docker.io")
+  end
+
+  test "a source whose registry is known cannot be stored under another registry" do
+    give_source_login
+    result = adopt("Appone", registry_server: "ghcr.io")
+    refute result.success?
+    assert_nil @org.registry_credential_for("ghcr.io")
+  end
+
+  test "an admin naming the organization finds its app even when another org has the same name" do
+    give_source_login
+    @user.update!(admin: true)
+    stranger = User.create!(email: "twin@example.com")
+    other_org = Organization.create_for(stranger, name: "Twin")
+    other_server = other_org.servers.create!(name: "twin", status: "online", ip_address: "192.0.2.30")
+    other_org.apps.create!(name: "Appone", slug: "appone-twin", server: other_server, deploy_method: "kamal")
+
+    result = adopt("Appone", organization_id: @org.id)
+    assert result.success?, result.error
+    assert_equal "kept-token", @org.registry_credential_for("docker.io").api_secret
+
+    refute adopt("Appone").success?, "an ambiguous name with no organization must not pick one"
+  end
 end
