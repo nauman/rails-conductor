@@ -441,6 +441,19 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "the Rails log filter also covers nested query-string keys" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    filtered = filter.filter("input[body]" => %({"to_email":"someone@example.com"}), "input[path]" => "/v0/x?email=me")
+    refute_includes filtered.to_json, "someone"
+    refute_includes filtered.to_json, "email=me"
+
+    env = Rack::MockRequest.env_for("/mcp/call?name=conductor_app&input%5Bbody%5D=someone%40example.com" \
+                                    "&input%5Bpath%5D=%2Fx%3Femail%3Dme").merge(Rails.application.env_config)
+    logged = ActionDispatch::Request.new(env).filtered_path
+    refute_includes logged, "someone"
+    refute_includes logged, "email"
+  end
+
   # --- the generated shell, executed (test/support/shell_behaviour.rb) ---------
 
   # The script the tool would run, with its uploaded request file written where

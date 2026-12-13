@@ -11,6 +11,13 @@ Rails.application.config.filter_parameters += [
 # and the query string of its `path` are the caller's data (an email address to
 # verify, say), not configuration. Filtered on both MCP transports.
 Rails.application.config.filter_parameters += [
-  /\Abody\z/,
-  ->(key, value) { value.sub!(/\?.*/m, "?[FILTERED]") if key.to_s == "path" && value.is_a?(String) && value.include?("?") }
+  # `body`, or `input[body]` / `params[arguments][body]` as a query-string key.
+  # Request#filtered_path matches the raw key, brackets still %-encoded.
+  /(\A|\[|%5B)body(\]|%5D)?\z/i,
+  lambda do |key, value|
+    next unless key.to_s.match?(/(\A|\[|%5B)path(\]|%5D)?\z/i) && value.is_a?(String)
+
+    # In a raw query string the "?" arrives encoded as %3F.
+    value.sub!(/(\?|%3F).*/mi, "?[FILTERED]")
+  end
 ]
