@@ -26,7 +26,7 @@ class PrivateHttpAppTool
   DEFAULT_TIMEOUT = 60
   # Below Conductor's proxy response_timeout (120s) with room for SSH, so a
   # caller never sees a 504 while a POST is still running.
-  MAX_TIMEOUT = 100
+  MAX_TIMEOUT = 90
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
   NO_TOOLS = 92
@@ -34,7 +34,10 @@ class PrivateHttpAppTool
   NOT_THIS_APP = 94
   NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP ].freeze
   # Everything the script runs besides curl; checked before the request goes out.
-  TOOLS = %w[curl base64 head tr wc mktemp grep docker].freeze
+  TOOLS = %w[curl base64 head tr wc mktemp grep timeout docker].freeze
+  # Seconds the docker preflight may take; with MAX_TIMEOUT and the SSH connects
+  # it keeps the whole call inside the proxy's 120s.
+  PREFLIGHT_TIMEOUT = 8
   # SshConnection errors that can only happen before a session exists. A
   # timeout is NOT here: it can fire after curl has sent the request.
   SSH_NOT_STARTED = /\A(Authentication failed|Connection refused|Could not resolve hostname|No SSH key|No IP address)/
@@ -124,7 +127,9 @@ class PrivateHttpAppTool
       exit_code: res[:exit_code],
       body:      parsed[:body],
       body_encoding: parsed[:encoding],
-      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed],
+      # An answer cut off mid-download (curl failed after a status) is partial too.
+      truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed] ||
+                 (parsed[:status].present? && !res[:success]),
       bytes:     parsed[:bytes],
       error:     error_text(res, ssh_error),
       message:   message(app, http_method, path, res, parsed, request, ssh_error),
@@ -164,9 +169,12 @@ class PrivateHttpAppTool
   # integers, the app's container name and the random request-file path —
   # nothing the caller sent.
   #
-  # - Before anything is sent: every tool it needs exists, and the app's own
-  #   container publishes 127.0.0.1:<port>. A stored port alone could point at
-  #   some other service on the box.
+  # - Before anything is sent: every tool it needs exists, and a running
+  #   container labelled with the app's stable resource key (service=app-<id>,
+  #   set by AppDeployer and DockerRollback) publishes 127.0.0.1:<port>. Not the
+  #   container name: it follows the mutable slug, so a renamed or deleted app's
+  #   container could otherwise answer for another.
+  # - curl sends the path as given (--path-as-is): /a/../b is not rewritten to /b.
   # - curl ignores ~/.curlrc (-q, which must come first) and every proxy setting
   #   (--noproxy '*'): the request goes to loopback and nowhere else. The
   #   request file is deleted on exit, whatever happens.
@@ -177,15 +185,16 @@ class PrivateHttpAppTool
   #   cannot split a multibyte character, then status, full size, curl's exit
   #   and whether reading or encoding the response failed.
   def curl_command(app, http_method, request_file, timeout)
-    curl = "curl -q -K \"$c\" -sS --noproxy '*' -m #{timeout.to_i} --max-filesize #{MAX_DOWNLOAD} " \
+    curl = "curl -q -K \"$c\" -sS --path-as-is --noproxy '*' -m #{timeout.to_i} --max-filesize #{MAX_DOWNLOAD} " \
            "-o \"$o\" -w '%{http_code}' -X #{http_method}"
     [
       "c='#{request_file}'",
       "trap 'rm -f \"$c\" \"$o\" \"$h\"' EXIT",
       "[ -f \"$c\" ] || { echo 'the request file is missing; nothing was sent' >&2; exit #{NO_REQUEST_FILE}; }",
       "for t in #{TOOLS.join(' ')}; do command -v \"$t\" >/dev/null 2>&1 || { echo \"$t is not installed; nothing was sent\" >&2; exit #{NO_TOOLS}; }; done",
-      "docker port #{Shellwords.escape(app.container_name)} 2>/dev/null | grep -q ' -> 127\\.0\\.0\\.1:#{app.published_port.to_i}$' || " \
-      "{ echo '#{app.container_name} does not publish 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP}; }",
+      "own=; for cid in $(timeout #{PREFLIGHT_TIMEOUT} docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)}); do " \
+      "timeout #{PREFLIGHT_TIMEOUT} docker port \"$cid\" | grep -q ' -> 127\\.0\\.0\\.1:#{app.published_port.to_i}$' && own=1; done",
+      "[ -n \"$own\" ] || { echo 'no running container of #{app.resource_key} publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP}; }",
       "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
       "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl})",
       "rc=$?",

@@ -246,6 +246,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       res = tool.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => { "a" => 1 })
       assert_equal "sent", res.value[:request]
       assert_equal 200, res.value[:status]
+      assert res.value[:truncated]
       assert_match(/did not arrive whole/, res.value[:message])
     end
   end
@@ -344,7 +345,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   # A bin dir with a fake curl that records its args and body file, runs
   # `write` (shell) to produce the response into -o, and prints `status`; plus
   # links to the real tools the script needs, except those in `without`.
-  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095")
+  def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil)
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
     %w[mktemp rm head printf wc tr base64 cat grep].each do |name|
@@ -353,8 +354,19 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
       File.symlink(real, File.join(bin, name)) if real.start_with?("/")
     end
     unless without.include?("docker")
-      File.write(File.join(bin, "docker"), "#!/bin/sh\n[ \"$1 $2\" = 'port conductor-svc-docker-9095' ] && echo '8080/tcp -> #{published}'\n")
+      service ||= @script_app.resource_key
+      File.write(File.join(bin, "docker"), <<~SH)
+        #!/bin/sh
+        case "$1" in
+          ps) [ "$4" = "label=service=#{service}" ] && echo cid123 ;;
+          port) [ "$2" = cid123 ] && echo '8080/tcp -> #{published}' ;;
+        esac
+      SH
       File.chmod(0o755, File.join(bin, "docker"))
+    end
+    unless without.include?("timeout")
+      File.write(File.join(bin, "timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n")
+      File.chmod(0o755, File.join(bin, "timeout"))
     end
     File.write(File.join(bin, "curl"), <<~SH)
       #!/bin/sh
@@ -461,12 +473,30 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "executed: a container that is not this app's (by service label) is never called" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      # Same port, but the running container belongs to another resource key.
+      _out, _err, code = run_shell(script, env: { "PATH" => fake_bin(dir, service: "app-999999") })
+      assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
+      refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
+  test "executed: curl keeps dot segments as given" do
+    script = script_for("path" => "/v1/../submit")
+    in_a_sandbox do |dir|
+      run_shell(script, env: { "PATH" => fake_bin(dir) })
+      assert_includes File.read("#{dir}/curl-args"), "--path-as-is"
+    end
+  end
+
   test "executed: if the app's container does not publish the port, curl never runs" do
     script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
     in_a_sandbox do |dir|
       _out, err, code = run_shell(script, env: { "PATH" => fake_bin(dir, published: "127.0.0.1:5432") })
       assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
-      assert_match(/does not publish/, err)
+      assert_match(/no running container of app-\d+ publishes/, err)
       refute File.exist?("#{dir}/curl-args")
       refute File.exist?(@request_file), "the request file is deleted even when nothing is sent"
     end
@@ -495,7 +525,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   end
 
   test "timeout is capped below the proxy budget" do
-    assert_includes script_for("path" => "/", "timeout" => 500), "-m 100 "
+    assert_includes script_for("path" => "/", "timeout" => 500), "-m 90 "
     assert_includes script_for("path" => "/"), "-m 60 "
   end
 
