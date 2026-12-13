@@ -163,10 +163,11 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   test "within: an abandoned worker is not left running forever" do
     t = tool
     stub_const(PrivateHttpAppTool, :WORKER_GRACE, 0.2) do
-      started = Thread.list.size
-      t.send(:within, 0.1) { sleep 10 }
-      sleep 0.6
-      assert_operator Thread.list.size, :<=, started
+      worker = Queue.new
+      assert_equal :deadline, t.send(:within, 0.1) { worker << Thread.current; sleep 10 }
+      thread = worker.pop
+      thread.join(2)
+      refute thread.alive?, "the abandoned worker should end at seconds + WORKER_GRACE"
     end
   end
 
