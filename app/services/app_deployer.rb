@@ -560,6 +560,16 @@ class AppDeployer
     discard_candidate("candidate never became healthy")
   end
 
+  # A private app with no host port is reached on the docker network, by the
+  # container's IP, the same way a candidate is.
+  def stop_first_health_url
+    return "http://localhost:#{app.published_port}#{app.health_check_path}" if app.published_port.present?
+
+    run("docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' #{Shellwords.escape(app.container_name)}")
+    ip = ssh.output.to_s.split.first
+    ip.present? ? "http://#{ip}:#{app.runtime_port}#{app.health_check_path}" : nil
+  end
+
   def candidate_health_url
     port = app.runtime_port
     return "http://127.0.0.1:#{candidate_host_port}#{app.health_check_path}" unless proxy_targets_container?
@@ -692,12 +702,8 @@ class AppDeployer
 
   def health_check
     return true if app.health_check_path.blank?
-    if app.published_port.blank?
-      log "No host port published (private app on the docker network) — skipping the HTTP health check"
-      return true
-    end
-
-    url = "http://localhost:#{app.published_port}#{app.health_check_path}"
+    url = stop_first_health_url
+    return fail_step("could not resolve the container's address for the health check") if url.nil?
 
     # Wait for container to be ready (max 60 seconds)
     log "Waiting for health check at #{url}"

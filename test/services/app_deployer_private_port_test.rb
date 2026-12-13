@@ -52,4 +52,26 @@ class AppDeployerPrivatePortTest < ActiveSupport::TestCase
   test "an app with no domain and no port publishes nothing" do
     refute_includes docker_run_for(domain: nil, port: nil), " -p "
   end
+
+  test "a private app with no port is health-checked on its container IP, not skipped" do
+    app = @org.apps.create!(name: "Hidden", server: @server, deploy_method: "docker", port: nil,
+                            health_check_path: "/up", repository_url: "https://github.com/x/y.git")
+    deployer = AppDeployer.new(app, app.deployments.create!(status: "deploying", commit_sha: "abc1234def5678"))
+    commands = []
+    ssh = Object.new
+    ssh.define_singleton_method(:execute) do |cmd|
+      commands << cmd
+      @o = if cmd.include?("docker inspect") then "172.18.0.9 \n"
+           elsif cmd.include?("curl") then "healthy\n"
+           else "" end
+      true
+    end
+    ssh.define_singleton_method(:output) { @o }
+    ssh.define_singleton_method(:execute_with_status) { |cmd| execute(cmd); { success: true, output: @o, stderr: "" } }
+    deployer.stub(:ssh, ssh) do
+      deployer.stub(:sleep, nil) { assert deployer.send(:health_check) }
+    end
+
+    assert commands.any? { |c| c.include?("curl") && c.include?("172.18.0.9:3000/up") }
+  end
 end
