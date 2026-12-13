@@ -85,6 +85,9 @@ class PrivateHttpAppTool
     if input.key?("app_id") && !input["app_id"].to_s.match?(/\A\d+\z/)
       return Result.fail("app_id must be a single app id.")
     end
+    if input.key?("app_name") && !input["app_name"].is_a?(String)
+      return Result.fail("app_name must be a single name.")
+    end
     # App names are unique only within an organization: a request must never go
     # to whichever same-named app the lookup happens to return.
     if input["app_id"].blank? && input["app_name"].present? &&
@@ -119,7 +122,11 @@ class PrivateHttpAppTool
 
     ssh = SshConnection.new(app.server)
     request_file = "/tmp/conductor-http-#{SecureRandom.hex(16)}.curlrc"
-    uploaded = within(UPLOAD_DEADLINE) { ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600) }
+    # If the upload outlives its deadline, the worker deletes the file itself once
+    # the upload ends: nothing will run it, and it holds the caller's data.
+    uploaded = within(UPLOAD_DEADLINE, on_late: -> { ssh.execute("rm -f '#{request_file}'") }) do
+      ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
+    end
     uploaded = false if uploaded == :deadline
     unless uploaded
       upload_error = ssh.error.presence || "upload took over #{UPLOAD_DEADLINE}s" # read before cleanup resets it
@@ -256,24 +263,33 @@ class PrivateHttpAppTool
 
   # Run the block in its own thread and stop WAITING after `seconds`, returning
   # :deadline. Timeout.timeout is not enough: net-ssh's ensure block can still
-  # block on closing a stalled session after it fires. An abandoned thread
-  # finishes or dies on its own; it touches only its SSH connection.
-  def within(seconds)
+  # block on closing a stalled session after it fires.
+  #
+  # An abandoned worker is not left to live forever: it runs under its own
+  # Timeout of `seconds + WORKER_GRACE`, and if it finishes late it runs
+  # `on_late` (cleanup for work the caller has given up on).
+  WORKER_GRACE = 30
+
+  def within(seconds, on_late: nil)
+    late = false
+    lock = Mutex.new
     worker = Thread.new do
       Thread.current.report_on_exception = false
-      yield
+      value = Timeout.timeout(seconds + WORKER_GRACE) { yield }
+      run_late = lock.synchronize { late }
+      on_late&.call if run_late
+      value
     end
-    worker.join(seconds) ? worker.value : :deadline
+    return worker.value if worker.join(seconds)
+
+    finished = lock.synchronize do
+      late = true
+      !worker.alive?
+    end
+    # It finished between the join and the flag: a result in time after all.
+    finished ? worker.value : :deadline
   rescue StandardError
     nil
-  end
-
-  # stderr, or the SSH failure when nothing came back. Never stdout: on a failed
-  # command SshConnection#error can hold the encoded response.
-  def error_text(res, ssh_error)
-    return nil if res[:success]
-
-    res[:stderr].to_s.strip.presence || (ssh_error.presence if res[:stdout].to_s.empty?)
   end
 
   # Does a running container labelled service=<resource key> publish
@@ -290,6 +306,14 @@ class PrivateHttpAppTool
       "m=$(docker port \"$cid\") || { echo failed; exit 0; }; " \
       "printf \"%s\\n\" \"$m\" | grep -q \"^[0-9]*/tcp -> 127[.]0[.]0[.]1:#{port}\\$\" && { echo yes; exit 0; }; " \
       "done; echo none"
+  end
+
+  # stderr, or the SSH failure when nothing came back. Never stdout: on a failed
+  # command SshConnection#error can hold the encoded response.
+  def error_text(res, ssh_error)
+    return nil if res[:success]
+
+    res[:stderr].to_s.strip.presence || (ssh_error.presence if res[:stdout].to_s.empty?)
   end
 
   def not_sent(app, http_method, path, error)

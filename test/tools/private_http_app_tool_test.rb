@@ -17,6 +17,16 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
 
   def tool = PrivateHttpAppTool.new(user: nil)
 
+  def stub_const(mod, name, value)
+    old = mod.const_get(name)
+    mod.send(:remove_const, name)
+    mod.const_set(name, value)
+    yield
+  ensure
+    mod.send(:remove_const, name)
+    mod.const_set(name, old)
+  end
+
   # Request files script_for wrote that no executed script deleted.
   teardown do
     Array(@written_request_files).each { |f| FileUtils.rm_f(f) }
@@ -140,6 +150,32 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     assert_equal 42, tool.send(:within, 1) { 42 }
   end
 
+  test "within: a worker that finishes late runs its cleanup; one in time does not" do
+    cleaned = Queue.new
+    assert_equal :deadline, tool.send(:within, 0.1, on_late: -> { cleaned << :late }) { sleep 0.4; true }
+    assert_equal :late, Timeout.timeout(2) { cleaned.pop }
+
+    ran = false
+    assert_equal true, tool.send(:within, 1, on_late: -> { ran = true }) { true }
+    refute ran
+  end
+
+  test "within: an abandoned worker is not left running forever" do
+    t = tool
+    stub_const(PrivateHttpAppTool, :WORKER_GRACE, 0.2) do
+      started = Thread.list.size
+      t.send(:within, 0.1) { sleep 10 }
+      sleep 0.6
+      assert_operator Thread.list.size, :<=, started
+    end
+  end
+
+  test "a malformed app_name is refused" do
+    res = tool.call("app_name" => [ "missing", "svc" ], "path" => "/")
+    assert res.failure?
+    assert_match(/single name/, res.error)
+  end
+
   test "a run past the deadline is uncertain" do
     app = make_app
     fake = Object.new
@@ -150,7 +186,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     t = tool
     # Real `within`, with every deadline shortened to 0.2s.
     real = t.method(:within)
-    t.define_singleton_method(:within) { |_seconds, &blk| real.call(0.2, &blk) }
+    t.define_singleton_method(:within) { |_seconds, **kw, &blk| real.call(0.2, **kw, &blk) }
     SshConnection.stub(:new, ->(*) { fake }) do
       res = t.call("app_id" => app.id, "method" => "POST", "path" => "/", "body" => 1)
       assert_equal "uncertain", res.value[:request]
