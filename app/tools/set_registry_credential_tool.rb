@@ -124,9 +124,23 @@ class SetRegistryCredentialTool
                          "that token would not log it in")
     end
 
-    var = target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_PASSWORD")
-    var.assign_attributes(value: cred.api_secret, secret: true)
-    return Result.fail(var.errors.full_messages.join(", ")) unless var.save
+    # The pair travels together: a deploy.yml that reads the username from the env
+    # would otherwise log in as its placeholder with this token.
+    error = nil
+    EnvVariable.transaction do
+      vars = [ target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_PASSWORD") ]
+      vars.first.assign_attributes(value: cred.api_secret, secret: true)
+      if own_user.blank?
+        vars << target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_USERNAME")
+        vars.last.value = cred.api_key
+      end
+      failed = vars.find { |var| !var.save }
+      if failed
+        error = failed.errors.full_messages.join(", ")
+        raise ActiveRecord::Rollback
+      end
+    end
+    return Result.fail(error) if error
 
     Result.ok({
       organization: org.name,

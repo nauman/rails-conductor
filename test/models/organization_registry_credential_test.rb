@@ -418,4 +418,14 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     refute apply("Legacy", registry_server: "docker.io", username: "hub-user").success?
     refute apply("Legacy", registry_server: "docker.io", adopt_from_app: "Appone").success?
   end
+
+  test "an app with no registry username gets the organization's username with the password" do
+    store
+    legacy = grandfathered
+
+    assert apply("Legacy", registry_server: "docker.io").success?
+    env = legacy.reload.env_hash
+    assert_equal "hub-user", env["KAMAL_REGISTRY_USERNAME"]
+    assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
+  end
 end
