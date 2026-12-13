@@ -261,7 +261,7 @@ must be in the same organization and must hold its own password.
 A grandfathered app (`self_describing: false`) cannot inherit, because its registry is in
 its repository. To give it the organization's current login without anyone handling the
 token, run `conductor_app_config action=set_registry apply_to_app=<app> registry_server=<host>`.
-It copies the stored login into that app's own `KAMAL_REGISTRY_PASSWORD`, marked secret, and sets `KAMAL_REGISTRY_USERNAME` when the app has none.
+It copies the stored login into that app's own `KAMAL_REGISTRY_PASSWORD`, marked secret, and sets `KAMAL_REGISTRY_USERNAME` and `KAMAL_REGISTRY_SERVER` when the app has none.
 `registry_server` may be omitted when the app sets `KAMAL_REGISTRY_SERVER`. It is refused
 for a self-describing app (unset its password instead), for an app in another organization,
 and when the app's `KAMAL_REGISTRY_USERNAME` is a different user. It is a copy, so apply it

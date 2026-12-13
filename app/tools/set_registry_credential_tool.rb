@@ -124,7 +124,7 @@ class SetRegistryCredentialTool
                          "that token would not log it in")
     end
 
-    # The pair travels together: a deploy.yml that reads the username from the env
+    # The login travels whole: a deploy.yml that reads the username from the env
     # would otherwise log in as its placeholder with this token.
     error = nil
     EnvVariable.transaction do
@@ -133,6 +133,12 @@ class SetRegistryCredentialTool
       if own_user.blank?
         vars << target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_USERNAME")
         vars.last.value = cred.api_key
+      end
+      # And the host it belongs to: without it, a registry lookup (RegistryImage)
+      # defaults to ghcr.io and would send this login there.
+      if env["KAMAL_REGISTRY_SERVER"].blank?
+        vars << target.env_variables.find_or_initialize_by(key: "KAMAL_REGISTRY_SERVER")
+        vars.last.value = server
       end
       failed = vars.find { |var| !var.save }
       if failed

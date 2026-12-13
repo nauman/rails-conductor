@@ -428,4 +428,13 @@ class OrganizationRegistryCredentialTest < ActiveSupport::TestCase
     assert_equal "hub-user", env["KAMAL_REGISTRY_USERNAME"]
     assert_equal "fleet-token", env["KAMAL_REGISTRY_PASSWORD"]
   end
+
+  test "apply_to_app records the registry host, so a later image lookup sends the login only there" do
+    store
+    legacy = grandfathered
+    assert apply("Legacy", registry_server: "docker.io").success?
+
+    assert_equal "docker.io", legacy.reload.env_hash["KAMAL_REGISTRY_SERVER"]
+    assert_equal "docker.io", Credential.registry_host(legacy.registry_env["KAMAL_REGISTRY_SERVER"])
+  end
 end
