@@ -26,19 +26,36 @@ class McpCall < ApplicationRecord
   # (nil for admin-global calls that don't act on a single org's resource).
   # Secrets in arguments/result are redacted before they are persisted.
   def self.record(tool_name:, arguments:, result:, duration_ms:, user: nil, organization: nil)
+    arguments ||= {}
+    auditor = auditor_for(tool_name, arguments)
+    arguments = auditor.audit_arguments(arguments) if auditor
+    value = result.value if result.success?
+    value = auditor.audit_result(value) if auditor && !value.nil?
+
     create!(
       user: user,
       organization: organization,
       tool_name: tool_name.to_s,
-      arguments: redact(arguments || {}),
+      arguments: redact(arguments),
       status: result.success? ? "success" : "failed",
-      result: (serialized_result(result.value) if result.success? && !result.value.nil?),
+      result: (serialized_result(value) unless value.nil?),
       error: (result.error unless result.success?),
       duration_ms: duration_ms
     )
   rescue StandardError => e
     Rails.logger.warn("McpCall.record failed: #{e.message}")
     nil
+  end
+
+  # Actions whose payloads are the caller's data, not configuration: the audit
+  # log keeps what the handler's audit_arguments / audit_result return instead
+  # (operational metadata, no bodies or query values).
+  AUDITORS = {
+    [ "conductor_app", "private_http" ] => "PrivateHttpAppTool"
+  }.freeze
+
+  def self.auditor_for(tool_name, arguments)
+    AUDITORS[[ tool_name.to_s, arguments.stringify_keys["action"].to_s ]]&.constantize
   end
 
   # Strip the internal `_organization` marker (an Organization record some tools
