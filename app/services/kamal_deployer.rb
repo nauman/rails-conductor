@@ -1028,8 +1028,18 @@ class KamalDeployer
   # then abort_if_pending as a FAIL-LOUD check — so a failed or incomplete
   # migration fails the deploy instead of leaving the DB lagging the code (the
   # recurring prod-500 root cause). Idempotent: a no-op when already migrated.
+  #
+  # A Kamal image need not be Rails (Node, Go, a static site): it has no bin/rails,
+  # and db:migrate would fail every deploy. Such an app either declares its own
+  # migration (`migrate_command`, run pre-swap above) or turns the gate off with
+  # `migrates`, the opt-out the Docker path already honours. Never inferred.
   def run_gated_migrations
     return run_post_swap_check if pre_swap_migration?
+
+    unless app.migrates?
+      log app.migration_gate_off_warning
+      return true
+    end
 
     log "=== gated migrations: bin/rails db:migrate ==="
     migrate = @shell.run(*kamal_app_exec("bin/rails db:migrate"), chdir: app_dir, env: deploy_env) { |line| log(line) }

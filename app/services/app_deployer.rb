@@ -753,11 +753,7 @@ class AppDeployer
       # traces back to a schema. We cannot tell which from here — probing the image
       # is what failed open twice — so it says what actually goes wrong and lets a
       # human settle it.
-      log "MIGRATION GATE OFF for #{app.name}: this deploy will NOT run db:migrate and will " \
-          "NOT stop on pending migrations. If this app is a Rails app, that means a release " \
-          "can go live against an out-of-date schema and 500 in production. Turn the gate on " \
-          "for this app to fix it; if it genuinely does not migrate, this line is correct and " \
-          "will keep appearing."
+      log app.migration_gate_off_warning
       return true
     end
 
