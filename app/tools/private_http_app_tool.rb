@@ -26,7 +26,9 @@ class PrivateHttpAppTool
   DEFAULT_TIMEOUT = 60
   # Below Conductor's proxy response_timeout (120s) with room for SSH, so a
   # caller never sees a 504 while a POST is still running.
-  MAX_TIMEOUT = 90
+  # Budget: two SSH connects (SshConnection::TIMEOUT, 10s each) + the preflight
+  # (PREFLIGHT_TIMEOUT) + this, under the proxy's 120s.
+  MAX_TIMEOUT = 80
   # Script exits before curl runs: no temp files, body not decodable.
   NO_TEMP = 91
   NO_TOOLS = 92
@@ -35,8 +37,7 @@ class PrivateHttpAppTool
   NOT_RUN = [ NO_TEMP, NO_TOOLS, NO_REQUEST_FILE, NOT_THIS_APP ].freeze
   # Everything the script runs besides curl; checked before the request goes out.
   TOOLS = %w[curl base64 head tr wc mktemp grep timeout docker].freeze
-  # Seconds the docker preflight may take; with MAX_TIMEOUT and the SSH connects
-  # it keeps the whole call inside the proxy's 120s.
+  # Seconds the whole docker preflight may take, however many containers match.
   PREFLIGHT_TIMEOUT = 8
   # SshConnection errors that can only happen before a session exists. A
   # timeout is NOT here: it can fire after curl has sent the request.
@@ -75,6 +76,12 @@ class PrivateHttpAppTool
   end
 
   def call(input)
+    # App names are unique only within an organization: a request must never go
+    # to whichever same-named app the lookup happens to return.
+    if input["app_id"].blank? && input["app_name"].present? &&
+       visible_apps.where(name: input["app_name"]).limit(2).count > 1
+      return Result.fail("More than one app is named #{input['app_name']}; pass app_id.")
+    end
     app = find_app(input)
     return Result.fail("App not found: #{input['app_id'] || input['app_name']}") unless app
     return Result.fail("App '#{app.name}' has no server with SSH configured.") unless app.server&.ssh_configured?
@@ -121,7 +128,7 @@ class PrivateHttpAppTool
       app:       app.name,
       method:    http_method,
       path:      path,
-      ok:        res[:success] && status.to_i.between?(200, 299) && !parsed[:encode_failed],
+      ok:        res[:success] && parsed[:curl_rc].to_i.zero? && status.to_i.between?(200, 299) && !parsed[:encode_failed],
       status:    status,
       request:   request,
       exit_code: res[:exit_code],
@@ -129,7 +136,7 @@ class PrivateHttpAppTool
       body_encoding: parsed[:encoding],
       # An answer cut off mid-download (curl failed after a status) is partial too.
       truncated: parsed[:bytes].to_i > parsed[:returned].to_i || parsed[:oversize] || parsed[:encode_failed] ||
-                 (parsed[:status].present? && !res[:success]),
+                 (parsed[:status].present? && (!res[:success] || parsed[:curl_rc].to_i.nonzero?)),
       bytes:     parsed[:bytes],
       error:     error_text(res, ssh_error),
       message:   message(app, http_method, path, res, parsed, request, ssh_error),
@@ -192,8 +199,7 @@ class PrivateHttpAppTool
       "trap 'rm -f \"$c\" \"$o\" \"$h\"' EXIT",
       "[ -f \"$c\" ] || { echo 'the request file is missing; nothing was sent' >&2; exit #{NO_REQUEST_FILE}; }",
       "for t in #{TOOLS.join(' ')}; do command -v \"$t\" >/dev/null 2>&1 || { echo \"$t is not installed; nothing was sent\" >&2; exit #{NO_TOOLS}; }; done",
-      "own=; for cid in $(timeout #{PREFLIGHT_TIMEOUT} docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)}); do " \
-      "timeout #{PREFLIGHT_TIMEOUT} docker port \"$cid\" | grep -q ' -> 127\\.0\\.0\\.1:#{app.published_port.to_i}$' && own=1; done",
+      "own=$(timeout #{PREFLIGHT_TIMEOUT} sh -c '#{preflight(app)}')",
       "[ -n \"$own\" ] || { echo 'no running container of #{app.resource_key} publishes 127.0.0.1:#{app.published_port.to_i}; nothing was sent' >&2; exit #{NOT_THIS_APP}; }",
       "o=$(mktemp) && h=$(mktemp) || exit #{NO_TEMP}",
       "code=$(ulimit -f #{MAX_DOWNLOAD / 1024}; #{curl})",
@@ -227,6 +233,18 @@ class PrivateHttpAppTool
     res[:stderr].to_s.strip.presence || (ssh_error.presence if res[:stdout].to_s.empty?)
   end
 
+  # Does a running container labelled service=<resource key> publish
+  # 127.0.0.1:<port> over TCP? Prints 1 if so. Run under one timeout by the
+  # caller, inside single quotes, so it holds no single quote.
+  def preflight(app)
+    port = app.published_port.to_i
+    key = app.resource_key.to_s
+    raise ArgumentError, "unexpected resource key #{key}" unless key.match?(/\A[a-z0-9-]+\z/)
+
+    "for cid in $(docker ps -q -f label=service=#{key}); do " \
+      "docker port \"$cid\" | grep -q \"^[0-9]*/tcp -> 127[.]0[.]0[.]1:#{port}\\$\" && { echo 1; break; }; done"
+  end
+
   def not_sent(app, http_method, path, error)
     {
       app: app.name, method: http_method, path: path, ok: false, status: nil, request: "not_sent",
@@ -256,7 +274,7 @@ class PrivateHttpAppTool
     oversize = [ 153, 63 ].include?(rc.to_i)
 
     { body: body, status: status, bytes: bytes&.to_i, returned: decoded.bytesize, encoding: encoding,
-      oversize: oversize, encode_failed: encrc.to_i != 0 }
+      oversize: oversize, encode_failed: encrc.to_i != 0, curl_rc: rc.to_i }
   end
 
   # "sent": the app answered. "not_sent": the request provably never left (SSH
@@ -281,8 +299,8 @@ class PrivateHttpAppTool
       "#{app.name}'s container is not running with 127.0.0.1:#{app.published_port} published; nothing was sent. Deploy it, or fix the app's port."
     elsif request == "not_sent" && ssh_error.present? && !res[:stdout].to_s.include?(STATUS_MARKER)
       "Conductor could not open SSH to #{app.server.name} (#{ssh_error}); nothing was sent."
-    elsif status && !res[:success]
-      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{res[:exit_code]})."
+    elsif status && (!res[:success] || parsed[:curl_rc].to_i.nonzero?)
+      "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response did not arrive whole (curl exit #{parsed[:curl_rc].nonzero? || res[:exit_code]})."
     elsif status && parsed[:encode_failed]
       "#{http_method} #{path} on #{app.name} answered HTTP #{status}, but the response could not be encoded for transport."
     elsif request == "not_sent"

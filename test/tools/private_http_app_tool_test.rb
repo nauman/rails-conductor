@@ -123,6 +123,26 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "a framed curl failure is honoured even if SSH reports success" do
+    app = make_app
+    with_ssh(stdout: remote_out("part", status: 200, rc: 18)) do
+      res = tool.call("app_id" => app.id, "path" => "/")
+      refute res.value[:ok]
+      assert res.value[:truncated]
+      assert_match(/did not arrive whole \(curl exit 18\)/, res.value[:message])
+    end
+  end
+
+  test "an ambiguous app name is refused" do
+    other = Organization.create_for(User.create!(email: "o2@example.com"), name: "Other")
+    make_app
+    other.apps.create!(name: "svc-docker-9095", slug: "svc-other", deploy_method: "docker", port: 9095,
+                       repository_url: "https://example.com/r.git")
+    res = tool.call("app_name" => "svc-docker-9095", "path" => "/")
+    assert res.failure?
+    assert_match(/pass app_id/, res.error)
+  end
+
   test "a login banner before the frame is ignored" do
     app = make_app
     with_ssh(stdout: "Welcome to the box\n#{remote_out('ok')}") do
@@ -348,7 +368,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   def fake_bin(dir, write: ":", status: "200", without: [], published: "127.0.0.1:9095", service: nil)
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
-    %w[mktemp rm head printf wc tr base64 cat grep].each do |name|
+    %w[sh mktemp rm head printf wc tr base64 cat grep].each do |name|
       next if without.include?(name)
       real = `command -v #{name}`.strip
       File.symlink(real, File.join(bin, name)) if real.start_with?("/")
@@ -359,7 +379,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
         #!/bin/sh
         case "$1" in
           ps) [ "$4" = "label=service=#{service}" ] && echo cid123 ;;
-          port) [ "$2" = cid123 ] && echo '8080/tcp -> #{published}' ;;
+          port) [ "$2" = cid123 ] && echo '#{published.include?("/") ? published : "8080/tcp -> #{published}"}' ;;
         esac
       SH
       File.chmod(0o755, File.join(bin, "docker"))
@@ -483,6 +503,15 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     end
   end
 
+  test "executed: a UDP-only mapping on the port does not count" do
+    script = script_for("method" => "POST", "path" => "/x", "body" => { "a" => 1 })
+    in_a_sandbox do |dir|
+      _out, _err, code = run_shell(script, env: { "PATH" => fake_bin(dir, published: "8080/udp -> 127.0.0.1:9095") })
+      assert_equal PrivateHttpAppTool::NOT_THIS_APP, code
+      refute File.exist?("#{dir}/curl-args")
+    end
+  end
+
   test "executed: curl keeps dot segments as given" do
     script = script_for("path" => "/v1/../submit")
     in_a_sandbox do |dir|
@@ -525,7 +554,7 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
   end
 
   test "timeout is capped below the proxy budget" do
-    assert_includes script_for("path" => "/", "timeout" => 500), "-m 90 "
+    assert_includes script_for("path" => "/", "timeout" => 500), "-m 80 "
     assert_includes script_for("path" => "/"), "-m 60 "
   end
 
