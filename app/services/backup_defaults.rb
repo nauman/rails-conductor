@@ -57,12 +57,16 @@ class BackupDefaults
   # Only a connected AND verified credential counts. An unverified one may name an
   # account its token can no longer reach, which is exactly the kind of backup that
   # looks fine until you need it.
+  #
+  # And it must carry S3 keys. A verified Cloudflare API token qualifies as
+  # "connected" but has no secret, so a backup pointed at it dumps the database
+  # every night and fails at the upload. The secret is encrypted, so filter in Ruby.
   def storage_credential
     @app.organization.credentials
         .where(provider: PROVIDER_BY_CREDENTIAL.keys, active: true)
         .where.not(verified_at: nil)
-        .order(:provider)
-        .first
+        .order(:provider, :id)
+        .find { |cred| cred.api_key.present? && cred.api_secret.present? }
   end
 
   # One bucket, one prefix per app (design B6 — changeable). Prefixed rather than a

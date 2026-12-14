@@ -22,13 +22,17 @@ class UpdateAppTool
         notes:          { type: 'string',  description: 'Free-form deploy notes (surfaced in fleet_status + API)' },
         deploy_hold:    { type: 'boolean', description: 'Hold deploys for this app (deploy preflight blocks). Set true when a coordination thread is owed; set false to clear.' },
         deploy_hold_reason: { type: 'string', description: 'Why the deploy is held (shown in the preflight block message).' },
-        seed_on_next_deploy: { type: 'boolean', description: 'One-shot: run db:seed on the next deploy and record it to the seed ledger, then auto-clear.' }
+        seed_on_next_deploy: { type: 'boolean', description: 'One-shot: run db:seed on the next deploy and record it to the seed ledger, then auto-clear.' },
+        migrate_command: { type: 'string', description: "Pre-swap migration: a command run from the NEW image in a one-off container on the app's server BEFORE traffic switches (e.g. bin/migrate, bin/rails db:migrate, or any command). Gets the app's env plus its migration-only secrets (set_env scope: migration). A failure stops the deploy. Blank clears it." },
+        seeds_needed:    { type: 'boolean', description: 'false = this app has no deploy seeds; the preflight stops warning about an empty seed ledger.' },
+        build_venue:     { type: 'string', enum: %w[control target], description: "Where the image is built: control (Conductor's box) or target (the app's own server). Choosing one clears the 'has not chosen where it builds' preflight warning." }
       },
       required: []
     }
   }.freeze
 
-  UPDATABLE = %w[deploy_method repository_url branch app_root domain port notes deploy_hold deploy_hold_reason seed_on_next_deploy].freeze
+  UPDATABLE = %w[deploy_method repository_url branch app_root domain port notes deploy_hold deploy_hold_reason
+                 seed_on_next_deploy migrate_command seeds_needed build_venue].freeze
 
   def initialize(user:)
     @user = user
@@ -68,6 +72,9 @@ class UpdateAppTool
       app_root:       app.app_root,
       domain:        app.domain,
       notes:         app.notes,
+      migrate_command: app.migrate_command,
+      seeds_needed:  app.seeds_needed,
+      build_venue:   app.build_venue,
       message:       "Updated #{app.name}.",
       _organization: app.organization || resolve_organization(input).first
     })

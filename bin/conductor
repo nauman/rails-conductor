@@ -70,6 +70,18 @@ when "set-env"
   input[:secret] = true if secret
   post_call("conductor_app_config", input)
 
+when "set-registry"
+  # set-registry <org-slug> <username> [--server <registry-host>]
+  # The organization's ONE registry login, shared by its kamal apps. Password on stdin.
+  org  = ARGV.shift or die "usage: set-registry <org-slug> <username> [--server <host>]"
+  user = ARGV.shift or die "usage: set-registry <org-slug> <username> [--server <host>]"
+  server = (i = ARGV.index("--server")) ? ARGV[i + 1] : nil
+  die "--server needs a host" if i && server.to_s.empty?
+  value = $stdin.read.sub(/\n\z/, "")
+  die "no password on stdin — pipe it in (printf %s \"$TOKEN\" | ...)" if value.empty?
+  input = { action: "set_registry", organization_slug: org, username: user, password: value }
+  input[:registry_server] = server if server
+  post_call("conductor_app_config", input)
 when "call"
   # call <tool>  — full input JSON read from stdin
   name = ARGV.shift or die "usage: call <tool_name>   (input JSON on stdin)"
@@ -85,6 +97,7 @@ when "--help", "-h", nil
 
     Commands:
       set-env <app> <key> [--secret] [--raw]   value read from STDIN
+      set-registry <org> <user> [--server h]   org registry login; password on STDIN
       call <tool>                              input JSON read from STDIN
 
     Secrets are read from STDIN so they never touch argv or a transcript.

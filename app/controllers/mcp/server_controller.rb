@@ -30,7 +30,7 @@ module Mcp
     # POST /mcp/call — { "name": ..., "input": { "action": ... } }
     def call
       name  = params[:name].to_s
-      input = (params[:input] || {}).to_unsafe_h
+      input = raw_json_input || (params[:input] || {}).to_unsafe_h
 
       result = invoke_tool(name, input)
 
@@ -39,6 +39,21 @@ module Mcp
       else
         render json: { error: result.error }, status: :unprocessable_entity
       end
+    end
+
+    private
+
+    # The tool input exactly as the client sent it. Rails' params deep-munge
+    # drops nulls inside arrays ([1,null,3] → [1,3]), which silently changes a
+    # payload passed through (private_http's body). The JSON-RPC transport
+    # already parses the raw body; this keeps the REST one in step.
+    def raw_json_input
+      return nil unless request.media_type == "application/json"
+
+      parsed = JSON.parse(request.raw_post)
+      parsed["input"] if parsed.is_a?(Hash) && parsed["input"].is_a?(Hash)
+    rescue JSON::ParserError
+      nil
     end
   end
 end

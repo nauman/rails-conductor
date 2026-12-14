@@ -1,0 +1,16 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Kamal as Conductor runs it: Conductor's own bundled Kamal, with the registry
+# login taking its password on stdin instead of argv. See
+# lib/kamal_ext/registry_stdin_login.rb. KamalDeployer#kamal_bin invokes this with
+# BUNDLE_GEMFILE pinned to Conductor's Gemfile, because the working directory is
+# the target app's checkout. Named `kamal` so a rendered step still reads
+# "… kamal deploy", which is what the deploy log and its readers look for.
+
+ENV["BUNDLE_GEMFILE"] ||= File.expand_path("../../../Gemfile", __dir__)
+
+require "bundler/setup"
+require_relative "../registry_stdin_login"
+
+load Gem.bin_path("kamal", "kamal")

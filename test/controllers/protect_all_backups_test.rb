@@ -7,7 +7,7 @@ class ProtectAllBackupsTest < ActionDispatch::IntegrationTest
     @user = User.create!(email: "protect@example.com")
     @org = Organization.create_for(@user, name: "Acme")
     @org.update!(onboarded_at: Time.current)
-    @org.credentials.create!(name: "R2", provider: "cloudflare", api_key: "tok",
+    @org.credentials.create!(name: "R2", provider: "cloudflare", api_key: "tok", api_secret: "sec",
                              account_id: "a1", verified_at: Time.current)
     @managed = @org.apps.create!(name: "Managed", slug: "managed")
     @parked = @org.apps.create!(name: "Parked", slug: "parked", intent: "pending_migration")

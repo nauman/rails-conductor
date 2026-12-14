@@ -24,6 +24,9 @@
 
     <div class="min-w-0">
       <div class="text-sm text-ink">
+        <% if deployment.app_sequence %>
+          <span class="mr-1 font-mono text-2xs text-muted" title="Deployment id <%= deployment.id %> is fleet-wide">#<%= deployment.app_sequence %></span>
+        <% end %>
         <span class="font-medium"><%= activity_headline(deployment) %></span>
         <% if deployment.commit_sha.present? %>
           <code class="ml-1 rounded bg-fill px-1.5 py-0.5 font-mono text-2xs text-body"><%= deployment.commit_sha.first(7) %></code>

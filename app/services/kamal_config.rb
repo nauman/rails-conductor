@@ -70,10 +70,17 @@ class KamalConfig
     { "arch" => BUILD_ARCH }
   end
 
+  # The repository and registry this deploy pushes to, public so that anything
+  # asking a question ABOUT the image asks about the one that actually ships.
+  # A second derivation elsewhere answers truthfully about a repository nobody
+  # pushes to, which is worse than not asking.
+  def image_repository = "#{image_namespace}/#{app.slug}"
+  def image_registry   = registry_server
+
   def deploy_overlay_yaml
     overlay = {
       "service" => service_name,
-      "image"   => "#{image_namespace}/#{app.slug}",
+      "image"   => image_repository,
       "servers" => servers_block,
       "ssh"     => { "user" => @server&.ssh_user_or_default || "deploy" },
       "proxy"   => proxy_block,
@@ -194,17 +201,17 @@ class KamalConfig
   def registry_server
     # Kamal's default registry is Docker Hub; apps using another registry set
     # KAMAL_REGISTRY_SERVER explicitly. Default here must match Kamal's default.
-    app.env_hash["KAMAL_REGISTRY_SERVER"].presence || "docker.io"
+    app.registry_env["KAMAL_REGISTRY_SERVER"].presence || "docker.io"
   end
 
   def registry_username
-    app.env_hash["KAMAL_REGISTRY_USERNAME"].presence || "REGISTRY_USERNAME"
+    app.registry_env["KAMAL_REGISTRY_USERNAME"].presence || "REGISTRY_USERNAME"
   end
 
   # Where the image lives. Usually the account that logs in, but an organisation
   # repository (acme/app) is pushed by a member's credential, so the namespace
   # can be named apart from the username.
   def image_namespace
-    app.env_hash["KAMAL_IMAGE_NAMESPACE"].presence || registry_username
+    app.registry_env["KAMAL_IMAGE_NAMESPACE"].presence || registry_username
   end
 end

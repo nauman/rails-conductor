@@ -64,7 +64,9 @@ module ToolAuthorization
     },
     "conductor_app_config" => {
       # Destroys the app's existing deploy key and stores a new private key.
-      "gen_deploy_key" => :credentials
+      "gen_deploy_key" => :credentials,
+      # Creates/updates the organization's shared registry login.
+      "set_registry" => :credentials
     },
     "conductor_github" => {
       # Creates/updates a Credential holding a GitHub token.
@@ -86,6 +88,11 @@ module ToolAuthorization
   FIELD_ESCALATIONS = {
     "conductor_app" => {
       "update" => { "seed_on_next_deploy" => :execute, "repository_url" => :repository }
+    },
+    # Reading a backup's state is operator work; pausing a backup (it stops
+    # protecting data) or repointing its upload credential is the owner's.
+    "conductor_database" => {
+      "backup_config" => { "enabled" => :credentials, "credential_id" => :credentials }
     }
   }.freeze
 

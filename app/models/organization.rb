@@ -15,6 +15,14 @@ class Organization < ApplicationRecord
   def github_token
     credentials.active.for_provider("github").first&.api_key
   end
+  # The registry login this org's kamal apps share for `server`, unless an app
+  # carries its own (App#inherited_registry_pairs). One per registry server.
+  def registry_credential_for(server)
+    host = Credential.registry_host(server)
+    credentials.active.for_provider(Credential::REGISTRY_PROVIDER).order(:id)
+               .detect { |cred| Credential.registry_host(cred.endpoint.presence || Credential::DEFAULT_REGISTRY) == host }
+  end
+
   has_many :backups, dependent: :nullify
   has_many :ssh_keys, dependent: :nullify
   has_many :database_pulls, dependent: :nullify

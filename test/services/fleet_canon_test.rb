@@ -37,6 +37,13 @@ class FleetCanonTest < ActiveSupport::TestCase
     assert_equal "kamal-proxy-app", shape[:recipe_id]
   end
 
+  # caddy-mode-app is a KAMAL recipe (proxy: false, kamal's renamed incumbent).
+  # Handing it to a docker app told that app about a deploy it does not do.
+  test "a docker app on a caddy box gets the docker recipe, not the kamal Caddy-mode one" do
+    assert_equal "plain-docker-app",
+                 FleetCanon.shape_for(app(server: @caddy, port: 9080, deploy_method: "docker"))[:recipe_id]
+  end
+
   test "a kamal app on a caddy box with a published port is the Caddy-mode shape" do
     shape = FleetCanon.shape_for(app(server: @caddy, port: 9080))
 

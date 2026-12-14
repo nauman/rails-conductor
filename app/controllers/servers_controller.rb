@@ -112,7 +112,7 @@ class ServersController < ApplicationController
   def audit
     @audit = ServerAudit.new(@server).audit
     # Persist the rollup so the deploy preflight can read posture without re-probing.
-    @server.record_audit!(@audit.status) if @audit.ok?
+    @server.record_audit!(@audit.status, findings: @audit.checks) if @audit.ok?
 
     respond_to do |format|
       format.html { render partial: "servers/audit", locals: { server: @server, audit: @audit } }

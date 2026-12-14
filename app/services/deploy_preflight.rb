@@ -11,6 +11,10 @@
 # A :fail row blocks the deploy (callers pass force: to override); :warn is
 # surfaced but does not block. Pure read — no SSH, no side effects.
 class DeployPreflight
+  # How an operator declares that a readable image is deliberate. Owned by the
+  # gate that honours it (ImageVisibilityGate); named here for the row that reports it.
+  PUBLIC_ACK = ImageVisibilityGate::PUBLIC_ACK
+
   Check  = Struct.new(:key, :label, :status, :detail, keyword_init: true)
   Result = Struct.new(:checks, keyword_init: true) do
     def blocked? = checks.any? { |c| c.status == :fail }
@@ -25,11 +29,14 @@ class DeployPreflight
   end
 
   # Order fixed for a stable UI table: gates first, informational last.
-  def initialize(app) = @app = app
+  def initialize(app)
+    @app = app
+  end
 
   def check
     Result.new(checks: [ published_port_check, migrations_check, seeds_check, build_check,
-                         contract_check, venue_check, audit_check, threads_check, residue_check ])
+                         contract_check, venue_check, image_visibility_check, audit_check,
+                         threads_check, residue_check ])
   end
 
   private
@@ -157,6 +164,19 @@ class DeployPreflight
   # does NOT inspect pending migrations or drift (the real migrate runs after the
   # release swaps; live pre-deploy drift detection is slot-24 remaining work).
   def migrations_check
+    if @app.migrate_command.present?
+      if @app.native?
+        return warn(:migrations, "Migration gate",
+                    "migrate_command `#{@app.migrate_command}` is set, but native apps have no image to run it " \
+                    "from — it does not run; apply migrations by hand")
+      end
+      secrets = @app.migration_env_variables.size
+      check = @app.migrates? ? "then db:abort_if_pending_migrations after the swap as the check" : "post-deploy check off (migrates is false)"
+      return ok(:migrations, "Migration gate",
+                "pre-swap: `#{@app.migrate_command}` runs from the NEW image in a one-off container before traffic " \
+                "moves, with #{secrets} migration-only #{'secret'.pluralize(secrets)}; a failure stops the deploy. #{check.capitalize}.")
+    end
+
     if @app.kamal?
       ok(:migrations, "Migration gate",
          "post-deploy gate present (db:migrate + abort_if_pending, fail-loud). Runs AFTER the release swaps — not a pre-deploy drift check.")
@@ -170,7 +190,11 @@ class DeployPreflight
   # that only looks at successes would wave through an app with a known failure).
   def seeds_check
     last = @app.seed_applications.order(:created_at).last
-    if last.nil?
+    # A recorded failure still blocks below; only an EMPTY ledger is answered by
+    # the app saying it has nothing to seed.
+    if last.nil? && !@app.seeds_needed?
+      ok(:seeds, "Seeds", "app declares no deploy seeds")
+    elsif last.nil?
       warn(:seeds, "Seeds", "no seed run recorded for this app — run/record seeds if it needs them")
     elsif last.status == "failed" && @app.seed_on_next_deploy? && @app.kamal?
       # A seed retry is explicitly queued for THIS deploy — it will re-run the
@@ -223,13 +247,95 @@ class DeployPreflight
       age = server.audit_fresh? ? "" : " (graded #{server.last_audit_at&.to_date}; stale, and time is not evidence of a fix)"
       fail_row(:audit, "Server audit", "#{server.name} is at risk#{age} — resolve findings before deploying")
     when "attention"
-      warn(:audit, "Server audit", "#{server.name} needs attention (see last audit)")
+      warn(:audit, "Server audit", "#{server.name} needs attention: #{audit_findings(server)}")
     when "secure"
       ok(:audit, "Server audit", "#{server.name} secure (audited #{server.last_audit_at.to_date})")
     else
       warn(:audit, "Server audit",
            "#{server.name} audit state '#{server.last_audit_status}' is unrecognized — re-run the audit (not assuming secure)")
     end
+  end
+
+  # What the audit actually found, and where to read the full result. A grade
+  # without its findings is a warning nobody can act on without a second trip.
+  def audit_findings(server)
+    findings = Array(server.last_audit_findings)
+    found = if findings.empty?
+              "the findings were not recorded with this grade (it predates findings being stored)"
+            else
+              findings.map { |f| "#{f['label']}: #{f['detail']}" }.join("; ")
+            end
+    "#{found} — re-run or read it with conductor_server action=audit server_id=#{server.id} " \
+      "(audited #{server.last_audit_at&.to_date || 'on an unknown date'})"
+  end
+
+  # An image carries the source. Pushing it to a readable repository publishes
+  # that source, and the deploy log looks identical either way — which is how a
+  # public image stayed live without anyone choosing it.
+  #
+  # THIS ROW REPORTS; IT DOES NOT GATE. The gate is ImageVisibilityGate, inside the
+  # deploy, at the moment the image is about to be pushed. What is shown here is
+  # that gate's latest recorded verdict — so the row is never a :fail. A verdict
+  # is a fact about the past: a repository made private an hour ago would stay
+  # "public" here, block the very deploy that would re-check it, and leave Force as
+  # the only way out. The deploy asks the registry itself, every time.
+  def image_visibility_check
+    unless @app.kamal?
+      return skip(:image_visibility, "Image visibility",
+                  "#{@app.deploy_method} app — Conductor pushes no image to a registry for this shape")
+    end
+
+    seen = @app.try(:image_visibility)
+    if seen.blank?
+      return skip(:image_visibility, "Image visibility",
+                  "not checked yet — every deploy asks the registry just before it pushes, and " \
+                  "stops if the image is public")
+    end
+
+    where = "#{seen["repository"]} on #{seen["registry"]}"
+    asked = "as of #{checked_at(seen)}"
+    unless about_current_destination?(seen)
+      return skip(:image_visibility, "Image visibility",
+                  "last checked for #{where}, which is not where this app pushes now — the next " \
+                  "deploy asks the registry about the new destination before it pushes")
+    end
+
+    case seen["status"]
+    when "private"
+      ok(:image_visibility, "Image visibility", "#{seen["detail"]} (#{asked})")
+    when "public"
+      warn(:image_visibility, "Image visibility", public_detail(where, asked))
+    else
+      warn(:image_visibility, "Image visibility", "#{seen["detail"]} (#{asked})")
+    end
+  end
+
+  def public_detail(where, asked)
+    if ImageVisibilityGate.declared_public?(@app)
+      "#{where} is PUBLIC, and #{PUBLIC_ACK} declares that deliberate — anyone can read this " \
+        "image and the source inside it (#{asked})"
+    else
+      "#{where} was PUBLIC #{asked} — anyone could read the image and the source inside it. The " \
+        "next deploy asks again and stops if it still is: make that repository private, or set " \
+        "#{PUBLIC_ACK}=true if it is meant to be public"
+    end
+  end
+
+  def checked_at(seen)
+    Time.iso8601(seen["checked_at"].to_s).utc.strftime("%Y-%m-%d %H:%M UTC")
+  rescue ArgumentError
+    "an unrecorded time"
+  end
+
+  # A verdict names the repository it was given for, and that is checked rather
+  # than assumed: change KAMAL_IMAGE_NAMESPACE and yesterday's "private" is about
+  # a repository this app no longer pushes to. A grandfathered app's destination
+  # is not Conductor's to derive, so its record is shown as recorded.
+  def about_current_destination?(seen)
+    return true unless @app.self_describing?
+
+    config = KamalConfig.new(@app)
+    seen["repository"] == config.image_repository && seen["registry"] == config.image_registry
   end
 
   def threads_check

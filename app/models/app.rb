@@ -22,7 +22,14 @@ class App < ApplicationRecord
   belongs_to :organization, optional: true
   belongs_to :server, optional: true
   has_many :backups, dependent: :nullify
-  has_many :env_variables, dependent: :destroy
+  # Runtime env: what the app's containers are given. Scoped, so every reader
+  # that walks `env_variables` — config generation, .kamal/secrets, the docker
+  # env file, readiness — is blind to migration-only keys by construction.
+  has_many :env_variables, -> { where(scope: EnvVariable::RUNTIME) }, dependent: :destroy
+  # Migration-only secrets (a schema-owner database URL): handed to the pre-swap
+  # migration and to nothing that serves traffic. See PreSwapMigration.
+  has_many :migration_env_variables, -> { where(scope: EnvVariable::MIGRATION) },
+           class_name: "EnvVariable", dependent: :destroy
   has_many :deployments, dependent: :destroy
   has_many :seed_applications, dependent: :destroy
   has_many :site_checks, dependent: :destroy
@@ -159,6 +166,18 @@ class App < ApplicationRecord
     update_columns(ci_refused_reason: reason.to_s,
                    ci_refused_at: ci_refused_at.presence || Time.current,
                    ci_refused_detail: detail.to_s.presence)
+  end
+
+  # The registry's latest answer to "who can read this image?", kept so the app
+  # page can show it without asking again. Written by the deploy that asked —
+  # see ImageVisibilityGate — and it names the repository it is about, because a
+  # verdict outlives the namespace it was given for.
+  def record_image_visibility!(result)
+    update_columns(image_visibility: {
+      "status" => result.status.to_s, "registry" => result.registry,
+      "repository" => result.repository, "detail" => result.detail,
+      "checked_at" => Time.current.iso8601
+    })
   end
 
   # Cleared on success, or the record becomes its own stale fact (ADR 0010): a fault
@@ -365,6 +384,21 @@ class App < ApplicationRecord
   # unused host port.
   def published_port = port.presence
 
+  # Where a docker release publishes its port on the host.
+  #
+  # An app WITH a domain is served through its edge, and the published port is
+  # how a host Caddy reaches it, so it keeps the all-interface bind. An app with
+  # NO domain has no edge: nothing outside the box should reach it, and Docker
+  # writes its own iptables rules AHEAD of ufw, so an all-interface publish would
+  # expose it to the internet whatever the firewall says. Bind it to loopback, or
+  # publish nothing when it has no port (reachable on the docker network only).
+  def host_port_flags
+    return [ "-p #{published_port}:#{runtime_port}" ] if domain.present?
+    return [] if published_port.blank?
+
+    [ "-p 127.0.0.1:#{published_port}:#{runtime_port}" ]
+  end
+
   # The provisioned dedicated database backing this app ON a given server
   # (dedicated mode). Server-scoped because during a transfer the app has a
   # dedicated DB on BOTH the source and target box (same container name), so the
@@ -390,7 +424,68 @@ class App < ApplicationRecord
     if (url = derived_database_url(server: server))
       pairs << [ "DATABASE_URL", url ]
     end
+    pairs.concat(inherited_registry_pairs)
     pairs.sort_by(&:first)
+  end
+
+  REGISTRY_LOGIN_KEYS = %w[KAMAL_REGISTRY_USERNAME KAMAL_REGISTRY_PASSWORD].freeze
+  REGISTRY_ENV_KEYS = (%w[KAMAL_REGISTRY_SERVER KAMAL_IMAGE_NAMESPACE] + REGISTRY_LOGIN_KEYS).freeze
+
+  # The registry this app's images live on — what Kamal logs in to. Kamal's
+  # default is Docker Hub, and so is ours (KamalConfig#registry_server).
+  def registry_server = env_hash["KAMAL_REGISTRY_SERVER"].presence || Credential::DEFAULT_REGISTRY
+
+  # Does this app carry its own registry password for `server`? An app's own value
+  # always wins over the organization's shared credential, so a stale per-app copy
+  # quietly overrides a fresh shared one — set_registry reports these.
+  def registry_override?(server = registry_server)
+    Credential.registry_host(registry_server) == Credential.registry_host(server) &&
+      env_hash["KAMAL_REGISTRY_PASSWORD"].present?
+  end
+
+  # The organization's shared registry login, for a kamal app that does not carry
+  # its own (Organization#registry_credential_for). One credential for the fleet,
+  # so a token rotation is one change, not one per app.
+  #
+  # The pair travels together: a password is useless with someone else's username.
+  # If the app names a DIFFERENT username than the credential's, nothing is
+  # inherited — logging in as the app's user with another user's token can only
+  # fail, and failing at `docker login` names the problem better than a guess.
+  #
+  # Only a SELF-DESCRIBING app inherits. Its registry is the one Conductor writes into
+  # the generated overlay (KamalConfig#registry_server), so the login and the server
+  # agree by construction. A grandfathered app's registry comes from its repository's
+  # own deploy.yml, which may name another registry entirely — handing it the shared
+  # login could send a Docker Hub token to ghcr.io. Such an app keeps its own.
+  def inherited_registry_pairs
+    return [] unless kamal? && self_describing?
+
+    own = env_hash
+    return [] if own["KAMAL_REGISTRY_PASSWORD"].present?
+
+    cred = organization&.registry_credential_for(registry_server)
+    return [] unless cred && cred.api_key.present? && cred.api_secret.present?
+
+    username = own["KAMAL_REGISTRY_USERNAME"].presence
+    return [] if username && username != cred.api_key
+
+    pairs = [ [ "KAMAL_REGISTRY_PASSWORD", cred.api_secret ] ]
+    pairs << [ "KAMAL_REGISTRY_USERNAME", cred.api_key ] unless username
+    pairs
+  end
+
+  # The registry settings as a deploy will see them: the app's own, plus the
+  # organization's shared login where the app has none, and ALWAYS the resolved
+  # server. What KamalConfig and RegistryImage read, so a lookup and a deploy cannot
+  # disagree about where they log in — RegistryImage defaults to ghcr.io while Kamal
+  # defaults to Docker Hub, which would have sent a Docker Hub login to GitHub.
+  #
+  # The resolved server only for a SELF-DESCRIBING app, whose registry Conductor
+  # writes. A grandfathered app's registry is in its own repo's deploy.yml; guessing
+  # it here would attach the app's own login to a registry it never uses.
+  def registry_env
+    env = env_hash.slice(*REGISTRY_ENV_KEYS).merge(inherited_registry_pairs.to_h)
+    self_describing? ? env.merge("KAMAL_REGISTRY_SERVER" => registry_server) : env
   end
 
   # Keys Conductor must declare as Kamal `env.secret` so they're actually
@@ -400,6 +495,7 @@ class App < ApplicationRecord
   def deploy_secret_keys(server: self.server)
     keys = env_variables.secrets.map(&:key)
     keys << "DATABASE_URL" if derived_database_url(server: server)
+    keys << "KAMAL_REGISTRY_PASSWORD" if inherited_registry_pairs.to_h.key?("KAMAL_REGISTRY_PASSWORD")
     keys.uniq
   end
 
@@ -432,6 +528,11 @@ class App < ApplicationRecord
 
     errors.add(:build_venue, "must be target: #{control_plane_refusal}")
   end
+
+  # Only when the command itself changes: rotating a secret must never make an
+  # unrelated save (deployed_at, status) fail. What a later secret collides with
+  # is caught by scrubbing the command wherever it is logged or recorded.
+  validate :migrate_command_is_one_command, if: :will_save_change_to_migrate_command?
   # ADR 0003: one deploy path, and Kamal is the contract. A kamal app that is not
   # self-describing does not honour it — Conductor writes `.kamal/secrets` with raw
   # values instead of the generated overlay and git-safe pointers, so marking a
@@ -912,6 +1013,42 @@ class App < ApplicationRecord
     else
       "docker logs (service: #{resource_key})"
     end
+  end
+
+  # What the pre-swap migration runs with: the release's own env plus the
+  # migration-only keys, which win on a clash because they exist to override.
+  # The migration command runs as a container's argv, never through a shell, so it
+  # must split cleanly into words — and a newline is never part of one command.
+  def migrate_command_is_one_command
+    return if migrate_command.blank?
+
+    if migrate_command.match?(/[\r\n]/)
+      errors.add(:migrate_command, "must be a single command on one line")
+    elsif secret_in_migrate_command?
+      # The command is recorded on every deployment and shown on its page; a
+      # credential typed into it is published. Credentials go in migration-only
+      # env vars, which the container receives without anyone seeing them.
+      errors.add(:migrate_command, "contains the value of a secret env var — put it in a migration-only " \
+                                   "variable and reference that from the command instead")
+    else
+      Shellwords.split(migrate_command)
+    end
+  rescue ArgumentError
+    errors.add(:migrate_command, "has an unterminated quote")
+  end
+
+  def secret_in_migrate_command?
+    secrets = EnvVariable.where(app_id: id, secret: true).filter_map { |v| v.value.to_s if v.value.to_s.length >= 6 }
+    secrets.any? { |value| migrate_command.include?(value) }
+  end
+
+  # `server:` is the box the migration RUNS on — during a transfer, the target —
+  # so a derived DATABASE_URL points at the database that box will serve from.
+  def migration_env(server: self.server)
+    # Never the registry login: the migration is a one-off app container, and the
+    # pull that precedes it reads the control machine's docker login, not this env.
+    deploy_env_pairs(server: server).to_h.except(*REGISTRY_LOGIN_KEYS)
+                                    .merge(migration_env_variables.to_h { |var| [ var.key, var.value ] })
   end
 
   def env_hash

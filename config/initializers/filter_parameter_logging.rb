@@ -6,3 +6,18 @@
 Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc
 ]
+
+# conductor_app private_http passes a caller's request through: its JSON `body`
+# and the query string of its `path` are the caller's data (an email address to
+# verify, say), not configuration. Filtered on both MCP transports.
+Rails.application.config.filter_parameters += [
+  # `body`, or `input[body]` / `params[arguments][body]` as a query-string key.
+  # Request#filtered_path matches the raw key, brackets still %-encoded.
+  /(\A|\[|%5B)body(\]|%5D)?\z/i,
+  lambda do |key, value|
+    next unless key.to_s.match?(/(\A|\[|%5B)path(\]|%5D)?\z/i) && value.is_a?(String)
+
+    # In a raw query string the "?" arrives encoded as %3F.
+    value.sub!(/(\?|%3F).*/mi, "?[FILTERED]")
+  end
+]

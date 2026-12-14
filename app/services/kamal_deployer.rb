@@ -2,6 +2,7 @@ require "shellwords"
 require "fileutils"
 require "base64"
 require "digest"
+require "yaml"
 
 # Deploys a kamal-managed app with **Conductor's own container as the Kamal
 # control machine** (Kamal is a control-machine tool; target servers are deploy
@@ -94,6 +95,10 @@ class KamalDeployer
     materialize_master_key
     write_secrets_file
     write_self_describing_config if app.self_describing?
+    # Before anything is built or pushed: the last point at which stopping keeps
+    # the source unpublished. See ImageVisibilityGate for why it lives here and
+    # not in the preflight.
+    return false unless image_not_public_before_push
     record_build_location
     log_ssh_diagnostics
     # Belt and braces with the webhook guard: a self-managed app must not deploy
@@ -109,8 +114,11 @@ class KamalDeployer
     note_self_deploy if app.self_managed?
     return false unless prepare_caddy_edge
     return false unless build_before_fixed_port_stop
+    # Before anything is stopped and before kamal swaps traffic: a failure here
+    # leaves the incumbent serving exactly as it was.
+    return false unless run_pre_swap_migration
     return false unless stop_prior_container_if_fixed_port
-    unless run_kamal_deploy(prebuilt: fixed_port_app?)
+    unless run_kamal_deploy(prebuilt: prebuilt_release?)
       recover_after_stop_first
       return false
     end
@@ -119,6 +127,11 @@ class KamalDeployer
     return false unless reconcile_caddy_edge
 
     prune_dead_boot_artifacts
+
+    # Asked LAST, after the migrations and seeds the new release needs: it is an
+    # observation, and no observation may stand between a booted release and the
+    # steps that finish it.
+    report_image_visibility_after_push
 
     # Record the version this release booted — for Kamal that's the deployed sha,
     # which Kamal tags its images with and `kamal rollback <version>` can boot again.
@@ -784,10 +797,10 @@ class KamalDeployer
   # non-self-managed apps removes exactly the case where a live competing
   # deployer can exist, while keeping recovery for the ordinary killed-job case.
   def build_before_fixed_port_stop
-    return true unless fixed_port_app?
+    return true unless prebuilt_release?
     return produce_image_elsewhere if elsewhere_build?
 
-    log "=== building and pushing release before stopping the fixed-port incumbent ==="
+    log "=== building and pushing the release before anything live is touched ==="
     result = @shell.run(*kamal_build_command, chdir: app_dir, env: deploy_env) { |line| log(line) }
     return true if result.success?
 
@@ -851,6 +864,50 @@ class KamalDeployer
 
   def record_build_venue(venue)
     app.update_columns(build_host: venue) if app.build_host != venue
+  end
+
+  # The release must exist as an image BEFORE kamal deploys it when something has
+  # to happen in between: a fixed-port app stops its incumbent, and an app with a
+  # migrate_command migrates from the new image. Both then deploy --skip-push.
+  def prebuilt_release? = fixed_port_app? || pre_swap_migration?
+
+  def pre_swap_migration? = app.migrate_command.present?
+
+  # The app's own migration command, from the release image, before the swap.
+  # See PreSwapMigration for how the migrator credentials travel.
+  def run_pre_swap_migration
+    return true unless pre_swap_migration?
+
+    image = release_image
+    unless image
+      fail_with("could not resolve the release image from `kamal config` — nothing was migrated and " \
+                "traffic never moved; the running release is untouched", cause: "infrastructure")
+      return false
+    end
+
+    migration = PreSwapMigration.new(app, deployment, image: image, server: deploy_server, shell: @shell,
+                                     client_env: deploy_env.slice("HOME"), log: ->(line) { log(line) })
+    return true if migration.run
+
+    fail_with("pre-swap migration `#{MigrationOutputScrubber.new(app, server: deploy_server).command(app.migrate_command)}` failed (exit " \
+              "#{deployment.reload.migration&.dig('exit_code').inspect}) — traffic never moved; the running " \
+              "release is untouched", cause: "app_code")
+    false
+  end
+
+  # The exact image kamal just built and is about to deploy, as kamal itself names
+  # it — so the migration runs the code that will serve, never a near-enough tag.
+  # The output is parsed, never logged: it describes ssh options and hosts.
+  def release_image
+    command = [ "bash", "-lc", "#{kamal_bin} #{kamal_gateway.resolved_config}" ]
+    result = @shell.run(*command, chdir: app_dir, env: deploy_env)
+    return nil unless result.success?
+
+    config = YAML.safe_load(result.output.to_s[/^---.*/m].to_s, permitted_classes: [ Symbol ])
+    image = config.is_a?(Hash) ? config[:absolute_image].to_s : ""
+    image.match?(/\A[\w.\-\/:@]+\z/) ? image : nil
+  rescue Psych::Exception
+    nil
   end
 
   def run_kamal_deploy(prebuilt: false)
@@ -974,6 +1031,8 @@ class KamalDeployer
   # migration fails the deploy instead of leaving the DB lagging the code (the
   # recurring prod-500 root cause). Idempotent: a no-op when already migrated.
   def run_gated_migrations
+    return run_post_swap_check if pre_swap_migration?
+
     log "=== gated migrations: bin/rails db:migrate ==="
     migrate = @shell.run(*kamal_app_exec("bin/rails db:migrate"), chdir: app_dir, env: deploy_env) { |line| log(line) }
     unless migrate.success?
@@ -987,6 +1046,29 @@ class KamalDeployer
       return false
     end
     true
+  end
+
+  # With a pre-swap migration, the post-deploy gate is ONLY the check. Re-running
+  # db:migrate here would run it as the live container's role — for an app that
+  # splits roles, one that cannot change the schema, so it either does nothing or
+  # fails for the wrong reason. abort_if_pending reads schema_migrations, which
+  # the runtime role can. An app whose migrations are not Rails' turns the check
+  # off with `migrates`, and the log says so every deploy.
+  def run_post_swap_check
+    unless app.migrates?
+      log "post-deploy migration check OFF for #{app.name} (migrates is false): the pre-swap " \
+          "migration's exit code is the only evidence the schema is current."
+      return true
+    end
+
+    log "=== post-deploy check: bin/rails db:abort_if_pending_migrations ==="
+    scrubber = MigrationOutputScrubber.new(app, server: deploy_server)
+    check = @shell.run(*kamal_app_exec("bin/rails db:abort_if_pending_migrations"), chdir: app_dir, env: deploy_env) { |line| log(scrubber.scrub(line)) }
+    return true if check.success?
+
+    fail_with("pending migrations remain after the pre-swap migration — `#{MigrationOutputScrubber.new(app, server: deploy_server).command(app.migrate_command)}` exited 0 " \
+              "but the schema is behind the code", cause: "app_code")
+    false
   end
 
   # Seed writer (roadmap slot 08). One-shot: when the operator/agent has requested
@@ -1050,20 +1132,18 @@ class KamalDeployer
   #     Conductor deploys the app, it doesn't bundle it.
   #
   # So: run Conductor's own bundled Kamal, pinning BUNDLE_GEMFILE because the
-  # working directory is the target app's checkout.
-  def kamal_bin
-    "BUNDLE_GEMFILE=#{esc(conductor_gemfile)} bundle exec kamal"
-  end
-
-  # Conductor's Gemfile — the bundle that actually has Kamal in it.
-  def conductor_gemfile
-    ENV["CONDUCTOR_GEMFILE"].presence || Rails.root.join("Gemfile").to_s
-  end
+  # working directory is the target app's checkout — through KamalCommand.executable,
+  # which also keeps the registry password off the command line.
+  def kamal_bin = KamalCommand.executable
 
   # Conductor's env vars become Kamal's process env (deploy.yml ERB reads e.g.
   # DEPLOY_SERVER_IP / KAMAL_REGISTRY_USERNAME), plus the SSH key for net-ssh.
   def deploy_env
     env = app.env_variables.each_with_object({}) { |v, h| h[v.key] = v.value }
+    # The organization's shared registry login, where the app carries none.
+    # inherited_registry_pairs already decided precedence (an app's own non-blank
+    # value wins), so merge outright: `||=` would keep a blank app value over it.
+    env.merge!(app.inherited_registry_pairs.to_h)
     # Some legacy app repos use this ERB selector to choose their Caddy branch.
     # Keep that grammar at the adapter boundary, derived from the canonical
     # App#port, so the stored env value can neither drift nor follow an app onto
@@ -1300,12 +1380,118 @@ class KamalDeployer
   # real config/deploy.production.yml overlay + git-safe .kamal/secrets.production.
   # Secrets resolve from deploy_env (variable substitution), which Conductor injects.
   def write_self_describing_config
-    KamalConfig.new(app, target_server: @target_server).files.each do |rel_path, content|
+    files = KamalConfig.new(app, target_server: @target_server).files
+    @image_coordinates = image_coordinates_in(files)
+    files.each do |rel_path, content|
       full = File.join(app_dir, rel_path)
       FileUtils.mkdir_p(File.dirname(full))
       File.write(full, content)
       log "Wrote self-describing #{rel_path}"
     end
+  end
+
+  # Where Kamal has just been TOLD to push, read back out of the overlay that was
+  # written rather than worked out again. An env edit while this job sat in the
+  # queue changes the destination; whatever the gate asks about must be whatever
+  # that file says. Empty when it cannot be read, and the prober then falls back
+  # to the same generator's own answer.
+  def image_coordinates_in(files)
+    overlay = YAML.safe_load(files.fetch("config/deploy.#{KamalConfig::DESTINATION}.yml"))
+    { registry: overlay.dig("registry", "server"), repository: overlay["image"] }.compact_blank
+  rescue StandardError
+    {}
+  end
+
+  def image_visibility_gate
+    @image_visibility_gate ||=
+      ImageVisibilityGate.new(app, prober: RegistryVisibility.new(app, **(@image_coordinates || {})))
+  end
+
+  # Refuses only on a positive, validated read of the repository this deploy
+  # pushes to. Every other answer is logged and the deploy goes on.
+  def image_not_public_before_push
+    @visibility_before_push = visibility_decision("verified") { image_visibility_gate.before_push }
+    return true if @visibility_before_push.nil?
+
+    note_ci_push_destination
+    return true if log_visibility(@visibility_before_push)
+
+    refuse_with(@visibility_before_push.message)
+  end
+
+  # Nothing has been built, pushed, stopped or booted, so this is a refusal and
+  # not a failure: the deployment is recorded as blocked and the app keeps the
+  # status it had — it is still serving its last release.
+  def refuse_with(message)
+    @error = message
+    begin
+      deployment.refuse!(message, key: :image_visibility, label: "Image visibility")
+      broadcast_status("blocked")
+    rescue StandardError => e
+      # Telling people about a refusal is a courtesy; RECORDING it is not. If the
+      # row did not reach "blocked", this is a real failure and deploy!'s rescue
+      # must see it. If it did, whatever raised was a page broadcast or an alert,
+      # and letting that through would rewrite a recorded refusal as a failure
+      # of an app that is still serving.
+      raise unless deployment.reload.status == "blocked"
+
+      Rails.logger.warn("[deploy #{deployment.id}] refused and recorded, but reporting it raised (#{e.class})")
+    end
+    false
+  end
+
+  # Obtains a decision, and guards ONLY that. The gate refuses on evidence; a
+  # fault in the gate itself is not evidence, and must not stop a deploy that a
+  # healthy gate would have passed — so a fault here is logged and yields nil.
+  #
+  # The guard ends where the decision begins. Once the gate has said "refuse",
+  # nothing here may turn that back into "go on": if reporting the refusal
+  # raises, the exception propagates and the deploy stops anyway.
+  def visibility_decision(what)
+    yield
+  rescue StandardError => e
+    log "WARNING: image visibility was not #{what} — the check itself failed (#{e.class})"
+    nil
+  end
+
+  # An app that builds on its CI workflow is pushed by THAT workflow, with that
+  # repository's own registry settings. Conductor sends it a commit and nothing
+  # else, so what was just verified is where this deploy PULLS from — and the
+  # log must not let that read as a statement about where CI pushes.
+  def note_ci_push_destination
+    return if app.try(:ci_build_workflow).blank?
+
+    log "NOTE: this app's image is built and pushed by its own CI workflow (#{app.ci_build_workflow}). " \
+        "The repository checked above is the one this deploy pulls from; Conductor cannot see where " \
+        "that workflow pushes — keep its registry settings pointed at the same repository."
+  end
+
+  # Asked again only when the answer before the push was not conclusive — which
+  # is exactly the case of a repository this push creates. It REPORTS and never
+  # stops anything: a public answer now means the source is already published,
+  # and failing a release that is already live un-publishes nothing. The verdict
+  # is recorded on the app, and the next deploy's check before the push refuses.
+  def report_image_visibility_after_push
+    return if @visibility_before_push.nil?
+
+    decision = visibility_decision("re-checked after the push") do
+      image_visibility_gate.after_push(@visibility_before_push)
+    end
+    return if decision.nil?
+
+    log(decision.level == :ok ? decision.message : "WARNING: #{decision.message}")
+  rescue StandardError => e
+    # The release is live and finished. Nothing about REPORTING on it may reach
+    # deploy!'s rescue and turn a successful rollout into a failed one.
+    Rails.logger.warn("[deploy #{deployment.id}] image visibility could not be reported after the push (#{e.class})")
+  end
+
+  # True when the deploy may go on.
+  def log_visibility(decision)
+    return false if decision.blocked?
+
+    log(decision.level == :warn ? "WARNING: #{decision.message}" : decision.message)
+    true
   end
 
   # Materialize the target server's private key so Kamal's net-ssh can use it.
@@ -1402,9 +1588,9 @@ class KamalDeployer
     )
   end
 
-  def fail_with(message)
+  def fail_with(message, cause: nil)
     @error = message
-    deployment.fail!(message)
+    deployment.fail!(message, cause: cause)
     broadcast_status("failed")
     false
   end

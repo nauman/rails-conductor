@@ -17,7 +17,8 @@ class UnsetEnvVariableTool
       properties: {
         app_id:   { type: "integer", description: "App id (or use app_name)" },
         app_name: { type: "string",  description: "App name (or use app_id)" },
-        key:      { type: "string",  description: "Variable name to remove (UPPER_SNAKE_CASE)" }
+        key:      { type: "string",  description: "Variable name to remove (UPPER_SNAKE_CASE)" },
+        scope:    { type: "string",  enum: %w[runtime migration], description: "Optional: remove a migration-only secret instead of a runtime variable" }
       },
       required: [ "key" ]
     }
@@ -35,7 +36,8 @@ class UnsetEnvVariableTool
     return Result.fail("Missing required param: key") if key.blank?
 
     org = app.organization || resolve_organization(input).first
-    var = app.env_variables.find_by(key: key)
+    vars = input["scope"].to_s == EnvVariable::MIGRATION ? app.migration_env_variables : app.env_variables
+    var = vars.find_by(key: key)
 
     unless var
       return Result.ok({

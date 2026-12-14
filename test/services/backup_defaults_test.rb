@@ -7,7 +7,7 @@ class BackupDefaultsTest < ActiveSupport::TestCase
   setup do
     user = User.create!(email: "bk@example.com")
     @org = Organization.create_for(user, name: "Acme")
-    @cf = @org.credentials.create!(name: "R2", provider: "cloudflare", api_key: "tok",
+    @cf = @org.credentials.create!(name: "R2", provider: "cloudflare", api_key: "tok", api_secret: "sec",
                                    account_id: "acct1", verified_at: Time.current)
     @subject = @org.apps.create!(name: "Appone", slug: "appone")
   end

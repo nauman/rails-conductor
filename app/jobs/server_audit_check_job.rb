@@ -44,7 +44,7 @@ class ServerAuditCheckJob < ApplicationJob
     end
 
     previous = server.last_audit_status
-    server.record_audit!(result.status)
+    server.record_audit!(result.status, findings: result.checks)
     return if previous == result.status.to_s
 
     Rails.logger.info "[ServerAudit] #{server.name}: #{previous.presence || 'never'} -> #{result.status}"

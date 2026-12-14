@@ -31,8 +31,7 @@ class DeploymentLogTool
     app = deployment.app
     runbook = app&.runbook_summary
 
-    Result.ok({
-      deployment_id: deployment.id,
+    Result.ok(deployment.numbering.merge({
       app:           app&.name,
       status:        deployment.status,
       commit_sha:    deployment.commit_sha,
@@ -42,12 +41,18 @@ class DeploymentLogTool
       started_at:    deployment.started_at,
       completed_at:  deployment.completed_at,
       log:           log,
+      # The pre-swap migration's command, image, exit code and scrubbed output —
+      # nil when the app has no migrate_command (the default gate is in the log).
+      migration:     deployment.migration,
+      # Post-deploy proof: running sha, cache-busted health, registry privacy.
+      # Pending until the verification job has run for a succeeded deploy.
+      verification:  deployment.verification || (deployment.succeeded? ? { "passed" => nil, "status" => "pending" } : nil),
       # Surface the app's deploy runbook + checklist so the agent watching a
       # deploy can follow the app-specific steps.
       runbook:       runbook && runbook[:runbook],
       checklist:     runbook ? runbook[:checklist] : [],
       _organization: app&.organization || app&.server&.organization
-    })
+    }))
   end
 
   private

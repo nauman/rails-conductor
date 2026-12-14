@@ -16,7 +16,7 @@ class ServerAuditTool
     audit = ServerAudit.new(server).audit
     return Result.fail(audit.error) unless audit.ok?
 
-    server.record_audit!(audit.status)
+    server.record_audit!(audit.status, findings: audit.checks)
 
     Result.ok({
       server:        server.name,
