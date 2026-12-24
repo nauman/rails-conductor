@@ -51,7 +51,7 @@ class RemoveStrayProxyTool
     if input["server_id"].present?
       visible_servers.find_by(id: input["server_id"])
     elsif input["server_name"].present?
-      visible_servers.find_by(name: input["server_name"])
+      visible_server_named(input["server_name"])
     end
   end
 end
