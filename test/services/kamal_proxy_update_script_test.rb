@@ -13,17 +13,23 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
   OLD_ID = "sha256:aac2fd8757042eaaf5abd0e6646f581bf223a841ea576d5445b70bda7a4e4912".freeze
   RUN = "20261225000000-abc123".freeze
 
-  def inspection
+  def inspection(cmd: nil)
+    container = FIXTURES.join("container.json").read
+    if cmd
+      parsed = JSON.parse(container)
+      parsed.first["Config"]["Cmd"] = cmd
+      container = parsed.to_json
+    end
     out = [
-      KamalProxyInspection::MARK_CONTAINER, FIXTURES.join("container.json").read,
+      KamalProxyInspection::MARK_CONTAINER, container,
       KamalProxyInspection::MARK_IMAGE, FIXTURES.join("image.json").read,
       KamalProxyInspection::MARK_STATE, FIXTURES.join("state.json").read
     ].join("\n")
     KamalProxyInspection.parse(out)
   end
 
-  def script
-    KamalProxyUpdate.new(nil, inspection, ssh: Object.new,
+  def script(idle: nil, cmd: nil)
+    KamalProxyUpdate.new(nil, inspection(cmd: cmd), ssh: Object.new, idle_timeout: idle,
                          timings: { start_delay: 0, verify_seconds: 2, rollback_seconds: 2, settle: 0 })
                     .plan("v0.10.5", run_id: RUN).script
   end
@@ -119,15 +125,20 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
     echo 200
   SH
 
-  def with_host(flags: [], lock_held: false, without: [], proxy_state: "#{OLD_CID} #{OLD_ID} true")
+  # kamal: the ~/.kamal/proxy files the host starts with: :pinned (image_version
+  # v0.9.0), :both (plus a run_command), :dir (the folder, no files), :none.
+  def with_host(flags: [], lock_held: false, without: [], proxy_state: "#{OLD_CID} #{OLD_ID} true", idle: nil, kamal: :pinned, cmd: nil)
     in_a_sandbox do |dir|
       fake = File.join(dir, "fake")
       bin = File.join(dir, "bin")
       home = File.join(dir, "home")
-      FileUtils.mkdir_p([ fake, bin, File.join(home, KamalProxyUpdate::WORK_DIR), File.join(home, ".kamal/proxy") ])
+      kdir = File.join(home, ".kamal/proxy")
+      FileUtils.mkdir_p([ fake, bin, File.join(home, KamalProxyUpdate::WORK_DIR) ])
+      FileUtils.mkdir_p(kdir) unless kamal == :none
       cid, image, running = proxy_state.split
       File.write(File.join(fake, "id.#{cid}"), "kamal-proxy #{image} #{running}")
-      File.write(File.join(home, ".kamal/proxy/image_version"), "v0.9.0\n")
+      File.write(File.join(kdir, "image_version"), "v0.9.0\n") if %i[pinned both].include?(kamal)
+      File.write(File.join(kdir, "run_command"), "kamal-proxy run --debug\n") if kamal == :both
       flags.each { |f| FileUtils.touch(File.join(fake, f)) }
 
       write_tool = lambda do |name, body|
@@ -146,7 +157,7 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
       end
 
       path = File.join(home, KamalProxyUpdate::WORK_DIR, "#{RUN}.sh")
-      File.write(path, script)
+      File.write(path, script(idle: idle, cmd: cmd))
       out, err, code = run_shell("/bin/sh #{path}", env: { "PATH" => bin, "HOME" => home, "FAKE" => fake })
 
       status = File.read(File.join(home, KamalProxyUpdate::WORK_DIR, "#{RUN}.status"))
@@ -156,7 +167,9 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
         proxy: proxy_state_of(fake),
         prev_kept: Dir[File.join(fake, "id.*")].any? { |f| File.read(f).start_with?("kamal-proxy-conductor-prev-") },
         calls: (File.read(File.join(fake, "calls")) rescue ""),
-        kamal_version: File.read(File.join(home, ".kamal/proxy/image_version")).strip
+        kamal_version: (File.read(File.join(kdir, "image_version")).strip rescue nil),
+        kamal_run: (File.read(File.join(kdir, "run_command")).strip rescue nil),
+        home: home
       }
       yield host
     end
@@ -357,6 +370,74 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
     end
   end
 
+  test "an idle timeout goes on the new container, is checked before the stop, and is kept for a Kamal reboot" do
+    with_host(idle: 905) do |h|
+      assert_equal "succeeded", h[:result], h[:out]
+      calls = h[:calls].lines
+      help = calls.index { |l| l.start_with?("run --rm") }
+      stop = calls.index { |l| l.start_with?("stop") }
+      assert help < stop
+      assert_match(/kamal-proxy run --idle-timeout=905s --help/, calls[help])
+      assert_match(/^create .* kamal-proxy run --idle-timeout=905s$/, h[:calls])
+      assert_equal "v0.10.5", h[:kamal_version]
+      assert_equal "kamal-proxy run --idle-timeout=905s", h[:kamal_run]
+      assert_match(/^kamal_files=updated$/, h[:status])
+    end
+  end
+
+  test "an idle timeout writes Kamal's version too when it had none, so a reboot cannot pair the flag with v0.9.0" do
+    with_host(idle: 905, kamal: :dir) do |h|
+      assert_equal "succeeded", h[:result], h[:out]
+      assert_equal "v0.10.5", h[:kamal_version]
+      assert_equal "kamal-proxy run --idle-timeout=905s", h[:kamal_run]
+    end
+  end
+
+  test "an image that rejects the idle timeout stops nothing and leaves Kamal's files alone" do
+    with_host(idle: 905, kamal: :both, flags: %w[help_fails]) do |h|
+      assert_equal "failed_before_stop", h[:result]
+      assert_equal "#{OLD_CID} #{OLD_ID} true", h[:proxy]
+      assert_no_match(/^stop/, h[:calls])
+      assert_equal "v0.9.0", h[:kamal_version]
+      assert_equal "kamal-proxy run --debug", h[:kamal_run]
+    end
+  end
+
+  test "going back starts the old container unchanged and puts Kamal's files back as they were" do
+    with_host(idle: 905, kamal: :both, flags: %w[new_flaps]) do |h|
+      assert_equal "rolled_back", h[:result], h[:out]
+      assert_equal "#{OLD_CID} #{OLD_ID} true", h[:proxy]
+      assert_equal 1, h[:calls].lines.count { |l| l.start_with?("create") }, "only the new container is ever created"
+      assert_equal "v0.9.0", h[:kamal_version]
+      assert_equal "kamal-proxy run --debug", h[:kamal_run]
+    end
+  end
+
+  test "with no Kamal folder on the host the update still succeeds and says the setting will not survive a reboot" do
+    with_host(idle: 905, kamal: :none) do |h|
+      assert_equal "succeeded", h[:result], h[:out]
+      assert_match(/^kamal_files=absent$/, h[:status])
+      assert_nil h[:kamal_run]
+    end
+  end
+
+  test "a run command with shell syntax is carried as text, never run, and not written for Kamal" do
+    cmd = [ "kamal-proxy", "run", "--debug=$(echo x > \"$HOME/pwned\")\"`echo y > \"$HOME/pwned2\"`" ]
+    with_host(idle: 905, kamal: :both, cmd: cmd) do |h|
+      assert_equal "succeeded", h[:result], h[:out]
+      assert_empty Dir.glob(File.join(h[:home], "pwned*")), "an argument was executed by the shell"
+      assert_equal "kamal-proxy run --debug", h[:kamal_run], "an argument Kamal's file cannot carry leaves run_command alone"
+    end
+  end
+
+  test "without an idle timeout the run command and Kamal's run_command file are untouched" do
+    with_host(kamal: :both) do |h|
+      assert_equal "succeeded", h[:result]
+      assert_match(/^create .* kamal-proxy run$/, h[:calls])
+      assert_equal "kamal-proxy run --debug", h[:kamal_run]
+    end
+  end
+
   private
 
   # "<id> <image> <running>" of the container named kamal-proxy, or nil.
@@ -370,7 +451,7 @@ class KamalProxyUpdateScriptTest < ActiveSupport::TestCase
 
   def stub_script(s)
     original = method(:script)
-    define_singleton_method(:script) { s }
+    define_singleton_method(:script) { |**| s }
     yield
   ensure
     define_singleton_method(:script, original)

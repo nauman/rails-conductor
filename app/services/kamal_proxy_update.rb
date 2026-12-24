@@ -38,6 +38,11 @@ class KamalProxyUpdate
   ROLLBACK_SECONDS = 60
   # docker stop grace: kamal-proxy drains in-flight requests on SIGTERM.
   STOP_GRACE = 10
+  # Seconds. The upper end covers Cloudflare's 900 s reuse of idle origin
+  # connections with room to spare; below 30 s keep-alive stops being useful.
+  IDLE_TIMEOUT_RANGE = (30..3600).freeze
+  # What Kamal 2.10.1 substitutes unquoted from ~/.kamal/proxy/run_command.
+  KAMAL_SAFE_ARG = %r{\A[A-Za-z0-9._:=/,@+-]+\z}
 
   RESULTS = {
     "succeeded"          => "The new proxy is running and every route and host came back.",
@@ -52,8 +57,11 @@ class KamalProxyUpdate
   def self.new_run_id = "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}-#{SecureRandom.hex(3)}"
 
   # timings: tests shorten the waits; production uses the constants.
-  def initialize(server, inspection, ssh: nil, timings: {})
+  # idle_timeout: whole seconds for the NEW container's --idle-timeout, or nil
+  # to keep the run command exactly as it is.
+  def initialize(server, inspection, ssh: nil, timings: {}, idle_timeout: nil)
     @server = server
+    @idle_timeout = idle_timeout
     @inspection = inspection
     @spec = inspection.spec
     @ssh = ssh || SshConnection.new(server)
@@ -67,7 +75,11 @@ class KamalProxyUpdate
   def refusals(version)
     reasons = []
     reasons << "version must look like v0.10.5" unless version.to_s.match?(VERSION_FORMAT)
-    reasons << "kamal-proxy is already running #{version}" if @spec.tag == version
+    unless @idle_timeout.nil? || (@idle_timeout.is_a?(Integer) && IDLE_TIMEOUT_RANGE.cover?(@idle_timeout))
+      reasons << "idle_timeout must be a whole number of seconds from #{IDLE_TIMEOUT_RANGE.min} to #{IDLE_TIMEOUT_RANGE.max}"
+      return reasons
+    end
+    reasons << "kamal-proxy is already running #{version} with this run command" if @spec.tag == version && new_cmd == @spec.cmd
     reasons.concat(@spec.unsupported.map { |u| "cannot reproduce the container: #{u}" })
     reasons << "the proxy's routes could not be read, so the update could not verify them afterwards" unless @inspection.state_readable
     reasons << "port 80 is not published on IPv4, so hosts cannot be checked" unless @spec.host_address_for(80)
@@ -75,6 +87,19 @@ class KamalProxyUpdate
   end
 
   def target_image(version) = "#{@spec.repository}:#{version}"
+
+  # The new container's run command. The old container keeps its own, so the
+  # way back never depends on the old image knowing a new flag.
+  def new_cmd = @idle_timeout ? @spec.cmd_with_idle_timeout(@idle_timeout) : @spec.cmd
+
+  # What `kamal proxy reboot` should recreate, or nil when nothing is written:
+  # no idle timeout asked for, or an argument Kamal's unquoted file cannot carry.
+  def kamal_run_command
+    return nil unless @idle_timeout
+    return nil unless new_cmd.all? { |a| a.match?(KAMAL_SAFE_ARG) }
+
+    new_cmd.join(" ")
+  end
 
   def plan(version, run_id: self.class.new_run_id)
     Plan.new(run_id: run_id, target: target_image(version), script: script(version, run_id), checks: checks)
@@ -248,7 +273,7 @@ class KamalProxyUpdate
     new_image = target_image(version)
     check_lines = checks.map { |h, s| "#{h} #{s}" }.join("\n")
     services = @inspection.routes.map(&:service).join("\n")
-    help_cmd = Shellwords.join([ "docker", "run", "--rm", new_image ] + @spec.cmd + [ "--help" ])
+    help_cmd = Shellwords.join([ "docker", "run", "--rm", new_image ] + new_cmd + [ "--help" ])
     connects = @spec.connect_commands(target: "$NEW_CID").map { |c| "timeout 30 #{c} >/dev/null || return 1" }.join("\n  ")
     connects = ":" if connects.empty?
 
@@ -269,7 +294,12 @@ class KamalProxyUpdate
       HTTP_ADDR=#{q("#{http_ip}:#{http_port}")}
       HTTPS_IP=#{q(https_ip)}
       HTTPS_PORT=#{q(https_port)}
-      KAMAL_VERSION_FILE="$HOME/.kamal/proxy/image_version"
+      KAMAL_DIR="$HOME/.kamal/proxy"
+      KAMAL_VERSION_FILE="$KAMAL_DIR/image_version"
+      KAMAL_RUN_FILE="$KAMAL_DIR/run_command"
+      # Non-empty only when the new run command must outlive a `kamal proxy reboot`.
+      PERSIST_RUN=#{q(kamal_run_command)}
+      NEW_CMD_TEXT=#{q(new_cmd.join(' '))}
       CHECKS=#{q(check_lines)}
       SERVICES=#{q(services)}
       ESC=$(printf '\\033')
@@ -380,11 +410,26 @@ class KamalProxyUpdate
       phase pulling "$NEW_IMAGE"
       timeout 600 docker pull -q "$NEW_IMAGE" >/dev/null || finish failed_before_stop "could not pull $NEW_IMAGE" 4
       put "new_image_id=$(timeout 15 docker image inspect -f '{{.Id}}' "$NEW_IMAGE" 2>/dev/null)"
-      phase preflight "the new image must accept the current run command"
-      timeout 60 #{help_cmd} >/dev/null 2>&1 || finish failed_before_stop "$NEW_IMAGE rejects the current run command" 4
+      phase preflight "the new image must accept the run command: $NEW_CMD_TEXT"
+      timeout 60 #{help_cmd} >/dev/null 2>&1 || finish failed_before_stop "$NEW_IMAGE rejects the run command $NEW_CMD_TEXT" 4
 
+      # Kamal's boot files as they were, so the way back puts them back exactly.
       had_kamal_file=no
-      if [ -f "$KAMAL_VERSION_FILE" ]; then had_kamal_file=yes; cp "$KAMAL_VERSION_FILE" "$DIR/$RUN.image_version"; fi
+      if [ -f "$KAMAL_VERSION_FILE" ]; then had_kamal_file=yes; cp "$KAMAL_VERSION_FILE" "$DIR/$RUN.image_version" || finish refused "could not save Kamal's image_version file" 3; fi
+      had_run_file=no
+      if [ -f "$KAMAL_RUN_FILE" ]; then had_run_file=yes; cp "$KAMAL_RUN_FILE" "$DIR/$RUN.run_command" || finish refused "could not save Kamal's run_command file" 3; fi
+      wrote_kamal=no
+
+      # run_command first: for a moment the old version with no new flag is
+      # safe to reboot into; the new flag with the old version is not.
+      restore_kamal_files() {
+        ok=yes
+        if [ $had_run_file = yes ]; then cp "$DIR/$RUN.run_command" "$KAMAL_RUN_FILE" || ok=no
+        elif [ $wrote_kamal = yes ]; then rm -f "$KAMAL_RUN_FILE" || ok=no; fi
+        if [ $had_kamal_file = yes ]; then cp "$DIR/$RUN.image_version" "$KAMAL_VERSION_FILE" || ok=no
+        elif [ $wrote_kamal = yes ]; then rm -f "$KAMAL_VERSION_FILE" || ok=no; fi
+        [ $ok = yes ] || { put "kamal_files=restore_failed"; say "could not put Kamal's boot files back; check $KAMAL_DIR before any kamal proxy reboot"; }
+      }
 
       NEW_CID=""
 
@@ -405,7 +450,7 @@ class KamalProxyUpdate
           timeout 30 docker rename "$OLD_CID" "$C" || return 1
         fi
         timeout 60 docker start "$OLD_CID" >/dev/null || return 1
-        [ $had_kamal_file = yes ] && cp "$DIR/$RUN.image_version" "$KAMAL_VERSION_FILE"
+        restore_kamal_files
         verify #{@rollback_seconds} "$OLD_CID"
       }
 
@@ -419,7 +464,7 @@ class KamalProxyUpdate
       }
 
       create_new() {
-        NEW_CID=$(timeout 60 #{@spec.create_command(new_image, run_label: run_id)}) || { NEW_CID=""; return 1; }
+        NEW_CID=$(timeout 60 #{@spec.create_command(new_image, run_label: run_id, cmd: new_cmd)}) || { NEW_CID=""; return 1; }
         #{connects}
         timeout 60 docker start "$NEW_CID" >/dev/null || return 1
       }
@@ -446,7 +491,33 @@ class KamalProxyUpdate
       sleep #{@settle}
       verify 15 "$NEW_CID" || go_back "the new proxy stopped answering a few seconds after it came back"
 
-      [ $had_kamal_file = yes ] && printf '%s\\n' "$NEW_TAG" > "$KAMAL_VERSION_FILE"
+      if [ -n "$PERSIST_RUN" ]; then
+        # The new flag only works with the new image, so a later reboot must
+        # get both or neither: with no image_version file Kamal boots v0.9.0.
+        if [ -d "$KAMAL_DIR" ]; then
+          # Each file is written whole and renamed into place; the version goes
+          # first, so an interruption between the two leaves v0.10.5 with no
+          # new flag, which reboots fine, never the flag with the old version.
+          if printf '%s\\n' "$NEW_TAG" > "$DIR/$RUN.new_image_version" &&
+             printf '%s\\n' "$PERSIST_RUN" > "$DIR/$RUN.new_run_command" &&
+             wrote_kamal=yes && mv "$DIR/$RUN.new_image_version" "$KAMAL_VERSION_FILE"; then
+            if mv "$DIR/$RUN.new_run_command" "$KAMAL_RUN_FILE"; then
+              put "kamal_files=updated"
+            else
+              put "kamal_files=version_only"
+              say "Kamal's image_version is $NEW_TAG but run_command could not be written; a later kamal proxy reboot keeps the version, not the idle timeout"
+            fi
+          else
+            put "kamal_files=unchanged"
+            say "could not write Kamal's boot files; a later kamal proxy reboot will not keep the idle timeout"
+          fi
+        else
+          put "kamal_files=absent"
+          say "$KAMAL_DIR does not exist; a later kamal proxy reboot will not keep the idle timeout"
+        fi
+      elif [ $had_kamal_file = yes ]; then
+        printf '%s\\n' "$NEW_TAG" > "$KAMAL_VERSION_FILE"
+      fi
       timeout 60 docker rm "$OLD_CID" >/dev/null 2>&1 || say "could not remove $PREV; remove it by hand"
       [ "$(timeout 10 docker inspect -f '{{.State.Running}}' "$NEW_CID" 2>/dev/null)" = true ] ||
         finish rollback_failed "the new proxy stopped after verification, and the old container is already removed" 6

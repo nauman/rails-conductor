@@ -119,6 +119,33 @@ class KamalProxyToolsTest < ActiveSupport::TestCase
     end
   end
 
+  test "proxy_update with an idle timeout shows it in the plan, on the new container only" do
+    with_inspection do
+      out = call("action" => "proxy_update", "version" => "v0.10.5", "idle_timeout" => 905)
+      assert out.success?, out.error
+      v = out.value
+      assert_equal "plan", v[:status]
+      assert_match(/kamal-proxy run --idle-timeout\\?=905s\z/, v[:create_command])
+      assert_match(/^905s/, v[:idle_timeout][:new_container])
+      assert_match(/unchanged/, v[:idle_timeout][:old_container])
+      assert_match(/kamal deploy .* stays/, v[:idle_timeout][:how_long_it_lasts].join("\n"))
+      assert_match(/--idle-timeout=905s/, v[:steps].join("\n"))
+    end
+  end
+
+  test "proxy_update accepts the idle timeout as digits and refuses anything else before touching the server" do
+    with_inspection do
+      assert_equal "plan", call("action" => "proxy_update", "version" => "v0.10.5", "idle_timeout" => "905").value[:status]
+    end
+    [ "905s", "15m", 29, 3601, "-5", "9.5", "905; rm -rf /", 905.0, "", " " ].each do |bad|
+      KamalProxyInspection.stub(:new, ->(*) { flunk "must refuse #{bad.inspect} before inspecting" }) do
+        out = call("action" => "proxy_update", "version" => "v0.10.5", "idle_timeout" => bad, "confirm" => true)
+        assert_equal "refused", out.value[:status], bad.inspect
+        assert_match(/whole number of seconds/, out.value[:refusals].join, bad.inspect)
+      end
+    end
+  end
+
   test "proxy_update refuses a malformed version, the running version, and a running deployment" do
     with_inspection do
       stub_any_instance(KamalProxyUpdate, :start!, ->(*) { flunk "must not start" }) do

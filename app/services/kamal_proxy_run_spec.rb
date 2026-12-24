@@ -74,7 +74,21 @@ class KamalProxyRunSpec
   def extra_networks = @networks.reject { |n| n.name == @primary&.name }
 
   # argv for `docker create`, ending in the image and the run command.
-  def create_argv(image_ref, run_label: nil)
+  # The run command with kamal-proxy's idle keep-alive limit set to `seconds`,
+  # replacing any limit it already carries.
+  def cmd_with_idle_timeout(seconds)
+    out = []
+    skip = false
+    @cmd.each do |arg|
+      if skip then skip = false
+      elsif arg == "--idle-timeout" then skip = true
+      elsif !arg.start_with?("--idle-timeout=") then out << arg
+      end
+    end
+    out + [ "--idle-timeout=#{Integer(seconds)}s" ]
+  end
+
+  def create_argv(image_ref, run_label: nil, cmd: nil)
     argv = %w[docker create --name] + [ @name ]
     if @primary
       argv += [ "--network", @primary.name ]
@@ -93,10 +107,10 @@ class KamalProxyRunSpec
     argv += [ "--stop-timeout", @stop_timeout.to_s ] unless @stop_timeout.nil?
     @labels.each { |l| argv += [ "--label", l ] }
     argv += [ "--label", "#{RUN_LABEL}=#{run_label}" ] if run_label
-    argv + [ image_ref ] + @cmd
+    argv + [ image_ref ] + (cmd || @cmd)
   end
 
-  def create_command(image_ref, run_label: nil) = Shellwords.join(create_argv(image_ref, run_label: run_label))
+  def create_command(image_ref, run_label: nil, cmd: nil) = Shellwords.join(create_argv(image_ref, run_label: run_label, cmd: cmd))
 
   # target: a container reference. "$NEW_CID" is passed through unquoted so the
   # host script expands it; anything else is escaped.

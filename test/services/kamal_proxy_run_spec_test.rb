@@ -88,6 +88,15 @@ class KamalProxyRunSpecTest < ActiveSupport::TestCase
     assert_match(/mode z/, reasons)
   end
 
+  test "the idle timeout replaces one already in the run command, in either spelling" do
+    c = container
+    c["Config"]["Cmd"] = %w[kamal-proxy run --idle-timeout=30s --debug]
+    assert_equal %w[kamal-proxy run --debug --idle-timeout=905s], spec(c).cmd_with_idle_timeout(905)
+    c["Config"]["Cmd"] = %w[kamal-proxy run --idle-timeout 30s]
+    assert_equal %w[kamal-proxy run --idle-timeout=905s], spec(c).cmd_with_idle_timeout(905)
+    assert_equal %w[kamal-proxy run --idle-timeout 30s], spec(c).cmd, "the old container's command is not changed"
+  end
+
   test "a previous run's label is not carried into the next container" do
     c = container
     c["Config"]["Labels"]["io.conductor.proxy-update"] = "20261225000000-aaaaaa"
