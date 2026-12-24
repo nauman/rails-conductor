@@ -57,7 +57,9 @@ module ToolAuthorization
       "add_ssh_key" => :credentials,
       # Writes into a server's authorized_keys — it grants Conductor durable access
       # to a machine, which is a credentials operation however routine it looks.
-      "repair_identity" => :credentials
+      "repair_identity" => :credentials,
+      # Stops and replaces the proxy that fronts every public host on the box.
+      "proxy_update" => :execute
     },
     "conductor_domain" => {
       "remove" => :destroy, "delete_dns" => :destroy, "remove_stray_proxy" => :destroy

@@ -1,0 +1,53 @@
+[
+    {
+        "Id": "sha256:aac2fd8757042eaaf5abd0e6646f581bf223a841ea576d5445b70bda7a4e4912",
+        "RepoTags": [
+            "basecamp/kamal-proxy:v0.9.0"
+        ],
+        "RepoDigests": [
+            "basecamp/kamal-proxy@sha256:aac2fd8757042eaaf5abd0e6646f581bf223a841ea576d5445b70bda7a4e4912"
+        ],
+        "Comment": "buildkit.dockerfile.v0",
+        "Created": "2025-05-14T08:27:36.515714898Z",
+        "Config": {
+            "User": "kamal-proxy:kamal-proxy",
+            "ExposedPorts": {
+                "443/tcp": {},
+                "80/tcp": {}
+            },
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "kamal-proxy",
+                "run"
+            ],
+            "Labels": {
+                "org.opencontainers.image.ref.name": "ubuntu",
+                "org.opencontainers.image.title": "kamal-proxy",
+                "org.opencontainers.image.version": "24.04"
+            },
+            "ArgsEscaped": true
+        },
+        "Architecture": "arm64",
+        "Os": "linux",
+        "Size": 38639132,
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:e03f520a17abd5b8603b7187bb5aec0eafe8972faf801eab0687f08c516d28e3",
+                "sha256:b141d508fc5e09e3c1bd4862deb05ae015ae91437c7d7f7ffbbf584a21e01fdd",
+                "sha256:af8ce187603fbe5451b3a165dc853e7dbf7a9076f8cd83769a24c73b1ae45262",
+                "sha256:1f3858acda2b1b167ddab9ada58fb4e3e89079d2ca628317d61f2da022a6fd36"
+            ]
+        },
+        "Metadata": {
+            "LastTagTime": "2026-12-24T14:23:44.112364798Z"
+        },
+        "Descriptor": {
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "digest": "sha256:aac2fd8757042eaaf5abd0e6646f581bf223a841ea576d5445b70bda7a4e4912",
+            "size": 1609
+        }
+    }
+]
