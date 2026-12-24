@@ -43,8 +43,17 @@ module ActorScoped
     if input["server_id"].present?
       visible_servers.find_by(id: input["server_id"])
     elsif input["server_name"].present?
-      visible_servers.find_by(name: input["server_name"])
+      visible_server_named(input["server_name"])
     end
+  end
+
+  # A server name is unique per organization, not per instance, so an actor who
+  # sees several orgs can name two boxes at once. Every caller may go on to
+  # reboot, remove or cut over what this returns: refuse to pick one. The caller
+  # reports it as not found, and server_id always names exactly one.
+  def visible_server_named(name)
+    matches = visible_servers.where(name: name).limit(2).to_a
+    matches.first if matches.one?
   end
 
   # SSH keys the actor may attach to a server (admins: all; else the actor's orgs).
@@ -58,6 +67,14 @@ module ActorScoped
   # alone; otherwise fall back to all of the user's orgs.
   def actor_org_ids
     return [ Current.organization.id ] if Current.organization
-    @user ? @user.organizations.ids : []
+    # An org-less token reaches all the user's orgs — except suspended ones and
+    # sign-ups that have not passed their card check.
+    return [] unless @user
+
+    # Explicit SQL: signup_source is NULL for every invited org, and a plain
+    # where.not over two columns would turn that NULL into "excluded".
+    @user.organizations.where.not(trust_level: "suspended")
+         .where("organizations.signup_source IS DISTINCT FROM ? OR organizations.card_verified_at IS NOT NULL",
+                Organization::OPEN_SIGNUP).ids
   end
 end

@@ -94,7 +94,7 @@ class RetireAppTool
     if input["from_server_id"].present?
       visible_servers.find_by(id: input["from_server_id"])
     elsif input["from_server_name"].present?
-      visible_servers.find_by(name: input["from_server_name"])
+      visible_server_named(input["from_server_name"])
     end
   end
 

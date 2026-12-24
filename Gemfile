@@ -77,7 +77,7 @@ gem "rack-attack"
 # OAuth 2.1 authorization server — lets any MCP client (Codex, claude.ai, Cursor)
 # connect with a browser login instead of a hand-pasted bearer token. See
 # docs/conductor/plans/06-mcp-oauth-connect.md.
-gem "doorkeeper", "~> 5.8"
+gem "doorkeeper", "~> 5.9"
 
 # AWS SES for transactional email
 gem "aws-sdk-ses", require: false
@@ -117,4 +117,4 @@ group :development do
 end
 
 # jazari — shared operating-procedure domain (recipes, runbooks, queues, runs).
-gem "jazari", "~> 0.6", ">= 0.6.0"
+gem "jazari", "~> 0.7"

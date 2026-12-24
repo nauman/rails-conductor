@@ -116,7 +116,7 @@ class TransferAppTool
     if input["target_server_id"].present?
       visible_servers.find_by(id: input["target_server_id"])
     elsif input["target_server_name"].present?
-      visible_servers.find_by(name: input["target_server_name"])
+      visible_server_named(input["target_server_name"])
     end
   end
 

@@ -52,6 +52,7 @@ class KamalDeployer
   def deploy!
     deployment.start!
     log "Deploying #{app.name} via Kamal (control machine: Conductor)"
+    return fail_with("Refused: #{app.control_plane_refusal}") if app.control_plane_refusal
 
     return fail_with("App has no repository_url") if app.repository_url.blank?
     return fail_with("App has no target host") if deploy_server&.ip_address.blank?
@@ -152,6 +153,7 @@ class KamalDeployer
   def rollback!(version)
     deployment.start!
     log "Rolling back #{app.name} to release #{version} via Kamal (control machine: Conductor)"
+    return fail_with("Refused: #{app.control_plane_refusal}") if app.control_plane_refusal
 
     return fail_with("App has no repository_url") if app.repository_url.blank?
     return fail_with("App has no target host") if deploy_server&.ip_address.blank?
@@ -1028,8 +1030,18 @@ class KamalDeployer
   # then abort_if_pending as a FAIL-LOUD check — so a failed or incomplete
   # migration fails the deploy instead of leaving the DB lagging the code (the
   # recurring prod-500 root cause). Idempotent: a no-op when already migrated.
+  #
+  # A Kamal image need not be Rails (Node, Go, a static site): it has no bin/rails,
+  # and db:migrate would fail every deploy. Such an app either declares its own
+  # migration (`migrate_command`, run pre-swap above) or turns the gate off with
+  # `migrates`, the opt-out the Docker path already honours. Never inferred.
   def run_gated_migrations
     return run_post_swap_check if pre_swap_migration?
+
+    unless app.migrates?
+      log app.migration_gate_off_warning
+      return true
+    end
 
     log "=== gated migrations: bin/rails db:migrate ==="
     migrate = @shell.run(*kamal_app_exec("bin/rails db:migrate"), chdir: app_dir, env: deploy_env) { |line| log(line) }
@@ -1582,7 +1594,7 @@ class KamalDeployer
     timestamp = Time.current.strftime("%H:%M:%S")
     ActionCable.server.broadcast(
       "deployment_#{deployment.id}",
-      { type: "log", line: "[#{timestamp}] #{message}\n", status: deployment.status }
+      { type: "log", line: "[#{timestamp}] #{ControlPlaneRedactor.redact(message, app.organization)}\n", status: deployment.status }
     )
   end
 
