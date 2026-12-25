@@ -47,10 +47,10 @@ class AppPostgresTest < ActiveSupport::TestCase
     database = @app.databases.sole
     assert_equal "active", database.status
     host = "app-#{@app.id}-db"
-    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL], @app.deploy_env_pairs.map(&:first)
+    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL SOLID_QUEUE_IN_PUMA], @app.deploy_env_pairs.map(&:first)
     assert_equal "postgres://shop:#{database.password}@#{host}:5432/shop_production", @app.deploy_env_pairs.to_h["DATABASE_URL"]
     assert_match %r{@#{host}:5432/shop_production_queue\z}, @app.deploy_env_pairs.to_h["QUEUE_DATABASE_URL"]
-    assert_equal @app.deploy_env_pairs.map(&:first), @app.deploy_secret_keys.sort, "all four hold a password"
+    assert_equal @app.deploy_env_pairs.map(&:first) - [ "SOLID_QUEUE_IN_PUMA" ], @app.deploy_secret_keys.sort, "all four hold a password"
 
     made = ssh.commands.grep(/\ACREATE DATABASE/)
     assert_equal %w[shop_production shop_production_cache shop_production_queue shop_production_cable],
@@ -199,5 +199,17 @@ class AppPostgresTest < ActiveSupport::TestCase
     assert_not DatabaseBackup.new(backup, ssh: ssh).run!
     assert_match(/no route/, backup.runs.last.error_message)
     assert_match(%r{\Arm -f /tmp/shop_shop_\S+\.sql\.gz\z}, ran.last)
+  end
+
+  test "its jobs run in the app, unless the operator says otherwise" do
+    set_up
+    assert_equal "true", @app.reload.deploy_env_pairs.to_h["SOLID_QUEUE_IN_PUMA"]
+
+    @app.env_variables.create!(key: "SOLID_QUEUE_IN_PUMA", value: "false")
+    assert_not_includes @app.reload.deploy_env_pairs.map(&:first), "SOLID_QUEUE_IN_PUMA", "Puma takes any value for a yes"
+
+    @app.env_variables.destroy_all
+    @app.update!(deploy_method: "kamal")
+    assert_not_includes @app.reload.deploy_env_pairs.map(&:first), "SOLID_QUEUE_IN_PUMA", "a kamal app names its own worker"
   end
 end

@@ -456,7 +456,13 @@ class App < ApplicationRecord
   # transfer target, or the app's own server by default).
   def deploy_env_pairs(server: self.server)
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
-    pairs.concat(derived_database_urls(server: server).to_a)
+    derived = derived_database_urls(server: server)
+    pairs.concat(derived.to_a)
+    if derived.key?("QUEUE_DATABASE_URL") && docker?
+      pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
+      # config/puma.rb asks only whether it is set, so "false" has to mean absent.
+      pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
+    end
     pairs.concat(inherited_registry_pairs)
     pairs.sort_by(&:first)
   end
@@ -541,6 +547,13 @@ class App < ApplicationRecord
 
     dedicated_database(server: server)&.database_url
   end
+
+  # A docker app is one container, so its queue has no other worker: without this a new
+  # Rails app accepts jobs and never runs one. Its stock config/puma.rb reads it, and
+  # Rails' own single-server deploy.yml sets it.
+  RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
+
+  def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
 
   # That URL and those of the databases next to it. A URL the operator set wins, and
   # one set for DATABASE_URL means the data is somewhere else altogether.

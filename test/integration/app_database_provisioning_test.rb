@@ -51,8 +51,8 @@ class AppDatabaseProvisioningTest < ActionDispatch::IntegrationTest
     def fake.create_database(**) = { "action" => "created" }
     PostgresClusterClient.stub(:new, fake) { post provision_database_app_path(@target_app) }
 
-    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL], @target_app.env_variables.pluck(:key).sort
-    assert @target_app.env_variables.all?(&:secret)
+    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL SOLID_QUEUE_IN_PUMA], @target_app.env_variables.pluck(:key).sort
+    assert_equal 4, @target_app.env_variables.secrets.count
 
     kept = @org.apps.create!(name: "Kept", server: @server, deploy_method: "docker")
     kept.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/db")
