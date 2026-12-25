@@ -220,21 +220,21 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
   def give_the_app_its_own_postgres
     cluster = @org.database_clusters.create!(name: "own", kind: "dedicated", container_name: @app.dedicated_db_container_name,
                                              server: @server, admin_username: "conductor", admin_password: "x", port: 5432)
-    cluster.databases.create!(organization: @org, app: @app, name: "inventlist_production", username: "inventlist",
+    cluster.databases.create!(organization: @org, app: @app, name: "shop_production", username: "shop",
                               password: "x", status: "active", companions: Database::RAILS_COMPANIONS)
   end
 
   test "it counts the app's main database, not one beside it" do
     give_the_app_its_own_postgres
-    result, ssh = verify(healthy_responses.merge("pg_database" => "inventlist_production_cache\ninventlist_production"))
+    result, ssh = verify(healthy_responses.merge("pg_database" => "shop_production_cache\nshop_production"))
 
     assert_equal "verified", result.status
-    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d inventlist_production ") }
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d shop_production ") }
   end
 
   test "a dump without the main database fails, whatever else came back" do
     give_the_app_its_own_postgres
-    result, = verify(healthy_responses.merge("pg_database" => "inventlist_production_cache", "-d inventlist_production -tAc" => :fail))
+    result, = verify(healthy_responses.merge("pg_database" => "shop_production_cache", "psql -U postgres -d shop_production -tAc" => :fail))
 
     assert_equal "failed", result.status
   end
