@@ -84,11 +84,18 @@ class HardenServer
     ENV["CONDUCTOR_FAIL2BAN_ALLOWLIST"].to_s.split(/[\s,]+/).grep(IP_TOKEN).join(" ")
   end
 
+  # The packages stay outside the guard, which may end what it wraps at any moment.
   def firewall_script
-    <<~BASH
+    <<~BASH + guarded(firewall_rules)
       set -e
       export DEBIAN_FRONTEND=noninteractive
       sudo apt-get install -y -qq ufw fail2ban >/dev/null 2>&1 || true
+    BASH
+  end
+
+  def firewall_rules
+    <<~BASH
+      set -e
       # THE PORT THIS SERVER ACTUALLY USES, not just the OpenSSH profile. That
       # profile only covers 22, so enabling UFW on a box that listens on a custom
       # port cuts every subsequent connection — including the identity verification
@@ -163,18 +170,21 @@ class HardenServer
     echo SSH_HARDEN_OK
   BASH
 
-  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil)
+  # on_step: called with each step as it finishes, for a caller that shows progress.
+  # guard: wraps the shell of the two changes that can shut a login out (SshWayBack).
+  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, guard: nil)
     @server        = server
     @provided_root = root_ssh                                                # tests inject the privileged seam
     @deploy_ssh    = deploy_ssh || SshConnection.new(server, user: DEPLOY_USER) # freshly-provisioned identity
     @auditor       = auditor
+    @on_step       = on_step
+    @guard         = guard
     @steps         = []
   end
 
   def call
     return fail!("SSH not configured") unless @server.ssh_configured?
-    return fail!("no privileged access to #{@server.name}: add Conductor's key to root@#{@server.ip_address} " \
-                 "(the Hatchbox model provisions via root), or ensure the deploy user has passwordless sudo") unless privileged_ssh
+    return fail!(no_privileged_access) unless privileged_ssh
 
     run_root("provision", PROVISION) or return failed_result
     return fail!("deploy+sudo verification failed — root left enabled, no lockout") unless deploy_sudo_ok?
@@ -211,7 +221,7 @@ class HardenServer
     #
     # Doing it here needs post-hardening verification with automatic rollback, which
     # is a design change rather than a step. See the session log.
-    run_root("ssh_harden", SSH_HARDEN) or return failed_result
+    run_root("ssh_harden", guarded(SSH_HARDEN)) or return failed_result
 
     @server.update!(ssh_user: DEPLOY_USER)
 
@@ -222,7 +232,11 @@ class HardenServer
     Result.new(ok: true, steps: @steps, audit_status: (audit.ok? ? audit.status : nil), error: nil)
   end
 
-  private
+  # Said only after both identities were tried (see #privileged_ssh).
+  def no_privileged_access
+    "no privileged access to #{@server.name}: add Conductor's key to root@#{@server.ip_address} " \
+      "(the Hatchbox model provisions via root), or ensure the deploy user has passwordless sudo"
+  end
 
   # The connection used for privileged steps. The server's ssh_user is the
   # app-ops identity (often a deploy user WITHOUT passwordless sudo), which can't
@@ -250,9 +264,13 @@ class HardenServer
       end
   end
 
+  private
+
+  def guarded(script) = @guard ? @guard.call(script) : script
+
   def run_root(name, script)
     res = privileged_ssh.execute_with_status(script)
-    @steps << { step: name, ok: res[:success] }
+    record(step: name, ok: res[:success])
     return true if res[:success]
 
     @error = "#{name} failed: #{(res[:stderr].presence || res[:output]).to_s.strip[0, 300]}"
@@ -264,8 +282,13 @@ class HardenServer
   def deploy_sudo_ok?
     res = @deploy_ssh.execute_with_status(VERIFY)
     ok = res[:success] && res[:output].to_s.include?("DEPLOY_SUDO_OK")
-    @steps << { step: "verify_deploy_sudo", ok: ok }
+    record(step: "verify_deploy_sudo", ok: ok)
     ok
+  end
+
+  def record(step)
+    @steps << step
+    @on_step&.call(step)
   end
 
   def failed_result

@@ -67,11 +67,13 @@ module OperatorOnly
   def require_capability!(capability)
     return if OperatorPolicy.can?(current_user, current_organization, capability)
 
-    deny_capability(DENIAL_MESSAGES.fetch(capability, "This action requires an organization owner."))
+    deny_capability(OperatorPolicy.trust_refusal(current_user, current_organization, capability) ||
+                    DENIAL_MESSAGES.fetch(capability, "This action requires an organization owner."))
   end
 
   DENIAL_MESSAGES = {
     destroy: "Deleting this requires an organization owner.",
+    prepare_server: "Preparing a server requires an organization owner.",
     execute: "Running commands requires an organization owner.",
     credentials: "Stored credentials and SSH keys require an organization owner.",
     manage_members: "Managing members requires an organization owner.",

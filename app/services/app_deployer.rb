@@ -49,9 +49,10 @@ class AppDeployer
 
     steps.each do |step|
       log "Running: #{step.to_s.humanize}"
-      unless send(step)
-        return fail_with("Step failed: #{step}")
-      end
+      next if send(step)
+
+      # A step that said why has already failed the deploy with that reason.
+      return @error ? false : fail_with("Step failed: #{step}")
     end
 
     # Record the EXACT tag that shipped. Deployment.rollbackable requires it, so
@@ -145,8 +146,18 @@ class AppDeployer
     app.app_dir
   end
 
+  # Docker, usable by the user Conductor logs in as, and the network the app's
+  # container joins. PrepareServer sets all of it up; this is the last look before
+  # a build that would otherwise fail minutes later with Docker's own words.
   def ensure_docker
-    run("which docker || (curl -fsSL https://get.docker.com | sh)")
+    ready = run("command -v docker >/dev/null || (curl -fsSL https://get.docker.com | sh)") && run("docker info >/dev/null")
+    unless ready
+      fail_with("#{app.server.ssh_user_or_default} cannot use Docker on #{app.server.name}. Open the server's page and use Prepare this server.")
+      return false
+    end
+    return true unless app.deploy_network == PrepareServer::NETWORK
+
+    run("docker network inspect #{PrepareServer::NETWORK} >/dev/null 2>&1 || docker network create #{PrepareServer::NETWORK}")
   end
 
   # Private repositories use the app's existing read-only deploy key. Materialize

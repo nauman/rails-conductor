@@ -29,10 +29,10 @@ class OnboardingServerTest < ActionDispatch::IntegrationTest
     SshConnection.stub(:new, fake) do
       post verify_onboarding_server_path(server)
     end
-    assert_redirected_to onboarding_agent_path
+    assert_redirected_to onboarding_server_verification_path(server)
     assert server.reload.ownership_verified?
 
-    follow_redirect!
+    get onboarding_agent_path
     assert_match "/mcp", response.body
   end
 
