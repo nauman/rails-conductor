@@ -15,6 +15,7 @@ class PrepareServerTest < ActiveSupport::TestCase
     end
 
     def execute_with_status(cmd)
+      cmd = cmd.gsub(/echo (\S{60,}) \| base64 -d/) { $1.unpack1("m0") } # SshWayBack.guard
       marker = cmd[/^\s*echo ([A-Z_]+_OK)\s*$/, 1] || (cmd.include?("DEPLOY_SUDO_OK") ? "DEPLOY_SUDO_OK" : nil)
       @log << [ @name, marker || cmd.lines.first.to_s.strip[0, 60] ]
       ok = @fail_on.nil? || marker != @fail_on
