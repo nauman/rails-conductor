@@ -14,7 +14,7 @@ class DomainRouteTest < ActiveSupport::TestCase
   # A box: its routes change as kamal-proxy's would.
   class Box
     attr_reader :routes, :commands
-    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list
+    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :all_ids
 
     def initialize(routes = {})
       @routes = routes # host => [ service, target ]
@@ -29,7 +29,7 @@ class DomainRouteTest < ActiveSupport::TestCase
         return bad("no such container") if list_fails
         on_list&.call
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
-      when /docker ps -a -q/ then ok("#{FULL_ID}\n#{"f" * 64}\n")
+      when /docker ps -a -q/ then ok(all_ids || "#{FULL_ID}\n#{"f" * 64}\n")
       when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
       when /docker inspect/
         on_inspect&.call
@@ -137,6 +137,20 @@ class DomainRouteTest < ActiveSupport::TestCase
       route(others)
       assert_includes others.routes.keys, "old.example.com", target
     end
+  end
+
+  test "a container that starts while the routes are read is not taken for one that is gone" do
+    @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com")
+    box = Box.new("old.example.com" => [ "blog", "0123456789ab:80" ])
+    box.on_list = -> { box.all_ids = "#{FULL_ID}\n0123456789ab#{"0" * 52}\n" }
+    route(box)
+    assert_includes box.routes.keys, "old.example.com"
+
+    @app.update_columns(routed_domain: "old.example.com")
+    box.on_list = -> { box.all_ids = "" }
+    assert_equal :failed, route(box).status
+    assert_includes box.routes.keys, "old.example.com"
+    assert_equal "old.example.com", @app.reload.routed_domain, "it is still to be taken away"
   end
 
   test "a hostname that something else serves is never taken over or taken away" do
