@@ -43,6 +43,7 @@
       <%= link_to "Verify this server", onboarding_server_verification_path(@server), class: "font-medium underline" %>
     <% end %>
   <% end %>
+  <%= render "servers/prepare", server: @server if @server.offers_prepare? %>
   <%# Capacity, as bars. Same card the fleet and the dashboard show, so a box looks like
       itself wherever you meet it. %>
   <div class="grid gap-5 lg:grid-cols-3 lg:items-start">

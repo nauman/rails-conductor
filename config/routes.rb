@@ -168,6 +168,7 @@ Rails.application.routes.draw do
       post :reboot
       post :reclaim_swap
       post :install_packages
+      post :prepare
       post :apply_updates
     end
     resources :cron_jobs, only: [:create, :update, :destroy] do

@@ -245,7 +245,7 @@ class DeployPreflight
       warn(:audit, "Server audit", "#{server.name} has never been audited — run an audit before shipping")
     when "at_risk"
       age = server.audit_fresh? ? "" : " (graded #{server.last_audit_at&.to_date}; stale, and time is not evidence of a fix)"
-      fail_row(:audit, "Server audit", "#{server.name} is at risk#{age} — resolve findings before deploying")
+      fail_row(:audit, "Server audit", "#{server.name} is at risk#{age} — #{at_risk_remedy(server)} before deploying")
     when "attention"
       warn(:audit, "Server audit", "#{server.name} needs attention: #{audit_findings(server)}")
     when "secure"
@@ -256,15 +256,19 @@ class DeployPreflight
     end
   end
 
+  def at_risk_remedy(server)
+    server.offers_prepare? && !server.prepared? ? "use Prepare this server on its page" : "resolve findings"
+  end
+
   # What the audit actually found, and where to read the full result. A grade
   # without its findings is a warning nobody can act on without a second trip.
   def audit_findings(server)
     findings = Array(server.last_audit_findings)
     found = if findings.empty?
               "the findings were not recorded with this grade (it predates findings being stored)"
-            else
+    else
               findings.map { |f| "#{f['label']}: #{f['detail']}" }.join("; ")
-            end
+    end
     "#{found} — re-run or read it with conductor_server action=audit server_id=#{server.id} " \
       "(audited #{server.last_audit_at&.to_date || 'on an unknown date'})"
   end

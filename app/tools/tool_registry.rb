@@ -55,7 +55,8 @@ class ToolRegistry
     # cannot be checked after dispatch. See ToolAuthorization.
     capability = ToolAuthorization.capability_for(name, action, input)
     if capability && !OperatorPolicy.can?(user, Current.organization, capability)
-      return Result.fail("'#{name}' action '#{action}' requires an organization owner (#{capability}).")
+      return Result.fail(OperatorPolicy.trust_refusal(user, Current.organization, capability) ||
+                         "'#{name}' action '#{action}' requires an organization owner (#{capability}).")
     end
 
     tool_class.new(user: user).call(input)

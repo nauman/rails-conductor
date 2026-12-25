@@ -23,6 +23,14 @@ class ServerOwnership
     server.ssh_key&.authorized_keys_line(comment: "#{NONCE_PREFIX}#{server.ownership_nonce}")
   end
 
+  # The same line as one command to paste. A blank line first, for a file whose last
+  # line has no newline: without it two keys become one broken line.
+  def self.install_command(line)
+    quoted = "'#{line.to_s.gsub("'", %q('\\\\''))}'"
+    "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '\\n%s\\n' #{quoted} >> ~/.ssh/authorized_keys && " \
+      "chmod 600 ~/.ssh/authorized_keys"
+  end
+
   # Prints the nonce iff a line carrying it is in the login user's
   # authorized_keys. -F: the nonce is matched literally, never as a pattern.
   # Missing file, empty file and no match all print nothing and exit non-zero.

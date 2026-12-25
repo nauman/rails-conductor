@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_10_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -633,6 +633,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_090000) do
     t.text "last_package_install_log"
     t.string "last_package_install_packages"
     t.string "last_package_install_status"
+    t.datetime "last_prepare_at"
+    t.jsonb "last_prepare_log"
+    t.string "last_prepare_status"
     t.datetime "last_recovery_at"
     t.text "last_recovery_report"
     t.datetime "last_seen_at"

@@ -6,7 +6,8 @@ class ServersController < ApplicationController
   # provision runs a Script over the server's SSH identity; hardening and
   # package installation mutate the host as root. Ad-hoc execution, so owner-only.
   owner_only :execute, :provision, :install_packages
-  before_action :set_server, only: [ :show, :edit, :update, :destroy, :test_connection, :refresh_metrics, :provision, :logs, :health, :storage, :audit, :install_packages, :apply_updates, :sudo_check, :reboot, :reclaim_swap ]
+  owner_only :prepare_server, :prepare
+  before_action :set_server, only: [ :show, :edit, :update, :destroy, :test_connection, :refresh_metrics, :provision, :logs, :health, :storage, :audit, :install_packages, :apply_updates, :sudo_check, :reboot, :reclaim_swap, :prepare ]
 
   def index
     @servers = current_organization.servers.includes(:ssh_key, :apps).order(created_at: :desc)
@@ -142,6 +143,17 @@ class ServersController < ApplicationController
     )
     InstallPackagesJob.perform_later(@server.id, packages)
     redirect_to @server, notice: "Installing #{packages.join(', ')}… the result will appear below."
+  end
+
+  # The first setup of a server (PrepareServer), as a job; the panel follows it.
+  def prepare
+    back = params[:guided] ? onboarding_server_verification_path(@server) : @server
+    return redirect_to back, alert: "Verify that this server is yours first." unless @server.ownership_verified?
+    return redirect_to back, alert: "Tick the box to confirm how logins to the server change." unless params[:acknowledged] == "1"
+    return redirect_to back, alert: "#{@server.name} is already being prepared." unless @server.claim_prepare!
+
+    PrepareServerJob.perform_later(@server.id)
+    redirect_to back, notice: "Preparing #{@server.name}. This takes a few minutes; the steps appear below."
   end
 
   # Apply OS updates (async). scope=security (default, safe) or all (may restart

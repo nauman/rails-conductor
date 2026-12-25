@@ -43,6 +43,8 @@ class ServerDetailTool
       # re-check. Pass probe:true to add the live health/audit/storage/sudo detail.
       audit:   { last_status: server.last_audit_status, last_at: ts(server.last_audit_at) },
       updates: { last_status: server.last_update_status, last_scope: server.last_update_scope, last_at: ts(server.last_update_at) },
+      prepare: { last_status: server.last_prepare_status, last_at: ts(server.last_prepare_at),
+                 steps: server.prepare_steps, error: server.prepare_error },
       harden:  { last_status: server.last_harden_status, last_at: ts(server.last_harden_at) },
       # Swap reclaim runs as a job, so its outcome is a stored rollup like the rest.
       # `running` means one is in flight — re-issuing over it can shed a device.

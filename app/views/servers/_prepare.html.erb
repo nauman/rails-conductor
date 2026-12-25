@@ -1,0 +1,51 @@
+<%# "Prepare this server": the first setup, and how the last run went. Replaced live
+    by Server#broadcast_prepare, so it uses no controller state. %>
+<% guided = local_assigns.fetch(:guided, false) %>
+<div id="<%= dom_id(server, :prepare) %>">
+  <div class="rounded-large border border-border bg-surface p-5 shadow-soft">
+    <h2 class="font-display text-lg text-ink">
+      <%= server.prepared? ? "#{server.name} is ready for apps" : "Prepare this server" %>
+    </h2>
+
+    <% if server.prepared? %>
+      <p class="mt-1 text-sm text-muted">
+        Docker, the <code>deploy</code> user, the firewall and the web proxy are in place.
+        <%= link_to "Add an app", new_app_path, class: "font-medium underline" %>
+      </p>
+    <% else %>
+      <p class="mt-1 text-sm text-muted">
+        One run gets a new Ubuntu or Debian server ready for its first app. It takes a few minutes, and
+        you do not need to log in to the server.
+      </p>
+    <% end %>
+
+    <% if server.last_prepare_at.present? && !server.prepared? %>
+      <ul class="mt-4 space-y-1.5 text-sm">
+        <% prepare_progress(server).each do |label, state| %>
+          <% dot = { done: "bg-success", failed: "bg-danger", running: "bg-warning", waiting: "bg-border-strong" }[state] %>
+          <li class="flex items-center gap-2 <%= state == :waiting ? "text-faint" : "text-body" %>">
+            <span class="inline-block h-1.5 w-1.5 rounded-full <%= dot %>"></span>
+            <%= label %>
+            <span class="font-mono text-2xs text-muted"><%= { done: "done", failed: "failed", running: "running…" }[state] %></span>
+          </li>
+        <% end %>
+      </ul>
+    <% end %>
+
+    <% if server.prepare_error.present? %>
+      <%= rui_alert(type: :danger, class: "mt-4") { server.prepare_error } %>
+    <% end %>
+
+    <% unless server.prepared? || server.prepare_running? %>
+      <%= form_with url: prepare_server_path(server), method: :post, class: "mt-4 space-y-3" do %>
+        <%= hidden_field_tag :guided, "1", id: nil if guided %>
+        <label class="flex items-start gap-2 text-sm text-body">
+          <%= check_box_tag :acknowledged, "1", false, id: dom_id(server, :acknowledged), required: true, class: "mt-0.5 rounded border-border-strong" %>
+          <span><%= PrepareServer::ACKNOWLEDGEMENT %></span>
+        </label>
+        <%= submit_tag server.last_prepare_at ? "Run it again" : "Prepare this server", data: { disable_with: "Starting…" },
+              class: "cursor-pointer rounded-control bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-strong" %>
+      <% end %>
+    <% end %>
+  </div>
+</div>

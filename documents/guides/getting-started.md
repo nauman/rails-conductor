@@ -11,16 +11,17 @@ Conductor is the **control plane for self-hosted Rails ops across a fleet** — 
 ## The core loop
 
 ```
-Register a server  →  Add an app  →  Connect GitHub  →  Deploy  →  Point a domain
+Register a server  →  Prepare it  →  Add an app  →  Connect GitHub  →  Deploy  →  Point a domain
 ```
 
-1. **Register a server.** Add a host Conductor can reach over SSH (provide its IP + an SSH key). One server can host many apps.
-2. **Provision a database** (optional). Register a Postgres cluster and provision a per-app database + role; Conductor surfaces the `DATABASE_URL`.
-3. **Add an app.** Give it a name, repository URL, server, and a **deploy method** — `kamal`, `native`, or `docker`.
-4. **[Connect GitHub](connect-github).** So Conductor can clone private repos.
-5. **Set env vars.** `SECRET_KEY_BASE`, `DATABASE_URL`, API keys — managed per app in Conductor.
-6. **[Deploy](deploy-an-app).** From the UI or an agent (an MCP endpoint any agent can drive).
-7. **Point a domain.** Conductor manages routing + TLS (Let's Encrypt) via the shared proxy.
+1. **Register a server.** Add a host Conductor can reach over SSH (provide its IP + an SSH key). One server can host many apps. On a new server, register the user `root`.
+2. **Prepare it.** On the server's page, **Prepare this server** gets a new Ubuntu or Debian server ready in one run: Docker, a `deploy` user, the firewall, and the web proxy on ports 80 and 443. It turns off password and root logins, so add your own SSH key first if you log in with a password. It stops without changing anything if another program already uses port 80 or 443. An agent does the same with `conductor_server action=prepare`.
+3. **Provision a database** (optional). Register a Postgres cluster and provision a per-app database + role; Conductor surfaces the `DATABASE_URL`.
+4. **Add an app.** Give it a name, repository URL, server, and a **deploy method** — `kamal`, `native`, or `docker`.
+5. **[Connect GitHub](connect-github).** So Conductor can clone private repos.
+6. **Set env vars.** `SECRET_KEY_BASE`, `DATABASE_URL`, API keys — managed per app in Conductor.
+7. **[Deploy](deploy-an-app).** From the UI or an agent (an MCP endpoint any agent can drive).
+8. **Point a domain.** Conductor manages routing + TLS (Let's Encrypt) via the shared proxy.
 
 ## Topologies
 

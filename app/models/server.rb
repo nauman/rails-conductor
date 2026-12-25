@@ -136,6 +136,43 @@ class Server < ApplicationRecord
     )
   end
 
+  # "Prepare this server" runs async; its panel follows each step.
+  after_update_commit :broadcast_prepare, if: :saved_change_to_last_prepare_log?
+
+  # A run that has said nothing for this long is dead: its worker went away.
+  PREPARE_STALE = 45.minutes
+
+  def prepare_running?
+    last_prepare_status == "running" && last_prepare_at.present? && last_prepare_at > PREPARE_STALE.ago
+  end
+
+  def prepared? = last_prepare_status == "succeeded"
+  def prepare_steps = Array(last_prepare_log&.dig("steps"))
+  def prepare_error = last_prepare_log&.dig("error")
+
+  # Offered on a proven server with no web edge yet, and on one it was run on before.
+  def offers_prepare?
+    ssh_configured? && ownership_verified? && (last_prepare_at.present? || !edge_type.in?(%w[caddy kamal_proxy]))
+  end
+
+  # Take the one slot, atomically: two runs at once would install over each other.
+  def claim_prepare!
+    claimed = self.class.where(id: id)
+                  .where("last_prepare_status IS DISTINCT FROM 'running' OR last_prepare_at IS NULL OR last_prepare_at < ?", PREPARE_STALE.ago)
+                  .update_all(last_prepare_status: "running", last_prepare_at: Time.current, last_prepare_log: nil)
+    reload
+    claimed == 1
+  end
+
+  def broadcast_prepare
+    broadcast_replace_to(
+      self,
+      target:  ActionView::RecordIdentifier.dom_id(self, :prepare),
+      partial: "servers/prepare",
+      locals:  { server: self }
+    )
+  end
+
   # OS updates run async too; push the result panel live.
   after_update_commit :broadcast_system_update, if: :saved_change_to_last_update_at?
 

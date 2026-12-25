@@ -11,6 +11,7 @@ class ConductorServerTool
     "apply_updates"   => ApplyServerUpdatesTool,
     "install_packages" => InstallServerPackagesTool,
     "run_script"      => RunScriptTool,
+    "prepare"         => PrepareServerTool,
     "harden"          => HardenServerTool,
     "repair_identity" => RepairServerIdentityTool,
     "reboot"          => RebootServerTool,
@@ -49,13 +50,14 @@ class ConductorServerTool
       "proxy_update_status (the outcome of a proxy_update — server_id/server_name + optional run_id, default the latest: phase, result succeeded|refused|failed_before_stop|rolled_back|rollback_failed, measured outage, and the host log. Read it after proxy_update; urgent:true means public hosts may be down), " \
       "install_packages (install OS packages — server_id/server_name + packages), " \
       "run_script (run a provisioning/deploy script on a server — server_id, script_name e.g. server-provision, ruby-install, app-setup), " \
+      "prepare (FIRST SETUP of a new server — server_id/server_name. From a bare Ubuntu or Debian box Conductor can reach as root: installs Docker, creates the deploy user with Docker access, hardens SSH and the firewall, creates the network apps share and starts the web proxy on ports 80 and 443. Run it once after registering a server and before its first deploy. REPORT-FIRST: a bare call says what will change; confirm:true starts it. It turns OFF password and root logins, so ask the person first. Refuses, changing nothing, when something else already uses port 80 or 443. ASYNC: follow it with conductor_read action=server (`prepare`). Safe to repeat), " \
       "harden (Hatchbox-style provision & harden — server_id/server_name; from root access Conductor creates a deploy+sudo user, enables ufw + fail2ban, disables SSH root/password login, closes an exposed host Postgres, and switches to managing the box as deploy. Never self-locks (root surrendered only after a live deploy+sudo check); idempotent. Turns an at-risk box green), " \
       "remove (deregister a server — server_id/server_name; refuses if apps are still attached unless force:true. Destructive — confirm).",
     input_schema: {
       type: "object",
       properties: {
-        action:            { type: "string", enum: %w[register update add_ssh_key test_connection audit apply_updates install_packages run_script harden repair_identity reboot reclaim_swap net_diagnose unban_cloudflare proxy_inspect proxy_update proxy_update_status remove], description: "Which server operation" },
-        confirm:           { type: "boolean", description: "unban_cloudflare / proxy_update: required to act. Without it the call REPORTS what it would do and changes nothing." },
+        action:            { type: "string", enum: %w[register update add_ssh_key test_connection audit apply_updates install_packages run_script prepare harden repair_identity reboot reclaim_swap net_diagnose unban_cloudflare proxy_inspect proxy_update proxy_update_status remove], description: "Which server operation" },
+        confirm:           { type: "boolean", description: "prepare / unban_cloudflare / proxy_update: required to act. Without it the call REPORTS what it would do and changes nothing." },
         version:           { type: "string",  description: "proxy_update: the kamal-proxy image tag to run, e.g. v0.10.5 (same repository as the running image)" },
         idle_timeout:      { type: "integer", minimum: 30, maximum: 3600, description: "proxy_update (optional): seconds kamal-proxy keeps an idle keep-alive connection open, set on the NEW container only (--idle-timeout). Use 905 behind Cloudflare, which reuses idle origin connections for up to 900 s. The new image must accept it before anything stops; going back starts the old container unchanged." },
         run_id:            { type: "string",  description: "proxy_update_status: the run_id proxy_update returned (default: the latest run)" },

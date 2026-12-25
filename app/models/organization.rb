@@ -128,6 +128,15 @@ class Organization < ApplicationRecord
     end
   end
 
+  # The day a new org becomes trusted by itself, or nil when it will not: no card
+  # check yet, or something in the window that stops #promotable?.
+  def promotion_date
+    return nil unless new_tenant? && card_verified?
+
+    due = card_verified_at + PROMOTION_PERIOD
+    due if promotable?(now: [ due, Time.current ].max)
+  end
+
   # Option B (decision 2, 2026-11-21): promote a new org 7 days after its card
   # check if the window is clean — no abuse flags, no suspension.
   def promotable?(now: Time.current)
