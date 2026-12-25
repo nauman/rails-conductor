@@ -177,6 +177,10 @@ class DeployPreflight
                 "moves, with #{secrets} migration-only #{'secret'.pluralize(secrets)}; a failure stops the deploy. #{check.capitalize}.")
     end
 
+    unless @app.rails? || @app.migrates?
+      return ok(:migrations, "Migration gate", "none: this app does not migrate the Rails way. Set a migrate command if it has migrations of its own.")
+    end
+
     if @app.kamal?
       ok(:migrations, "Migration gate",
          "post-deploy gate present (db:migrate + abort_if_pending, fail-loud). Runs AFTER the release swaps — not a pre-deploy drift check.")

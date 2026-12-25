@@ -52,6 +52,22 @@ class AppDeployerTest < ActiveSupport::TestCase
     d
   end
 
+  # `docker build -f` runs in the checkout, where an absolute path is allowed too.
+  test "the Dockerfile is looked for where docker build will look" do
+    in_a_sandbox do |dir|
+      FileUtils.mkdir_p("#{dir}/app/docker")
+      [ "app/docker/Dockerfile", "Shared.Dockerfile" ].each { |file| FileUtils.touch("#{dir}/#{file}") }
+      ssh = FakeSsh.new { |cmd| result(success: cmd.include?("docker build") || run_shell(cmd).last.zero?) }
+      deployer = deployer_with(ssh)
+      deployer.stub(:app_dir, "#{dir}/app") do
+        { "docker/Dockerfile" => true, "#{dir}/Shared.Dockerfile" => true, nil => false, "/no/Dockerfile" => false }.each do |path, found|
+          deployer.app.update!(dockerfile_path: path)
+          assert_equal found, !!deployer.send(:build_image), path.inspect
+        end
+      end
+    end
+  end
+
   test "a server whose user cannot use Docker fails first, and says what to do" do
     ssh = FakeSsh.new { |cmd| cmd.start_with?("docker info") ? result(success: false, stderr: "permission denied") : result(success: true) }
     deployer = deployer_with(ssh)

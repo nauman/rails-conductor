@@ -20,6 +20,10 @@ class UpdateAppTool
         domain:         { type: 'string',  description: "Public domain. On a server with kamal-proxy, a running docker app is reachable there over HTTPS shortly after; send the same domain again to retry. `route` in the answer, and app_detail, say how it went." },
         port:           { type: 'integer', description: 'App port' },
         notes:          { type: 'string',  description: 'Free-form deploy notes (surfaced in fleet_status + API)' },
+        app_type:       { type: 'string', enum: AppType::KEYS, description: 'What the app is. Changing it does not change its other settings.' },
+        health_check_path: { type: 'string', description: 'Path that answers 200 when the app is up' },
+        dockerfile_path: { type: 'string', description: 'Dockerfile, relative to the repository root' },
+        migrates:       { type: 'boolean', description: 'Run db:migrate before each release (rails apps)' },
         deploy_hold:    { type: 'boolean', description: 'Hold deploys for this app (deploy preflight blocks). Set true when a coordination thread is owed; set false to clear.' },
         deploy_hold_reason: { type: 'string', description: 'Why the deploy is held (shown in the preflight block message).' },
         seed_on_next_deploy: { type: 'boolean', description: 'One-shot: run db:seed on the next deploy and record it to the seed ledger, then auto-clear.' },
@@ -32,7 +36,8 @@ class UpdateAppTool
   }.freeze
 
   UPDATABLE = %w[deploy_method repository_url branch app_root domain port notes deploy_hold deploy_hold_reason
-                 seed_on_next_deploy migrate_command seeds_needed build_venue].freeze
+                 seed_on_next_deploy migrate_command seeds_needed build_venue
+                 app_type health_check_path dockerfile_path migrates].freeze
 
   def initialize(user:)
     @user = user
@@ -58,6 +63,10 @@ class UpdateAppTool
       return Result.fail("Invalid deploy_method: #{attrs['deploy_method']} (use docker, native, or kamal)")
     end
 
+    if attrs["deploy_method"] == "kamal" && !app.kamal? && !app.control_plane_permitted?
+      return Result.fail(App::KAMAL_UNAVAILABLE)
+    end
+
     # Form fields route through the choke point (ADR 0004) so a box move or a
     # deploy-method switch records a revision instead of being refused.
     unless AppFormChange.update(app, attrs, user: @user, reason: "updated via MCP")
@@ -77,6 +86,9 @@ class UpdateAppTool
       notes:         app.notes,
       migrate_command: app.migrate_command,
       seeds_needed:  app.seeds_needed,
+      app_type:      app.app_type,
+      health_check_path: app.health_check_path,
+      migrates:      app.migrates,
       build_venue:   app.build_venue,
       message:       "Updated #{app.name}.",
       _organization: app.organization || resolve_organization(input).first

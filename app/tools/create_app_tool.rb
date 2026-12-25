@@ -11,6 +11,11 @@ class CreateAppTool
         repository_url:    { type: 'string',  description: 'Git repository URL to deploy from' },
         server_id:         { type: 'integer', description: 'Server id to deploy to (or use server_name)' },
         server_name:       { type: 'string',  description: 'Server name to deploy to (or use server_id)' },
+        app_type:          { type: 'string',  description: 'What the app is; sets fitting defaults (health check, migrations). Default rails.', enum: AppType::KEYS },
+        health_check_path: { type: 'string',  description: 'Path that answers 200 when the app is up. Default /up for rails, / for the others.' },
+        dockerfile_path:   { type: 'string',  description: 'Dockerfile, relative to the repository root (default Dockerfile)' },
+        migrates:          { type: 'boolean', description: 'Run db:migrate before each release. Default true for rails, false for the others.' },
+        migrate_command:   { type: 'string',  description: 'Migration command run from the new image before traffic moves, for an app that does not migrate the Rails way' },
         deploy_method:     { type: 'string',  description: 'Deploy method: docker or native', enum: %w[docker native] },
         domain:            { type: 'string',  description: 'Optional public domain' },
         port:              { type: 'integer', description: 'Optional app port' },
@@ -32,6 +37,8 @@ class CreateAppTool
     org, error = resolve_organization(input)
     return Result.fail(error) if error
 
+    return Result.fail(App::KAMAL_UNAVAILABLE) if input['deploy_method'] == 'kamal' && !org.control_plane_execution_allowed?
+
     server =
       if input['server_id'].present?
         org.servers.find_by(id: input['server_id'])
@@ -51,7 +58,9 @@ class CreateAppTool
       port:           input['port'].presence,
       branch:         input['branch'].presence || 'main',
       app_root:       input['app_root'].presence,
-      notes:          input['notes'].presence
+      notes:          input['notes'].presence,
+      # Only what was given, so that the type's defaults apply to the rest.
+      **input.slice('app_type', 'health_check_path', 'dockerfile_path', 'migrates', 'migrate_command').compact
     )
 
     return Result.fail(app.errors.full_messages.join(', ')) unless app.save
@@ -60,7 +69,10 @@ class CreateAppTool
       id:             app.id,
       name:           app.name,
       slug:           app.slug,
+      app_type:       app.app_type,
       deploy_method:  app.deploy_method,
+      health_check_path: app.health_check_path,
+      migrates:       app.migrates,
       domain:         app.domain,
       port:           app.port,
       branch:         app.branch,

@@ -31,7 +31,7 @@ module McpToolInvocation
 
   # Tool definitions in MCP shape (name/description/inputSchema).
   def tool_definitions
-    ToolRegistry.definitions.map do |d|
+    ToolRegistry.definitions_for(Current.organization).map do |d|
       { name: d[:name], description: d[:description], inputSchema: d[:input_schema] }
     end
   end

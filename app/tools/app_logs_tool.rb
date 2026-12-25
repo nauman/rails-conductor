@@ -11,6 +11,7 @@ class AppLogsTool
 
   DEFAULT_TAIL = 200
   MAX_TAIL = 2000
+  DEPLOYED = "conductor.infra_revision".freeze
 
   def initialize(user:, runner: nil, kamal_ops: nil)
     @user = user
@@ -158,8 +159,15 @@ class AppLogsTool
     slug = app.slug.to_s
     wanted = role.presence
     <<~SH.strip
-      ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)})
-      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]')
+      # A docker deploy labels its container with the app's stable key (ADR 0004), and
+      # it is the only container of the app, so it needs no role in its name. The second
+      # label is on every container Conductor deploys and on no other: an app whose slug
+      # looks like a key (app-12), or like the start of one (app), is not that app.
+      OWN=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(app.resource_key)} --filter label=#{DEPLOYED})
+      ALL=$OWN
+      OTHERS=$(docker ps --format '{{.Names}}' --filter label=#{DEPLOYED})
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)} | grep -vxF "$OTHERS")
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]' | grep -vxF "$OTHERS" | grep -vE '#{names_of_others(app)}')
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       # A container kamal replaced during a failed or superseded boot can still be
       # RUNNING, and tailing one is reading a release nobody is served. Drop them
@@ -167,6 +175,7 @@ class AppLogsTool
       ALL=$(printf '%s\n' "$ALL" | grep -v '_replaced_' || true)
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       #{selection_for(slug, wanted)}
+      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | head -1)' if wanted.nil?}
       [ -z "$C" ] && { echo #{NO_MATCH}; echo "$ALL"; exit 0; }
       echo "$C"
       echo #{CONTAINERS}
@@ -176,6 +185,15 @@ class AppLogsTool
     SH
   end
 
+
+  # A name is all there is to go by there, and `shop` is how `shop-admin-web` starts too:
+  # the apps on this server with a longer slug, and any app's own Postgres (app-12-db).
+  def names_of_others(app)
+    longer = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:slug)
+                .select { |slug| slug.to_s.start_with?("#{app.slug}-", "#{app.slug}_") }
+    # Into a quoted word of a remote shell, so nothing but a slug's own characters.
+    [ "^app-[0-9]+-db$", *longer.grep(/\A[a-z0-9._-]+\z/).map { |slug| "^#{slug.gsub(".", "[.]")}([-_]|$)" } ].join("|")
+  end
 
   # Label first (kamal sets it), then the conventional `<slug>-<role>` name that a
   # plain-docker deploy uses. Without a role, web is the default because a person
