@@ -7,8 +7,10 @@
 # from Conductor for that, and a reboot does not make it forget.
 #
 #   ARM      keeps a copy of what is there and starts the clock (a systemd unit).
-#   GATE     goes in front of every change: no running clock, no change. A worker that
-#            stalled past the deadline must not harden a server that cannot go back.
+#   guard    wraps every change: no running clock, no change. The change runs as a unit
+#            of its own and looks at the clock from inside it. So whatever got past the
+#            look is in that unit, and the restore ends the unit before it restores: a
+#            change that stalled halfway cannot go on afterwards.
 #   REACHED  run over a new login, which is the proof. It stops the clock.
 #
 # Exactly one of "restore" and "reached" wins: both rename the same file.
@@ -20,6 +22,7 @@ class SshWayBack
   DIR = "/var/lib/conductor-prepare".freeze
   UNIT = "conductor-prepare-undo.service".freeze
   UNIT_FILE = "/etc/systemd/system/#{UNIT}".freeze
+  CHANGE_UNIT = "conductor-prepare-change.service".freeze
   # Everything HardenServer changes that decides who gets in.
   FILES = %w[/etc/ssh/sshd_config.d/10-hardening.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/ufw.conf /etc/default/ufw].freeze
   PROMISE = "The server itself undoes what this run changed in its firewall and SSH within " \
@@ -28,14 +31,16 @@ class SshWayBack
   # n sleeps at most, so a clock that is set back cannot put it off for ever.
   #
   # A step that fails ends the script with `firing` and the copies still there, and
-  # systemd runs it again. It restores twice: GATE looks and then the change is made,
-  # and the second pass catches a change that slipped in between the two.
+  # systemd runs it again. The second pass is for the case that systemd could not end
+  # the change: that must not keep the server from going back.
   RESTORE = <<~SH.freeze
     PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
     cd #{DIR} || exit 0
     n=0
     while [ -e armed ] && [ "$n" -lt #{MINUTES * 12} ] && [ "$(date +%s)" -lt "$(cat deadline)" ]; do sleep 5; n=$((n + 1)); done
     mv armed firing 2>/dev/null || [ -e firing ] || exit 0
+    systemctl kill --signal=KILL #{CHANGE_UNIT} 2>/dev/null
+    systemctl stop #{CHANGE_UNIT} 2>/dev/null
     for pass in 1 2; do
       for file in #{FILES.join(" ")}; do
         copy=saved/$(echo "$file" | tr / _)
@@ -49,11 +54,16 @@ class SshWayBack
     done
     systemctl disable #{UNIT}
     rm -f #{UNIT_FILE}
-    rm -rf #{DIR}
+    rm -rf #{DIR}.done
+    mv #{DIR} #{DIR}.done && rm -rf #{DIR}.done
   SH
 
   # Copies are kept only while a clock is still running on them (`again`). Those of an
   # attempt that never started one are old news.
+  #
+  # `armed` is looked at before `firing`, because the clock goes from the one to the
+  # other: the other way round, one that runs out between the two looks is seen as
+  # neither, and the hardened files would become the copies to go back to.
   ARM = <<~SH.freeze
     as_root=""; [ "$(id -u)" = 0 ] || as_root="sudo -n"
     $as_root sh <<'ROOT'
@@ -61,11 +71,12 @@ class SshWayBack
     umask 077
     tries=0
     while [ -e #{DIR}/firing ] && [ "$tries" -lt 30 ]; do sleep 2; tries=$((tries + 1)); done
-    [ ! -e #{DIR}/firing ] || { echo "the server is still undoing an earlier run; try again in a minute" >&2; exit 4; }
     mkdir -p #{DIR}
     cd #{DIR}
     again=no
     [ ! -e armed ] || again=yes
+    [ ! -e firing ] || { echo "the server is still undoing an earlier run; try again in a minute" >&2; exit 4; }
+    systemctl stop #{CHANGE_UNIT} 2>/dev/null || true
     if [ "$again" = no ]; then
       rm -rf saved; mkdir saved
       for file in #{FILES.join(" ")}; do
@@ -103,12 +114,20 @@ class SshWayBack
     ROOT
   SH
 
-  # Goes directly in front of the change, not at the top of a script that first does
-  # slow things.
   GATE = <<~SH.freeze
-    { if [ "$(id -u)" = 0 ]; then test -e #{DIR}/armed; else sudo -n test -e #{DIR}/armed; fi; } || {
-      echo "the time for this run is over, so nothing more was changed" >&2; exit 4; }
+    test -e #{DIR}/armed || { echo "the time for this run is over, so nothing more was changed" >&2; exit 4; }
   SH
+
+  # The change as root in its own unit. `sudo` in it does nothing: the real one can
+  # start a session, which would take the command out of the unit. It is encoded because
+  # systemd fills in ${...} in the arguments it is given.
+  def self.guard(change)
+    inside = "sudo() { \"$@\"; }\n#{GATE}#{change}"
+    <<~SH
+      as_root=""; [ "$(id -u)" = 0 ] || as_root="sudo -n"
+      $as_root systemd-run --quiet --collect --wait --pipe --unit=#{CHANGE_UNIT} --setenv=SSH_CLIENT="$SSH_CLIENT" /bin/sh -c 'change=$(echo #{[ inside ].pack("m0")} | base64 -d) && eval "$change"'
+    SH
+  end
 
   REACHED = <<~SH.freeze
     sudo -n mv #{DIR}/armed #{DIR}/reached || { echo "the time ran out and the server undid the changes" >&2; exit 4; }

@@ -19,6 +19,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       tool "sleep", "exit 0"
       tool "service", "exit 0"
       tool "systemctl", "exit 0"
+      tool "systemd-run", 'while [ "$1" != /bin/sh ]; do shift; done; exec "$@"'
       tool "ufw", <<~SH
         case "$*" in
           status) cat #{dir}/etc/ufw/firewall ;;
@@ -40,7 +41,12 @@ class SshWayBackTest < ActiveSupport::TestCase
     def env = { "PATH" => "#{dir}/bin:/usr/bin:/bin" }
     def firewall_on? = read("etc/ufw/firewall").include?("Status: active")
 
-    def script(text) = text.gsub("/var/lib/", "#{dir}/var/lib/").gsub("/etc/", "#{dir}/etc/")
+    # A guarded change is encoded, so its paths are inside.
+    def script(text)
+      place(text).gsub(/echo (\S{60,}) \| base64 -d/) { "echo #{[ place($1.unpack1("m0")) ].pack("m0")} | base64 -d" }
+    end
+
+    def place(text) = text.gsub("/var/lib/", "#{dir}/var/lib/").gsub("/etc/", "#{dir}/etc/")
 
     # What HardenServer does to these files.
     def harden!
@@ -105,7 +111,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       refute_equal 0, status
       refute_includes out, "GUARD_OK"
       assert_match(/could not start its own way back/, err)
-      refute_equal 0, on(host, SshWayBack::GATE).last
+      refute_equal 0, on(host, SshWayBack.guard("true")).last
     end
   end
 
@@ -126,10 +132,10 @@ class SshWayBackTest < ActiveSupport::TestCase
   test "after the time is up nothing more is hardened, and a late login is not a success" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
-      assert_equal 0, on(host, SshWayBack::GATE).last
+      assert_equal 0, on(host, SshWayBack.guard("true")).last
       host.time_is_up!
       restore(host)
-      _, err, status = on(host, "#{SshWayBack::GATE}touch #{dir}/hardened")
+      _, err, status = on(host, SshWayBack.guard("touch #{dir}/hardened"))
       refute_equal 0, status
       assert_match(/nothing more was changed/, err)
       refute host.exist?("hardened")
@@ -211,8 +217,21 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
-  # The change is made between the look at the clock and the restore: once more, then.
-  test "a change that slipped in while the server was restoring is undone too" do
+  # A change that looked at the clock in time, and then stalled, is still running.
+  test "the change is ended before anything is restored, and nothing it does later counts" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.time_is_up!
+      File.write(host.path("calls"), "")
+      restore(host)
+      calls = host.read("calls").lines.map(&:strip)
+      ended = calls.index("systemctl kill --signal=KILL #{SshWayBack::CHANGE_UNIT}")
+      assert ended, calls.inspect
+      assert_operator calls.index("systemctl stop #{SshWayBack::CHANGE_UNIT}"), :<, calls.index("ufw --force disable")
+    end
+  end
+
+  test "a change that systemd could not end is undone by the second pass" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
       host.time_is_up!
@@ -222,12 +241,43 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
-  test "both changes that can shut a login out sit directly behind the gate" do
+  # The clock runs out while a second run is looking whether there is one.
+  test "a second run never takes the hardened files for the ones to go back to" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir) { |h| h.write(SSH_FILE, "Port 2222\n") }
+      host.harden!
+      host.tool "mkdir", "/bin/mkdir \"$@\"; [ ! -e #{host.path(host.state)}/armed ] || mv #{host.path(host.state)}/armed #{host.path(host.state)}/firing"
+      out, err, status = on(host, SshWayBack::ARM)
+      refute_equal 0, status
+      refute_includes out, "GUARD_OK"
+      assert_match(/still undoing an earlier run/, err)
+      restore(host)
+      assert_equal "Port 2222\n", host.read(SSH_FILE)
+    end
+  end
+
+  test "a guarded change runs as root in its own unit, keeps quotes, and reports how it ended" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.tool "sudo", "exit 9" # never needed inside
+      out, _, status = run_shell(host.script(SshWayBack.guard(%(set -e\nsudo printf '%s|%s' "it's" "$SSH_CLIENT"\n(exit 7)))), env: host.env.merge("SSH_CLIENT" => "192.0.2.9 1 22"))
+      assert_equal "it's|192.0.2.9 1 22", out
+      assert_equal 7, status
+      assert_match(/systemd-run .*--unit=#{SshWayBack::CHANGE_UNIT}/, host.read("calls"))
+    end
+  end
+
+  test "both changes that can shut a login out are guarded, and the package install is not" do
     server = Server.new(name: "x", ip_address: "192.0.2.1")
-    script = HardenServer.new(server, gate: SshWayBack::GATE).firewall_script
-    assert_match(/exit 4; }\nsudo ufw --force enable/, script)
-    assert_operator script.index("conductor-prepare"), :<, script.index("ufw allow"), "after the package install, before any rule"
+    wrapped = []
+    script = HardenServer.new(server, guard: ->(change) { wrapped << change; "GUARDED\n" }).firewall_script
+    assert_match(/apt-get install .*\nGUARDED\n\z/, script)
+    assert_no_match(/ufw (allow|--force)/, script)
+    assert_match(/ufw allow.*ufw --force enable/m, wrapped.sole)
+    assert_no_match(/apt-get/, wrapped.sole)
+
     assert_no_match(/conductor-prepare/, HardenServer.new(server).firewall_script)
-    assert_equal 0, run_shell("sh -n <<'X'\n#{script}\nX").last
+    guarded = HardenServer.new(server, guard: SshWayBack.method(:guard)).firewall_script
+    assert_equal 0, run_shell("sh -n <<'X'\n#{guarded}\nX").last
   end
 end
