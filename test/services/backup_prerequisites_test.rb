@@ -120,4 +120,34 @@ class BackupPrerequisitesTest < ActiveSupport::TestCase
     assert_match(/still not on PATH/, res.detail)
     assert_equal 1, installer.calls, "must not retry apt in a loop"
   end
+
+  # Stand-ins for the download, the unzip and sudo, so that the script itself runs.
+  def installer_box(sudo_exit: 0)
+    in_a_sandbox do |dir|
+      bin = "#{dir}/bin"
+      FileUtils.mkdir_p([ bin, "#{dir}/home dir" ])
+      { "curl" => 'while [ $# -gt 0 ]; do [ "$1" = -o ] && echo zip > "$2"; shift; done',
+        "unzip" => 'while [ $# -gt 0 ]; do [ "$1" = -d ] && mkdir "$2/aws" && echo x > "$2/aws/install"; shift; done',
+        "sudo" => "ls -ld \"$(dirname \"$(dirname \"$2\")\")\" > #{dir}/mode; echo \"$@\" > #{dir}/ran; test -s \"$2\" || exit 9; exit #{sudo_exit}" }
+        .each { |name, body| File.write("#{bin}/#{name}", "#!/bin/sh\n#{body}\n", perm: 0o755) }
+      _, _, status = run_shell(BackupPrerequisites::OFFICIAL_V2, env: { "PATH" => "#{bin}:#{ENV["PATH"]}", "HOME" => "#{dir}/home dir" })
+      yield status, File.read("#{dir}/ran"), File.read("#{dir}/mode"), Dir.children("#{dir}/home dir")
+    end
+  end
+
+  test "root runs the installer from a private directory in the user's home, which is then gone" do
+    installer_box do |status, ran, mode, left|
+      assert_equal 0, status
+      assert_match(%r{\A-n /.+/home dir/\.conductor-aws-\w{6}/aws/install --update\Z}, ran)
+      assert mode.start_with?("drwx------"), mode
+      assert_empty left
+    end
+  end
+
+  test "an installer that fails is a failure, and leaves nothing behind" do
+    installer_box(sudo_exit: 1) do |status, _, _, left|
+      assert_equal 1, status
+      assert_empty left
+    end
+  end
 end

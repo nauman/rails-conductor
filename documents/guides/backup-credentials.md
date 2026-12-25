@@ -114,3 +114,18 @@ so a person issues it and hands it over.
 | `aws: command not found` | The AWS CLI is missing on the **app server** — the upload runs there, not on the Conductor host |
 | `AccessDenied` on upload | Token scoped to specific buckets, but not this one |
 | Dump uploads but restore verification fails | The dump is truncated or corrupt — the backup was never usable; treat as a failure |
+
+## Know that it restores
+
+A backup that uploaded is not yet a backup that works. On the backup's page, **Test a restore**
+loads the latest dump into an empty, throwaway Postgres on the app's server, counts what came back
+and removes it. It never touches the app's database. An agent does it with
+`conductor_database action=backup_verify` and reads the answer in `backup_config`. Conductor also
+tests one backup every night, the longest untested first.
+
+To bring a database back, restore the dump into an **empty** Postgres. A dump of an app's own
+Postgres holds every database and role in it:
+
+```bash
+gunzip -c <dump>.sql.gz | docker exec -i app-<id>-db psql -U conductor -d postgres   # writes to that Postgres
+```

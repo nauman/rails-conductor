@@ -1,7 +1,7 @@
 class BackupsController < ApplicationController
   include OperatorOnly
   owner_only :destroy, :destroy
-  before_action :set_backup, only: [:show, :edit, :update, :destroy, :run]
+  before_action :set_backup, only: [:show, :edit, :update, :destroy, :run, :verify]
 
   def index
     @backups = current_organization.backups.includes(:server, :app, :credential).order(created_at: :desc)
@@ -14,7 +14,8 @@ class BackupsController < ApplicationController
   end
 
   def new
-    @backup = current_organization.backups.new
+    # On, and for as long as "Protect it nightly" keeps them: the page calls that the default.
+    @backup = current_organization.backups.new(enabled: true, retention_days: BackupDefaults::RETENTION_DAYS)
     load_form_data
   end
 
@@ -65,7 +66,7 @@ class BackupsController < ApplicationController
 
   # Create the R2 bucket a backup is about to write to, without leaving Conductor.
   def create_bucket
-    name = params[:bucket_name].to_s.strip
+    name = (params[:bucket_name] || params.dig(:backup, :bucket_name)).to_s.strip
     r = R2Bucket.new(current_organization.credentials.where(provider: "cloudflare")).create!(name: name)
 
     redirect_back fallback_location: backups_path,
@@ -76,6 +77,17 @@ class BackupsController < ApplicationController
     run = @backup.record_dispatch!(trigger: "manual")
     BackupJob.perform_later(@backup.id, run.id)
     redirect_to @backup, notice: "Backup started. Check back for status."
+  end
+
+  # Restore the latest dump into an empty Postgres now, instead of waiting for a night
+  # when this backup's turn comes.
+  def verify
+    if @backup.runs.verifiable.none?
+      return redirect_to @backup, alert: "There is no finished backup to restore yet. Run it first."
+    end
+
+    VerifyBackupRestoreJob.perform_later(@backup.id, requested: true)
+    redirect_to @backup, notice: "Restoring the latest dump into an empty Postgres. The result shows here in a minute or two."
   end
 
   private

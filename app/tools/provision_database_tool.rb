@@ -3,7 +3,7 @@ class ProvisionDatabaseTool
 
   DEFINITION = {
     name: 'provision_database',
-    description: 'Provision a Postgres database (role + database + password) on a registered cluster and return its connection URL.',
+    description: 'Provision a Postgres database (role + database + password). With app_id alone the app gets one on its server: on the shared cluster there, or else a Postgres of its own that Conductor starts (call again to see its status). With a cluster, creates it there and returns its connection URL.',
     input_schema: {
       type: 'object',
       properties: {
@@ -12,6 +12,7 @@ class ProvisionDatabaseTool
         name:              { type: 'string',  description: 'Database name. OMIT IT and pass app_id to follow the convention: <app>_production with a matching role. Pass it only to CREATE a database under a different name — this always runs CREATE ROLE + CREATE DATABASE and fails if either already exists; it does not adopt.' },
         username:          { type: 'string',  description: 'Optional role name. With app_id and no name, defaults to the app convention; with an explicit name, defaults to that name (the role follows the database being created, not the app).' },
         app_id:            { type: 'integer', description: 'Optional app id to link the database to' },
+        retry:             { type: 'boolean', description: 'Try again after setting up the app\'s own Postgres failed' },
         organization_slug: { type: 'string',  description: 'Optional org slug; defaults to the actor\'s first org' },
         organization_id:   { type: 'integer', description: 'Optional org id (overrides organization_slug)' }
       },
@@ -27,16 +28,25 @@ class ProvisionDatabaseTool
     org, error = resolve_organization(input)
     return Result.fail(error) if error
 
+    app = org.apps.find_by(id: input['app_id']) if input['app_id'].present?
+    return Result.fail("App not found: #{input['app_id']}") if input['app_id'].present? && app.nil?
+
+    named = input['cluster_id'].present? || input['cluster_name'].present?
+    return own_postgres(app, org, retry_asked: input['retry']) if !named && app && input['name'].blank? && app.shared_cluster.nil?
+
     cluster =
       if input['cluster_id'].present?
         org.database_clusters.find_by(id: input['cluster_id'])
       elsif input['cluster_name'].present?
         org.database_clusters.find_by(name: input['cluster_name'])
+      else
+        app&.shared_cluster
       end
-    return Result.fail("Cluster not found: #{input['cluster_id'] || input['cluster_name']}") unless cluster
+    unless cluster
+      return Result.fail("Cluster not found: #{input['cluster_id'] || input['cluster_name']}") if named
 
-    app = org.apps.find_by(id: input['app_id']) if input['app_id'].present?
-    return Result.fail("App not found: #{input['app_id']}") if input['app_id'].present? && app.nil?
+      return Result.fail('Provide app_id to give an app a database, or a cluster_id/cluster_name to create one on.')
+    end
 
     # THE CONVENTION HAS TO LIVE HERE, not only in the schema text. This tool is the
     # path an agent takes to give a brand-new app its database, so passing `name`
@@ -53,7 +63,9 @@ class ProvisionDatabaseTool
       )
     end
 
-    database = cluster.provision_database!(name: name, username: username, app: app)
+    database = cluster.provision_database!(name: name, username: username, app: app,
+                                           companions: app&.rails? ? Database::RAILS_COMPANIONS : [])
+    set = database.set_urls_on_app!
 
     Result.ok({
       id:            database.id,
@@ -62,10 +74,39 @@ class ProvisionDatabaseTool
       status:        database.status,
       database_url:  database.database_url,
       app_id:        database.app_id,
-      message:       "Database #{database.name} provisioned on #{cluster.name}.",
+      env_set:       set,
+      message:       "Database #{database.name} provisioned on #{cluster.name}." +
+                     (set.any? ? " #{app.name} gets #{set.to_sentence} at its next deploy." : ""),
       _organization: org
     })
   rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
     Result.fail("Could not provision database: #{e.message}")
+  end
+
+  private
+
+  # No URL in the answer: the app gets it at deploy, and a password in a conversation
+  # stays there.
+  def own_postgres(app, org, retry_asked:)
+    own = AppPostgres.new(app)
+    current = app.databases.order(:id).last
+    unless current&.active?
+      refusal = own.refusal
+      return Result.fail(refusal) if refusal
+      return Result.fail("Setting up Postgres for #{app.name} failed: #{current.detail}. Call again with retry=true.") \
+        if current&.status == 'error' && !retry_asked
+    end
+
+    database = own.start!
+    Result.ok({
+      id: database.id, name: database.name, username: database.username, status: database.status, app_id: app.id,
+      also_created: database.companion_names, env_set: app.derived_database_urls.keys,
+      message: if database.active?
+                 "#{app.name} has its database. Its next deploy gets #{app.derived_database_urls.keys.to_sentence}; there is nothing to copy."
+               else
+                 "Starting Postgres for #{app.name} on #{app.server.name}. Call this again in a minute to see whether it is ready."
+               end,
+      _organization: org
+    })
   end
 end

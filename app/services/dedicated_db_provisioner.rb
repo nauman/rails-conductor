@@ -21,11 +21,10 @@ class DedicatedDbProvisioner
   end
 
   def provision!
-    raise NotDedicated, "app #{@app.slug} is not in dedicated database_mode" unless @app.dedicated_db?
-    raise NoServer, "no target server for #{@app.slug}'s dedicated DB" unless @server
-    ensure_reachable!
+    check!
 
-    cluster = ensure_cluster_and_container!
+    cluster = ensure_cluster!
+    ensure_container!(cluster)
     existing = cluster.databases.find_by(app: @app)
     return existing if existing&.status == "active"
 
@@ -37,7 +36,42 @@ class DedicatedDbProvisioner
     # not the `<base>_production` every other path expects.
     cluster.provision_database!(name: @app.database_name(server: @server),
                                 username: @app.database_username(server: @server),
-                                app: @app, client: @sql_client)
+                                app: @app, client: @sql_client,
+                                # The databases beside it move with it: without them the app
+                                # would start on the new server with nowhere to put its queue.
+                                companions: @app.provisioned_database&.companions || [])
+  end
+
+  # The same in two halves, for a caller that shows progress: the record at once, then
+  # the slow part (fetching the image, starting Postgres) from a job.
+  def reserve!(companions: [])
+    check!
+
+    cluster = ensure_cluster!
+    existing = cluster.databases.find_by(app: @app)
+    return existing if existing&.active?
+
+    existing&.destroy
+    cluster.databases.create!(organization: @app.organization, app: @app, companions: companions,
+                              name: @app.database_name(server: @server),
+                              username: @app.database_username(server: @server),
+                              password: SecureRandom.hex(24), status: "pending")
+  end
+
+  def build!(database)
+    cluster = database.database_cluster
+    ensure_container!(cluster)
+    (@sql_client || PostgresClusterClient.new(cluster)).create_database(
+      name: database.name, username: database.username, password: database.password,
+      companions: database.companion_names, adopt: true
+    )
+    database
+  end
+
+  def check!
+    raise NotDedicated, "app #{@app.slug} is not in dedicated database_mode" unless @app.dedicated_db?
+    raise NoServer, "no target server for #{@app.slug}'s dedicated DB" unless @server
+    ensure_reachable!
   end
 
   private
@@ -45,13 +79,13 @@ class DedicatedDbProvisioner
   # A colocated dedicated DB is reachable only if the app shares a Docker network
   # with it. Refuse the cases we can't yet make reachable rather than provision an
   # island: dedicated_host (a bridge network can't span boxes — needs a routable
-  # endpoint) and non-Kamal apps (their network wiring isn't built yet).
+  # endpoint) and native apps (a host process joins no Docker network).
   def ensure_reachable!
     unless @app.colocated_db?
       raise Unreachable, "#{@app.slug}: dedicated_host placement needs a cross-box routable endpoint — not wired yet; use colocated"
     end
     unless @app.deploy_network
-      raise Unreachable, "#{@app.slug}: reachability for #{@app.deploy_method} apps isn't wired yet — only Kamal apps share a network with their DB"
+      raise Unreachable, "#{@app.slug}: reachability for #{@app.deploy_method} apps isn't wired yet — only apps in containers share a network with their DB"
     end
   end
 
@@ -60,8 +94,8 @@ class DedicatedDbProvisioner
   # crash after the container is created but before the row is saved can't happen
   # (row is saved first), and re-running reuses the same password rather than
   # generating a new one the running container would reject.
-  def ensure_cluster_and_container!
-    cluster = @app.organization.database_clusters.find_or_create_by!(
+  def ensure_cluster!
+    @app.organization.database_clusters.find_or_create_by!(
       server: @server, container_name: @app.dedicated_db_container_name
     ) do |c|
       c.name = @app.dedicated_db_container_name
@@ -73,7 +107,9 @@ class DedicatedDbProvisioner
       c.admin_password = SecureRandom.hex(24)
       c.port = 5432
     end
+  end
 
+  def ensure_container!(cluster)
     container_client.create!(
       container_name: @app.dedicated_db_container_name,
       volume: @app.dedicated_db_volume,
@@ -82,8 +118,6 @@ class DedicatedDbProvisioner
       admin_password: cluster.admin_password,
       image: @image
     )
-
-    cluster
   end
 
   ADMIN_USERNAME = "conductor".freeze

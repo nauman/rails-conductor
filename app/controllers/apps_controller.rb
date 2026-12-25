@@ -312,25 +312,18 @@ class AppsController < ApplicationController
     redirect_to @app, alert: "Could not generate deploy key: #{e.message}"
   end
 
-  # Provision a Postgres database for this app on a registered cluster.
+  # Give this app a Postgres database: on the shared cluster of its server if there is
+  # one, else a Postgres of its own there.
   def provision_database
-    cluster = current_organization.database_clusters.find_by(server_id: @app.server_id) ||
-              current_organization.database_clusters.first
-    unless cluster
-      return redirect_to @app, alert: "No database cluster registered. Add one under Databases first."
+    return provision_on(@app.shared_cluster) if @app.shared_cluster
+
+    own = AppPostgres.new(@app)
+    if (refusal = own.refusal)
+      return redirect_to @app, alert: refusal
     end
 
-    # Composed here AND in the MCP tool, which is how the two paths drifted apart.
-    # App owns the convention now; every caller asks it (ADR 0011).
-    # Scoped to the CLUSTER's server, not the app's — an operator can provision on a
-    # box the app does not run on, and asking "what is this app's database called"
-    # without saying where is what the transfer case showed to be ambiguous.
-    cluster.provision_database!(name: @app.database_name(server: cluster.server),
-                                username: @app.database_username(server: cluster.server),
-                                app: @app)
-    redirect_to @app, notice: "Database provisioned for #{@app.name}."
-  rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
-    redirect_to @app, alert: "Could not provision database: #{e.message}"
+    database = own.start!
+    redirect_to @app, notice: database.active? ? "#{@app.name} already has a database." : "Setting up Postgres for #{@app.name}."
   end
 
   def sync_all
@@ -343,6 +336,22 @@ class AppsController < ApplicationController
   end
 
   private
+
+  # Composed here AND in the MCP tool, which is how the two paths drifted apart.
+  # App owns the convention now; every caller asks it (ADR 0011). Scoped to the
+  # CLUSTER's server, not the app's: an operator can provision on a box the app does
+  # not run on, and asking "what is this app's database called" without saying where is
+  # what the transfer case showed to be ambiguous.
+  def provision_on(cluster)
+    database = cluster.provision_database!(name: @app.database_name(server: cluster.server),
+                                           username: @app.database_username(server: cluster.server),
+                                           app: @app, companions: @app.rails? ? Database::RAILS_COMPANIONS : [])
+    set = database.set_urls_on_app!
+    redirect_to @app, notice: "Database provisioned for #{@app.name}." +
+      (set.any? ? " The next deploy gives the app #{set.to_sentence}." : "")
+  rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
+    redirect_to @app, alert: "Could not provision database: #{e.message}"
+  end
 
   def set_app
     @app = current_organization.apps.find(params[:id])

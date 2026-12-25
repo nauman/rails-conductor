@@ -458,8 +458,12 @@ class App < ApplicationRecord
   # transfer target, or the app's own server by default).
   def deploy_env_pairs(server: self.server)
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
-    if (url = derived_database_url(server: server))
-      pairs << [ "DATABASE_URL", url ]
+    derived = derived_database_urls(server: server)
+    pairs.concat(derived.to_a)
+    if derived.key?("QUEUE_DATABASE_URL") && docker?
+      pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
+      # config/puma.rb asks only whether it is set, so "false" has to mean absent.
+      pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
     end
     pairs.concat(inherited_registry_pairs)
     pairs.sort_by(&:first)
@@ -531,7 +535,7 @@ class App < ApplicationRecord
   # injected; without treating it as provided, preflight misfires.
   def deploy_secret_keys(server: self.server)
     keys = env_variables.secrets.map(&:key)
-    keys << "DATABASE_URL" if derived_database_url(server: server)
+    keys.concat(derived_database_urls(server: server).keys)
     keys << "KAMAL_REGISTRY_PASSWORD" if inherited_registry_pairs.to_h.key?("KAMAL_REGISTRY_PASSWORD")
     keys.uniq
   end
@@ -544,6 +548,21 @@ class App < ApplicationRecord
     return nil if env_variables.any? { |v| v.key == "DATABASE_URL" }
 
     dedicated_database(server: server)&.database_url
+  end
+
+  # A docker app is one container, so its queue has no other worker: without this a new
+  # Rails app accepts jobs and never runs one. Its stock config/puma.rb reads it, and
+  # Rails' own single-server deploy.yml sets it.
+  RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
+
+  def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
+
+  # That URL and those of the databases next to it. A URL the operator set wins, and
+  # one set for DATABASE_URL means the data is somewhere else altogether.
+  def derived_database_urls(server: self.server)
+    return {} unless derived_database_url(server: server)
+
+    dedicated_database(server: server).urls.except(*env_variables.map(&:key))
   end
 
   validates :name, presence: true
@@ -676,6 +695,20 @@ class App < ApplicationRecord
   def route_domain!
     record_route(status: "pending")
     DomainRouteJob.perform_later(id)
+  end
+
+  # A cluster this app can share. Never another app's own Postgres, and one on another
+  # server only when the app's server cannot have its own: a container there does not
+  # resolve that cluster's name.
+  def shared_cluster
+    clusters = organization.database_clusters.where("kind IS DISTINCT FROM 'dedicated'").order(:id)
+                           .reject { |cluster| cluster.kind.nil? && cluster.assigned_container_name? }
+    clusters.find { |cluster| cluster.server_id == server_id } || (clusters.first if deploy_network.nil?)
+  end
+
+  def broadcast_database
+    broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :database),
+      partial: "apps/database", locals: { app: self, operator: false }
   end
 
   # Not through a save: what a server answered must be recorded even for an app whose
