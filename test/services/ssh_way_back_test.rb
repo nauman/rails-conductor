@@ -197,7 +197,8 @@ class SshWayBackTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       host = Host.new(dir)
       works = host.read("bin/systemctl")
-      host.tool "systemctl", '[ "$1" != is-active ]'
+      # Neither a failed reload nor a clock that is not running leaves one to go on from.
+      host.tool "systemctl", '[ "$1" != is-active ] && [ "$1" != daemon-reload ]'
       refute_equal 0, on(host, SshWayBack::ARM).last
 
       host.write(SSH_FILE, "Port 2222\n")
@@ -225,6 +226,7 @@ class SshWayBackTest < ActiveSupport::TestCase
     server = Server.new(name: "x", ip_address: "192.0.2.1")
     script = HardenServer.new(server, gate: SshWayBack::GATE).firewall_script
     assert_match(/exit 4; }\nsudo ufw --force enable/, script)
+    assert_operator script.index("conductor-prepare"), :<, script.index("ufw allow"), "after the package install, before any rule"
     assert_no_match(/conductor-prepare/, HardenServer.new(server).firewall_script)
     assert_equal 0, run_shell("sh -n <<'X'\n#{script}\nX").last
   end

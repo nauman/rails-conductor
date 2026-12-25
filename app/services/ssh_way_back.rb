@@ -92,7 +92,7 @@ class SshWayBack
     echo $(( $(date +%s) + #{MINUTES * 60} )) > deadline.new
     mv deadline.new deadline
     [ "$again" = yes ] || touch armed
-    systemctl daemon-reload
+    systemctl daemon-reload || true
     systemctl enable #{UNIT} >/dev/null 2>&1 || true
     systemctl restart #{UNIT} || true
     sleep 1

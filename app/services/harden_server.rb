@@ -89,6 +89,7 @@ class HardenServer
       set -e
       export DEBIAN_FRONTEND=noninteractive
       sudo apt-get install -y -qq ufw fail2ban >/dev/null 2>&1 || true
+      #{@gate.strip.gsub("\n", "\n      ")}
       # THE PORT THIS SERVER ACTUALLY USES, not just the OpenSSH profile. That
       # profile only covers 22, so enabling UFW on a box that listens on a custom
       # port cuts every subsequent connection — including the identity verification
