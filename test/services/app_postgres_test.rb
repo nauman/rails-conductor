@@ -171,4 +171,33 @@ class AppPostgresTest < ActiveSupport::TestCase
 
     assert_equal [ "DROP DATABASE IF EXISTS shop_production_cache", "DROP DATABASE IF EXISTS shop_production", "DROP ROLE IF EXISTS shop" ], ssh.commands
   end
+
+  test "a warning from the server's shell is not an answer" do
+    said = "bash: warning: setlocale: LC_ALL: cannot change locale\n"
+    ssh = Struct.new(:output) { def execute(_) = nil }
+    backup = DatabaseBackup.new(Backup.new(organization: @org, app: @app, server: @server))
+
+    assert_nil backup.send(:running_container, ssh.new(said), [ "app-1-db" ])
+    assert_equal "app-1-db", backup.send(:running_container, ssh.new("#{said}0a1b2c3d4e5f\n"), [ "app-1-db" ])
+    assert_equal "7369", backup.send(:last_line, ssh.new("#{said}7369\n"))
+  end
+
+  test "a run that fails after the dump leaves no copy of the database on the server" do
+    set_up
+    ran = []
+    ssh = Object.new
+    ssh.define_singleton_method(:error) { nil }
+    ssh.define_singleton_method(:output) { "4096" }
+    ssh.define_singleton_method(:execute) { |command| ran << command }
+    ssh.define_singleton_method(:execute_with_status) do |command|
+      ran << command
+      { success: !command.include?("s3 cp"), output: "", stdout: "", stderr: "no route" }
+    end
+    credential = @org.credentials.create!(name: "store", provider: "aws", api_key: "k", api_secret: "s", endpoint: "http://127.0.0.1:9000")
+    backup = @app.backups.create!(organization: @org, server: @server, provider: "minio", bucket_name: "dumps", credential: credential)
+
+    assert_not DatabaseBackup.new(backup, ssh: ssh).run!
+    assert_match(/no route/, backup.runs.last.error_message)
+    assert_match(%r{\Arm -f /tmp/shop_shop_\S+\.sql\.gz\z}, ran.last)
+  end
 end

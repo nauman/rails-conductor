@@ -89,6 +89,7 @@ class DatabaseBackup
                        "pause this backup: conductor_database action=backup_config enabled=false")
     end
     dump_cmd = "bash -o pipefail -c #{esc(pipeline)}"
+    leftover = local_path
     dump = ssh.execute_with_status(dump_cmd)
     unless dump[:success]
       return fail_with("Database dump failed: #{(dump[:stderr].presence || dump[:output]).to_s.strip[0, 200]}")
@@ -96,7 +97,7 @@ class DatabaseBackup
 
     # Get file size
     ssh.execute("stat -f%z #{local_path} 2>/dev/null || stat -c%s #{local_path}")
-    size_bytes = ssh.output.to_s.strip.to_i
+    size_bytes = last_line(ssh).to_i
 
     # Refuse to record an empty/near-empty dump as a success. A failed pg_dump can
     # still leave a ~20-byte gzip (an empty stream), and a real dump — even of an
@@ -119,8 +120,9 @@ class DatabaseBackup
       return fail_with("Upload failed: #{@error}")
     end
 
-    # Cleanup
-    ssh.execute("rm -f #{local_path}")
+    # Cleanup. With no upload the file IS the backup.
+    ssh.execute("rm -f #{local_path}") if uploads_to_object_store?
+    leftover = nil
 
     run.complete!(size_bytes: size_bytes, object_key: filename)
     backup.mark_completed!(size_bytes: size_bytes)
@@ -143,9 +145,18 @@ class DatabaseBackup
     true
   rescue => e
     fail_with("Unexpected error: #{e.message}")
+  ensure
+    # A run that failed after the dump must not leave the database in /tmp.
+    discard(ssh, leftover) if leftover
   end
 
   private
+
+  def discard(ssh, path)
+    ssh.execute("rm -f #{path}")
+  rescue StandardError => e
+    Rails.logger.warn("[backup #{backup.id}] could not remove #{path}: #{e.message}")
+  end
 
   def fail_with(message)
     @error = message
@@ -202,13 +213,13 @@ class DatabaseBackup
     end
     probes.any? do |probe|
       ssh.execute("echo #{probe}")
-      ssh.output.to_s.strip.present?
+      last_line(ssh).match?(CONTAINER_ID)
     end
   end
 
   def live_database_url(ssh, container)
     ssh.execute("docker exec #{container} printenv DATABASE_URL")
-    env_url = ssh.output.to_s.strip
+    env_url = last_line(ssh)
     return env_url if env_url.start_with?("postgres")
 
     ssh.execute("docker exec #{container} #{RAILS_DSN_PROBE}")
@@ -313,9 +324,16 @@ class DatabaseBackup
   def running_container(ssh, names)
     names.find do |name|
       ssh.execute("docker ps -q -f name=^#{esc(name)}$")
-      ssh.output.to_s.strip.present?
+      last_line(ssh).match?(CONTAINER_ID)
     end
   end
+
+  CONTAINER_ID = /\A\S+\z/
+
+  # The answer, without what the server's shell says before it. SshConnection#execute
+  # returns both, and a locale warning read as a size failed good backups ("0 bytes")
+  # and, read as a container, claimed one was running.
+  def last_line(ssh) = ssh.output.to_s.lines.last.to_s.strip
 
   # A shell expression resolving to the app's running container id, or nil for a
   # native app. Kamal containers are per-release (found by label); non-kamal
