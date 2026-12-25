@@ -697,8 +697,6 @@ class App < ApplicationRecord
     DomainRouteJob.perform_later(id)
   end
 
-  # Not through a save: what a server answered must be recorded even for an app whose
-  # other settings no longer validate.
   # A cluster this app can share. Never another app's own Postgres, and one on another
   # server only when the app's server cannot have its own: a container there does not
   # resolve that cluster's name.
@@ -713,6 +711,8 @@ class App < ApplicationRecord
       partial: "apps/database", locals: { app: self, operator: false }
   end
 
+  # Not through a save: what a server answered must be recorded even for an app whose
+  # other settings no longer validate.
   def record_route(status:, detail: nil, **values)
     update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
     broadcast_route

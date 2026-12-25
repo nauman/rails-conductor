@@ -153,9 +153,9 @@ class BackupRestoreVerifier
     names = capture("docker exec #{esc(token)} psql -U postgres -tAc #{esc(sql)}").to_s.split
 
     # A dump of the whole server can hold several. The app's own is the one that has to
-    # be there: its cache coming back proves nothing about its data.
-    expected = backup.app&.dedicated_database(server: @server)
-    expected = nil if expected && expected.companions.empty? && names.exclude?(expected.name)
+    # be there: its cache coming back proves nothing about its data. A dump of one
+    # database names none, and lands in `postgres`.
+    expected = backup.app&.dedicated_database(server: @server) if backup.app&.derived_database_url(server: @server)
     @restored_database = (names.any? && expected&.name) || names.first || "postgres"
   end
 

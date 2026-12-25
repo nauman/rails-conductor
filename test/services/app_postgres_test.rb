@@ -142,6 +142,42 @@ class AppPostgresTest < ActiveSupport::TestCase
     assert_equal cluster, @app.shared_cluster
   end
 
+  # pg_dumpall is content with whatever is there.
+  test "a Postgres that has lost the app's database is not a backup" do
+    set_up
+    asked = Object.new
+    def asked.execute(command) = @command = command
+    def asked.output = @command.include?("docker ps") ? "abc123def456" : ""
+
+    in_a_sandbox do |dir|
+      command = DatabaseBackup.new(@org.backups.create!(provider: "aws_s3", bucket_name: "dumps", app: @app))
+                              .send(:build_dump_command, asked, "#{dir}/dump.gz")
+      { docker: 'shift 2; exec "$@"', pg_dumpall: 'echo "everything of $2"',
+        psql: 'case "$*" in "-U conductor -d $HAS "*) ;; *) echo "database does not exist" >&2; exit 2 ;; esac' }.each do |tool, body|
+        File.write("#{dir}/#{tool}", "#!/bin/sh\n#{body}\n")
+        File.chmod(0o755, "#{dir}/#{tool}")
+      end
+      run = ->(has) { run_shell("bash -o pipefail -c #{Shellwords.escape(command)}", env: { "PATH" => "#{dir}:#{ENV["PATH"]}", "POSTGRES_USER" => "conductor", "HAS" => has }) }
+
+      assert_equal 0, run.("shop_production").last
+      assert_equal "everything of conductor\n", Zlib.gunzip(File.binread("#{dir}/dump.gz"))
+      _, err, status = run.("shop_production_cache")
+      refute_equal 0, status
+      assert_match(/does not exist/, err)
+    end
+  end
+
+  test "an older <slug>-db is not dumped in place of the app's own Postgres that is down" do
+    set_up
+    asked = Object.new
+    def asked.execute(command) = @command = command
+    def asked.output = @command.include?("^shop-db$") ? "abc123def456" : ""
+    command = DatabaseBackup.new(@org.backups.create!(provider: "aws_s3", bucket_name: "dumps", app: @app)).send(:build_dump_command, asked, "/tmp/x.gz")
+
+    assert_no_match(/shop-db/, command)
+    assert_match(%r{pg_dump .*app-#{@app.id}-db:5432/shop_production}, command.delete("\\"))
+  end
+
   test "moving the app makes the same databases on the new server" do
     set_up
     target = @org.servers.create!(name: "target", status: "online", ip_address: "10.0.0.11", ssh_key: @key, ssh_user: "deploy")
@@ -161,7 +197,7 @@ class AppPostgresTest < ActiveSupport::TestCase
 
     command = DatabaseBackup.new(backup).send(:build_dump_command, ssh, "/tmp/x.gz")
 
-    assert_match(/docker exec app-#{@app.id}-db sh -c 'pg_dumpall/, command)
+    assert_match(/docker exec app-#{@app.id}-db sh -c '.*pg_dumpall/, command)
   end
 
   test "deleting the database deletes the ones beside it" do

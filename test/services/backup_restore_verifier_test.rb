@@ -217,11 +217,11 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
 
   # An app's own Postgres holds its cache and queue too. Those coming back proves
   # nothing about the data people would miss.
-  def give_the_app_its_own_postgres
+  def give_the_app_its_own_postgres(companions: Database::RAILS_COMPANIONS)
     cluster = @org.database_clusters.create!(name: "own", kind: "dedicated", container_name: @app.dedicated_db_container_name,
                                              server: @server, admin_username: "conductor", admin_password: "x", port: 5432)
     cluster.databases.create!(organization: @org, app: @app, name: "shop_production", username: "shop",
-                              password: "x", status: "active", companions: Database::RAILS_COMPANIONS)
+                              password: "x", status: "active", companions: companions)
   end
 
   test "it counts the app's main database, not one beside it" do
@@ -233,9 +233,21 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
   end
 
   test "a dump without the main database fails, whatever else came back" do
-    give_the_app_its_own_postgres
-    result, = verify(healthy_responses.merge("pg_database" => "shop_production_cache", "psql -U postgres -d shop_production -tAc" => :fail))
+    [ Database::RAILS_COMPANIONS, [] ].each do |companions|
+      @org.database_clusters.destroy_all
+      give_the_app_its_own_postgres(companions: companions)
+      result, = verify(healthy_responses.merge("pg_database" => "something_else", "psql -U postgres -d shop_production -tAc" => :fail))
 
-    assert_equal "failed", result.status
+      assert_equal "failed", result.status
+    end
+  end
+
+  test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do
+    give_the_app_its_own_postgres
+    @app.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/main", secret: true)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "elsewhere"))
+
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d elsewhere ") }
   end
 end

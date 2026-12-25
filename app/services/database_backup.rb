@@ -261,6 +261,12 @@ class DatabaseBackup
     end
 
     if (db = dedicated_db_container(ssh, app))
+      # pg_dumpall takes what is there, so on its own it would call a server that has
+      # lost the app's database a good backup.
+      main = recorded_database(app)&.name
+      return %(docker exec #{esc(db)} sh -c 'user="${POSTGRES_USER:-postgres}"; ) +
+             %(psql -U "$user" -d "$1" -qAtc "select 1" >/dev/null && pg_dumpall -U "$user"' _ #{esc(main)} | gzip > #{output_path}) if main
+
       return %(docker exec #{esc(db)} sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}"' | gzip > #{output_path})
     end
 
@@ -299,15 +305,19 @@ class DatabaseBackup
   end
 
   # The app's dedicated DB container name if one is actually running on the box,
-  # else nil. The one Conductor recorded when it made it comes first; a <slug>-db is
-  # from before containers were named after the app's id.
+  # else nil. Where Conductor recorded one, it is that or none: a <slug>-db next to it
+  # is an older copy, and a dump of that would hide that the real one is down.
   def dedicated_db_container(ssh, app)
     return nil unless app
 
-    recorded = app.dedicated_database(server: backup.server || app.server)&.database_cluster&.container_name
-    # A URL the operator set says the data is somewhere else.
-    recorded = nil if app.env_variables.exists?(key: "DATABASE_URL")
-    running_container(ssh, [ recorded, "#{app.slug}-db" ].compact.uniq)
+    running_container(ssh, [ recorded_database(app)&.database_cluster&.container_name || "#{app.slug}-db" ])
+  end
+
+  # The database Conductor made for the app, if that is the one it uses: a URL the
+  # operator set says the data is somewhere else.
+  def recorded_database(app)
+    server = backup.server || app.server
+    app.dedicated_database(server: server) if app.derived_database_url(server: server)
   end
 
   # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,
