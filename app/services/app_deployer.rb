@@ -271,7 +271,7 @@ class AppDeployer
     dockerfile = app.dockerfile_path || "Dockerfile"
     tags = [ "-t #{esc(image_ref(release_tag))}" ]
     tags << "-t #{esc("#{app.image_name}:latest")}"
-    unless run("test -f #{esc("#{app_dir}/#{dockerfile}")}")
+    unless run("cd #{esc(app_dir)} && test -f #{esc(dockerfile)}")
       return fail_step("There is no #{dockerfile} in the repository. Conductor builds a docker app from its Dockerfile: " \
                        "add one, or set the app's Dockerfile path.")
     end
