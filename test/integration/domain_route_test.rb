@@ -22,6 +22,15 @@ class DomainRouteRequestTest < ActionDispatch::IntegrationTest
     assert_match "Setting up shop.example.com", response.body
   end
 
+  test "an app that runs with no domain says that nobody can open it" do
+    get app_path(@shop)
+    assert_match "This app has no domain, so nothing outside box can open it.", response.body
+
+    @shop.update_columns(container_id: nil)
+    get app_path(@shop)
+    assert_no_match "This app has no domain", response.body
+  end
+
   test "a failed route is explained and can be tried again" do
     @shop.update_columns(domain: "shop.example.com", route_status: "failed", route_detail: "The proxy did not get a healthy answer.")
     get app_path(@shop)

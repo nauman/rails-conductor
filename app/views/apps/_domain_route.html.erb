@@ -17,5 +17,10 @@
         <% end %>
       </div>
     <% end %>
+  <% elsif app.domain.blank? && app.container_id.present? && DomainRoute.handles?(app) %>
+    <%= rui_alert(type: :info) do %>
+      This app has no domain, so nothing outside <%= app.server.name %> can open it.
+      <%= link_to "Set a domain", edit_app_path(app), class: "underline hover:no-underline" %> to put it on the web.
+    <% end %>
   <% end %>
 </div>

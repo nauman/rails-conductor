@@ -190,6 +190,17 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_enqueued_with(job: DomainRouteJob) { DomainRoute.deployed!(@app) }
   end
 
+  test "after a deploy, a domain that does not exist is mentioned and one behind a proxy is not" do
+    @app.update_columns(domain: "shop.example.com")
+    assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, { dns_only: true } ]) { DomainRoute.deployed!(@app) }
+
+    DomainRoute.note_missing_dns(@app, dns: ->(_) { "shop.example.com points to 198.51.100.4, not to this server (192.0.2.9)." })
+    assert_nil @app.reload.route_detail
+    DomainRoute.note_missing_dns(@app, dns: ->(_) { "shop.example.com has no DNS record yet. Add an A record that points to 192.0.2.9." })
+    assert_match(/no DNS record yet/, @app.reload.route_detail)
+    assert_equal "live", @app.route_status
+  end
+
   test "the DNS hint says what to change" do
     @app.domain = "shop.example.com"
     dns = Struct.new(:found) { def getaddresses(_) = found }
