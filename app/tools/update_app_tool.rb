@@ -63,6 +63,10 @@ class UpdateAppTool
       return Result.fail("Invalid deploy_method: #{attrs['deploy_method']} (use docker, native, or kamal)")
     end
 
+    if attrs["deploy_method"] == "kamal" && !app.kamal? && !app.control_plane_permitted?
+      return Result.fail(App::KAMAL_UNAVAILABLE)
+    end
+
     # Form fields route through the choke point (ADR 0004) so a box move or a
     # deploy-method switch records a revision instead of being refused.
     unless AppFormChange.update(app, attrs, user: @user, reason: "updated via MCP")

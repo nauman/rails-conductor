@@ -4,6 +4,8 @@ class App < ApplicationRecord
   STATUSES = %w[running stopped deploying failed].freeze
   CONTAINER_STATUSES = %w[unknown running exited dead restarting paused].freeze
   DEPLOY_METHODS = %w[docker native kamal].freeze
+  KAMAL_UNAVAILABLE = "Kamal deploys are not available to this organization: Kamal runs the repository's own code on " \
+                      "Conductor's host. Use docker, which builds on the app's server.".freeze
   # App-transfer spec 26 — the two per-app DB axes. Mode is isolation (shared
   # cluster vs dedicated container); placement is locality (the app's own box vs
   # a DB-dedicated host). Both are orthogonal and convertible live.
