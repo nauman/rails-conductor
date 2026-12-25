@@ -6,9 +6,10 @@ class DomainRouteJob < ApplicationJob
   RETRY_IN = 20.seconds
   MAX_TRIES = 180 # an hour of deploys
 
-  def perform(app_id, tries = 0)
+  def perform(app_id, tries = 0, dns_only: false)
     app = App.find_by(id: app_id)
     return unless app
+    return DomainRoute.note_missing_dns(app) if dns_only
 
     result = DomainRoute.new(app).call
     return unless result.busy?
