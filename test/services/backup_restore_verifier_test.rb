@@ -217,11 +217,11 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
 
   # An app's own Postgres holds its cache and queue too. Those coming back proves
   # nothing about the data people would miss.
-  def give_the_app_its_own_postgres(companions: Database::RAILS_COMPANIONS)
+  def give_the_app_its_own_postgres(companions: Database::RAILS_COMPANIONS, made: 1.day.ago)
     cluster = @org.database_clusters.create!(name: "own", kind: "dedicated", container_name: @app.dedicated_db_container_name,
                                              server: @server, admin_username: "conductor", admin_password: "x", port: 5432)
     cluster.databases.create!(organization: @org, app: @app, name: "shop_production", username: "shop",
-                              password: "x", status: "active", companions: companions)
+                              password: "x", status: "active", companions: companions, created_at: made)
   end
 
   test "it counts the app's main database, not one beside it" do
@@ -240,6 +240,14 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
 
       assert_equal "failed", result.status
     end
+  end
+
+  test "a dump from before the app got this database is judged by what it holds" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "earlier"))
+
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d earlier ") }
   end
 
   test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do
