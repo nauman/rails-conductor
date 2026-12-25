@@ -19,10 +19,16 @@ class Edge
       @service = service
     end
 
-    def publish(domain:, upstream:)
+    # One route as the proxy lists it.
+    Route = Struct.new(:service, :hosts, :targets, keyword_init: true)
+
+    # health_check_path: the proxy moves traffic only to a target that answers 200
+    # there. Its own default is /up, which only a Rails app is sure to have.
+    def publish(domain:, upstream:, health_check_path: nil)
       svc = service_for(domain)
+      check = " --health-check-path #{esc(health_check_path)}" if health_check_path.present?
       run!("docker exec #{PROXY_CONTAINER} kamal-proxy deploy #{esc(svc)} " \
-           "--host #{esc(domain)} --target #{esc(upstream)} --tls", "publish #{domain}")
+           "--host #{esc(domain)} --target #{esc(upstream)} --tls#{check}", "publish #{domain}")
       { edge: "kamal_proxy", domain: domain, upstream: upstream, service: svc, applied_by: "kamal-proxy" }
     end
 
@@ -30,6 +36,27 @@ class Edge
       svc = service_for(domain)
       run!("docker exec #{PROXY_CONTAINER} kamal-proxy remove #{esc(svc)}", "unpublish #{domain}")
       { edge: "kamal_proxy", domain: domain, service: svc, applied_by: "kamal-proxy" }
+    end
+
+    # The route that serves this hostname now, or nil. Raises when the proxy cannot be
+    # asked: "no route" and "no answer" lead to opposite decisions.
+    def route_for(domain)
+      res = @ssh.execute_with_status("docker exec #{PROXY_CONTAINER} kamal-proxy ls 2>/dev/null")
+      raise Error, "could not read the current routes from kamal-proxy" unless res[:success]
+
+      wanted = domain.to_s.downcase
+      res[:output].to_s.gsub(/\e\[[0-9;]*m/, "").lines.each do |line|
+        next if line.match?(/\bService\b/i) && line.match?(/\bTarget\b/i) # header
+
+        # Newer versions have a Path column between the host and the target.
+        service, hosts, *rest = line.strip.split(/\s+/)
+        hosts = hosts.to_s.downcase.split(",")
+        next unless hosts.include?(wanted)
+
+        target = rest.find { |field| !field.start_with?("/") }
+        return Route.new(service: service, hosts: hosts, targets: target.to_s.split(","))
+      end
+      nil
     end
 
     private

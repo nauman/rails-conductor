@@ -53,6 +53,7 @@
         <span class="block mt-0.5 text-2xs">Runtime state below is the last thing we could read, not necessarily what's true now.</span>
       <% end %>
     <% end %>
+    <%= render "domain_route", app: @app %>
     <% if @app.monitorable? %>
       <%= render "site_monitor", app: @app %>
     <% end %>

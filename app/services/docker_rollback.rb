@@ -166,7 +166,8 @@ class DockerRollback
     app.update!(container_id: container)
 
     if app.server.edge_type == "kamal_proxy"
-      Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}")
+      Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}",
+                                              health_check_path: app.health_check_path)
     else
       # The rolled-back container binds the app's own port again, so Caddy points
       # back at the stable loopback address.

@@ -21,7 +21,7 @@ Register a server  →  Prepare it  →  Add an app  →  Connect GitHub  →  D
 5. **[Connect GitHub](connect-github).** So Conductor can clone private repos.
 6. **Set env vars.** `SECRET_KEY_BASE`, `DATABASE_URL`, API keys — managed per app in Conductor.
 7. **[Deploy](deploy-an-app).** From the UI or an agent (an MCP endpoint any agent can drive).
-8. **Point a domain.** Conductor manages routing + TLS (Let's Encrypt) via the shared proxy.
+8. **Point a domain.** Add a DNS A record that points to the server, and set the domain on the app. On a prepared server that is all: Conductor makes the route within seconds, without a deploy, and the proxy gets the Let's Encrypt certificate on the first HTTPS visit. The app's page says if the DNS record is missing or if the app did not answer its health check. An agent does it with `conductor_app action=update domain=…`.
 
 ## Topologies
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -102,6 +102,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.string "repository_url"
     t.datetime "residue_checked_at"
     t.jsonb "residue_findings", default: [], null: false
+    t.datetime "route_checked_at"
+    t.text "route_detail"
+    t.string "route_status"
+    t.string "routed_domain"
     t.boolean "seed_on_next_deploy", default: false, null: false
     t.boolean "seeds_needed", default: true, null: false
     t.boolean "self_describing", default: false, null: false

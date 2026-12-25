@@ -959,15 +959,18 @@ class AppDeployer
     # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
     # talks to its Admin API. Only pass what the chosen edge accepts.
     edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
+    # Only kamal-proxy checks a target before it uses it.
+    checks = proxy_targets_container? ? { health_check_path: app.health_check_path } : {}
     domains = [ app.domain ]
     if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
       domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
     end
     domains.compact_blank.uniq.each do |domain|
       log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream)
+      result = edge.publish(domain: domain, upstream: upstream, **checks)
       log "Edge published (#{result[:service] || result[:route_id]})"
     end
+    DomainRoute.deployed!(app)
     true
   # Any edge failure, not just the two typed ones — reaching the outer rescue
   # would skip compensation and strand both the candidate and a database row

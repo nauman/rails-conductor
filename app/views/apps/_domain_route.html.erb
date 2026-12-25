@@ -1,0 +1,21 @@
+<%# Whether the app's domain reaches it. Replaced live by App#record_route, so it uses no
+    controller state. Always renders its element, or there is nothing to replace. %>
+<div id="<%= dom_id(app, :route) %>">
+  <% if app.domain.present? && app.route_status.present? && DomainRoute.handles?(app) %>
+    <% type, text = {
+         "pending" => [ :info, "Setting up #{app.domain}…" ],
+         "waiting" => [ :info, app.route_detail ],
+         "failed"  => [ :danger, "#{app.domain} was not set up. #{app.route_detail}" ],
+         "live"    => [ (app.route_detail ? :warning : :success),
+                        app.route_detail || "#{app.domain} goes to this app. The first visit over HTTPS gets its certificate, which takes a few seconds." ]
+       }[app.route_status] %>
+    <%= rui_alert(type: type) do %>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <span><%= text %></span>
+        <% if app.route_status == "failed" || (app.route_status == "live" && app.route_detail) %>
+          <%= rui_button_to("Check again", route_domain_app_path(app), method: :post, variant: :outline, size: :sm, color: :slate) %>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>
