@@ -122,6 +122,7 @@ class HardenServer
       # CIDRs are accepted, not just bare addresses.
       sudo mkdir -p /etc/fail2ban/jail.d
       printf '[DEFAULT]\\nignoreip = 127.0.0.1/8 ::1 %s #{self.class.operator_allowlist}\\n\\n[sshd]\\nbantime = 1h\\n' "$client_ip" | sudo tee /etc/fail2ban/jail.d/00-conductor-allowlist.local >/dev/null
+      #{@gate.strip.gsub("\n", "\n      ")}
       sudo ufw --force enable >/dev/null
       sudo systemctl enable fail2ban >/dev/null 2>&1 || true
       sudo systemctl restart fail2ban >/dev/null 2>&1 || sudo systemctl start fail2ban >/dev/null 2>&1 || true
@@ -164,7 +165,8 @@ class HardenServer
   BASH
 
   # on_step: called with each step as it finishes, for a caller that shows progress.
-  # gate: shell put in front of the two steps that can shut a login out (SshWayBack).
+  # gate: shell put directly in front of the two changes that can shut a login out
+  # (SshWayBack).
   def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, gate: "")
     @server        = server
     @provided_root = root_ssh                                                # tests inject the privileged seam
@@ -188,7 +190,7 @@ class HardenServer
     # broad grant provisioning laid down for bootstrapping.
     run_root("grant_sudo_wrappers", ServerSudo.grant_command(@server, user: DEPLOY_USER)) or return failed_result
 
-    run_root("firewall", @gate + firewall_script) or return failed_result
+    run_root("firewall", firewall_script) or return failed_result
     run_root("close_db",  CLOSE_DB)  or return failed_result
 
     # CONDUCTOR'S OWN KEY IS *NOT* INSTALLED HERE, deliberately.

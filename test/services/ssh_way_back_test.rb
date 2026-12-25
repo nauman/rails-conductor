@@ -74,7 +74,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       refute host.firewall_on?
       refute host.exist?(SSH_FILE)
       assert_match(/ACCEPT/, host.read(DEFAULTS))
-      assert_match(/systemctl reload ssh/, host.read("calls"))
+      assert_match(/systemctl try-reload-or-restart ssh/, host.read("calls"))
       refute host.exist?(host.state)
       refute host.exist?(SshWayBack::UNIT_FILE)
     end
@@ -172,5 +172,60 @@ class SshWayBackTest < ActiveSupport::TestCase
       refute_equal 0, status
       assert_match(/could not read the firewall/, err)
     end
+  end
+
+  test "a restore that fails keeps its copies and is tried again" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir, firewall: "active") { |h| h.write(SSH_FILE, "Port 2222\n") }
+      assert_match(/Restart=on-failure/, host.read(SshWayBack::UNIT_FILE))
+      host.harden!
+      host.time_is_up!
+      ufw = host.read("bin/ufw")
+      host.tool "ufw", '[ "$2" != enable ]'
+      refute_equal 0, restore(host).last
+      assert host.exist?("#{host.state}/saved")
+
+      host.write("bin/ufw", ufw)
+      assert_equal 0, restore(host).last
+      assert host.firewall_on?
+      assert_equal "Port 2222\n", host.read(SSH_FILE)
+      refute host.exist?(host.state)
+    end
+  end
+
+  test "copies from an attempt whose clock never started are not used later" do
+    in_a_sandbox do |dir|
+      host = Host.new(dir)
+      works = host.read("bin/systemctl")
+      host.tool "systemctl", '[ "$1" != is-active ]'
+      refute_equal 0, on(host, SshWayBack::ARM).last
+
+      host.write(SSH_FILE, "Port 2222\n")
+      host.write("bin/systemctl", works)
+      on(host, SshWayBack::ARM)
+      host.harden!
+      host.time_is_up!
+      restore(host)
+      assert_equal "Port 2222\n", host.read(SSH_FILE)
+    end
+  end
+
+  # The change is made between the look at the clock and the restore: once more, then.
+  test "a change that slipped in while the server was restoring is undone too" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.time_is_up!
+      host.tool "sleep", "echo 'Status: active' > #{dir}/etc/ufw/firewall"
+      restore(host)
+      refute host.firewall_on?
+    end
+  end
+
+  test "both changes that can shut a login out sit directly behind the gate" do
+    server = Server.new(name: "x", ip_address: "192.0.2.1")
+    script = HardenServer.new(server, gate: SshWayBack::GATE).firewall_script
+    assert_match(/exit 4; }\nsudo ufw --force enable/, script)
+    assert_no_match(/conductor-prepare/, HardenServer.new(server).firewall_script)
+    assert_equal 0, run_shell("sh -n <<'X'\n#{script}\nX").last
   end
 end
