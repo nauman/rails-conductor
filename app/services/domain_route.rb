@@ -34,6 +34,19 @@ class DomainRoute
     return app.route_domain! if app.routed_domain.present? && app.routed_domain != app.domain
 
     app.record_route(status: "live", routed_domain: app.domain)
+    DomainRouteJob.perform_later(app.id, dns_only: true)
+  end
+
+  # After a deploy: does the domain exist at all? One that points somewhere else is not
+  # mentioned here. Behind a proxy that is right, and it would be said on every deploy.
+  def self.note_missing_dns(app, dns: method(:dns_hint))
+    return unless app.route_status == "live" && app.route_detail.nil?
+
+    domain = app.domain
+    hint = dns.call(app)
+    return unless hint&.include?("has no DNS record") && app.reload.domain == domain && app.route_status == "live"
+
+    app.record_route(status: "live", detail: hint)
   end
 
   def initialize(app, ssh: nil, dns: nil)
