@@ -14,7 +14,8 @@ require "resolv"
 #
 # Never during a deploy: the deploy moves the route itself, and pointing it at the
 # container that is on its way out would undo that. #call says :busy, and the job
-# tries again later.
+# tries again later. A deploy or rollback that starts after that look waits with its
+# own route until this one is done (EdgeLock).
 class DomainRoute
   Result = Struct.new(:status, :detail) do
     def ok? = status == :live
@@ -35,6 +36,10 @@ class DomainRoute
 
     app.record_route(status: "live", routed_domain: app.domain)
     DomainRouteJob.perform_later(app.id, dns_only: true)
+  rescue StandardError => e
+    # The traffic has moved already. What is only written down about it must not make
+    # the deploy undo a release that is serving.
+    Rails.logger.warn("[DomainRoute] could not record the route of app #{app.id}: #{e.class}: #{e.message}")
   end
 
   # After a deploy: does the domain exist at all? One that points somewhere else is not
@@ -44,9 +49,11 @@ class DomainRoute
 
     domain = app.domain
     hint = dns.call(app)
-    return unless hint&.include?("has no DNS record") && app.reload.domain == domain && app.route_status == "live"
+    return unless hint&.include?("has no DNS record")
 
-    app.record_route(status: "live", detail: hint)
+    # Only onto the answer it belongs to: another one may have come in meanwhile.
+    noted = App.where(id: app.id, domain: domain, route_status: "live", route_detail: nil).update_all(route_detail: hint)
+    app.reload.broadcast_route if noted == 1
   end
 
   def initialize(app, ssh: nil, dns: nil)
@@ -59,29 +66,10 @@ class DomainRoute
     return record(nil) unless self.class.handles?(@app)
     return Result.new(:busy) if deploying?
 
-    domain = @app.domain.presence
-    previous = @app.routed_domain.presence
-    container = @app.container_id
-    unless domain && serving?
-      withdraw(previous) if previous != domain
-      return record(nil, routed_domain: nil) unless domain
-
-      return record(:waiting, "The app is not running. Its domain starts to work with the next deploy.",
-                    routed_domain: (previous if previous == domain))
-    end
-
-    publish(domain, container)
-    now = App.where(id: @app.id).pick(:domain, :container_id)
-    if now != [ domain, container ] || deploying?
-      # A deploy or another save came in meanwhile, so this is not the last word.
-      # Running again is, and until then no route may be left that nobody recorded.
-      withdraw(domain) if now.first != domain && domain != previous
-      return Result.new(:busy)
-    end
-
-    withdraw(previous) if previous && previous != domain
-    record(:live, @dns.call(@app), routed_domain: domain)
-  rescue Taken => e
+    EdgeLock.hold(@app) { route }
+  rescue EdgeLock::Busy
+    Result.new(:busy)
+  rescue Edge::KamalProxyAdapter::NotAllowed => e
     record(:failed, e.message)
   rescue Edge::KamalProxyAdapter::Error, SshConnection::Refused => e
     record(:failed, explain(e.message))
@@ -106,31 +94,58 @@ class DomainRoute
 
   private
 
-  class Taken < StandardError; end
+  # Holding the lock. A deploy that exists by the time the container was looked at may
+  # have been replacing it, so what was seen then says nothing: that look comes last.
+  def route
+    @app.reload
+    domain = @app.domain.presence
+    previous = @app.routed_domain.presence
+    container = @app.container_id
+    serving = domain && serving?
+    return Result.new(:busy) if deploying?
 
-  def publish(domain, container)
-    raise Taken, "#{domain} is already used by something else on this server, so it was left as it is." unless free_or_mine?(domain)
+    unless serving
+      withdraw(previous) if previous != domain
+      return record(nil, routed_domain: nil) unless domain
 
-    edge.publish(domain: domain, upstream: "#{container}:#{@app.runtime_port}", health_check_path: @app.health_check_path)
+      return record(:waiting, "The app is not running. Its domain starts to work with the next deploy.",
+                    routed_domain: (previous if previous == domain))
+    end
+
+    publish(domain, container)
+    now = App.where(id: @app.id).pick(:domain, :container_id)
+    if now != [ domain, container ] || deploying?
+      # A deploy or another save came in meanwhile, so this is not the last word.
+      # Running again is, and until then no route may be left that nobody recorded.
+      withdraw(domain) if now.first != domain && domain != previous
+      return Result.new(:busy)
+    end
+
+    withdraw(previous) if previous && previous != domain
+    record(:live, @dns.call(@app), routed_domain: domain)
   end
 
-  # A route that serves other hostnames as well stays: taking it away takes them too.
+  def publish(domain, container)
+    own_containers # asked for before the routes are read, not between that and the change
+    edge.publish(domain: domain, upstream: "#{container}:#{@app.runtime_port}",
+                 health_check_path: @app.health_check_path) { |route| route.nil? || only_mine?(route) }
+  end
+
   def withdraw(domain)
     return if domain.nil?
 
-    route = edge.route_for(domain)
-    edge.unpublish(domain: domain) if route && route.hosts.one? && mine?(route)
+    own_containers
+    edge.unpublish(domain: domain) { |route| only_mine?(route) }
   end
 
-  def free_or_mine?(domain)
-    route = edge.route_for(domain)
-    route.nil? || (route.hosts.one? && mine?(route))
-  end
-
-  def mine?(route)
-    route.targets.any? && route.targets.all? do |target|
+  # A route that serves other hostnames as well is left alone: a change to it, or its
+  # end, is a change to theirs too.
+  def only_mine?(route)
+    route.hosts.one? && route.targets.any? && route.targets.all? do |target|
       host = target.split(":").first.to_s
-      own_containers.any? { |own| own == host || (host.length >= 12 && own.start_with?(host)) }
+      # Docker's short form of an id. A name is never shortened, so half of one is
+      # somebody else's.
+      own_containers.any? { |own| own == host || (host.match?(/\A\h{12,}\z/) && own.match?(/\A\h{64}\z/) && own.start_with?(host)) }
     end
   end
 
@@ -161,7 +176,7 @@ class DomainRoute
   end
 
   def explain(message)
-    return message unless message.match?(/healthy|timed? ?out/i)
+    return message unless message.match?(Edge::KamalProxyAdapter::UNHEALTHY)
 
     "The proxy did not get a healthy answer from the app at #{@app.health_check_path.presence || "/up"} " \
       "on port #{@app.runtime_port}. Set the app's health check path to one that answers 200. (#{message})"

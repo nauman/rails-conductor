@@ -172,7 +172,7 @@ class PrepareServer
   def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, progress: nil, after: nil)
     @server = server
     @harden = HardenServer.new(server, root_ssh: root_ssh, deploy_ssh: deploy_ssh, auditor: auditor,
-                               on_step: ->(step) { record(step) }, gate: SshWayBack::GATE)
+                               on_step: ->(step) { record(step) }, guard: SshWayBack.method(:guard))
     @deploy_ssh = deploy_ssh
     @progress = progress
     @after = after || -> { refresh_what_conductor_knows }

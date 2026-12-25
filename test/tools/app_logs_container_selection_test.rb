@@ -27,6 +27,7 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
         #!/bin/sh
         if [ "$1" = "ps" ]; then
           case "$*" in
+            *"label=conductor."*) ;;
             *"label=role="*)
               #{labelled ? 'role=$(printf "%s" "$*" | sed -n "s/.*label=role=\\\\([a-z]*\\\\).*/\\\\1/p"); printf "%s\\\\n" "#{listing}" | grep -- "-$role$" || true' : 'true'}
               ;;
@@ -136,7 +137,7 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
         #!/bin/sh
         case "$*" in
           *label=role=*) ;;
-          *label=service=#{@app.resource_key}) echo #{name} ;;
+          *"label=service=#{@app.resource_key} "*) echo #{name} ;;
           ps*label=*) ;;
           ps*) printf 'acme-other-app\\n#{name}\\n' ;;
           logs*) echo "2026-01-01T00:00:00Z hello from node" ;;
@@ -149,6 +150,41 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
 
       out, = run_shell("PATH=#{dir}/bin:$PATH sh -c #{Shellwords.escape(render(role: "queue"))}")
       assert_match(/NO_MATCH/, out, "a role that was asked for is never answered with another container")
+    end
+  end
+  # Kamal labels its containers with the slug, and Conductor with app-<id>. Both live in
+  # service=, and a slug may be anything.
+  test "an app whose slug looks like another app's key gets its own logs, both ways round" do
+    other = @org.apps.create!(name: "Other", server: @server, deploy_method: "docker")
+    kamal_named_like_it = [ "#{other.resource_key}-web-abc", { "service" => other.resource_key, "role" => "web" } ]
+    deployed = [ "#{other.resource_key}-r1-abc", { "service" => other.resource_key, "role" => "web", "conductor.infra_revision" => "1" } ]
+
+    assert_equal deployed.first, chosen_for(other, [ kamal_named_like_it, deployed ])
+    assert_nil chosen_for(other, [ kamal_named_like_it ].map { |name, labels| [ "x-#{name}", labels ] })
+    [ other.resource_key, "app" ].each do |slug|
+      @app.update_columns(slug: slug)
+      assert_nil chosen_for(@app, [ deployed ]), slug
+    end
+    assert_equal "app-web", chosen_for(@app, [ deployed, [ "app-web", {} ] ])
+  end
+
+  # The container the rendered shell reads, on a host with these [name, labels].
+  def chosen_for(app, containers)
+    in_a_sandbox do |dir|
+      File.write("#{dir}/docker", <<~SH)
+        #!#{RbConfig.ruby}
+        containers = #{containers.inspect}
+        exit if ARGV[0] == "logs"
+        ARGV.each_cons(2).select { |flag, _| flag == "--filter" }.each do |_, filter|
+          key, value = filter.delete_prefix("label=").split("=", 2)
+          containers.select! { |_, labels| value ? labels[key] == value : labels.key?(key) }
+        end
+        puts containers.map(&:first)
+      SH
+      File.chmod(0o755, "#{dir}/docker")
+      shell = AppLogsTool.new(user: User.first).send(:command_for, app, 5)
+      out, = run_shell("PATH=#{dir}:$PATH sh -c #{Shellwords.escape(shell)}")
+      out.include?(AppLogsTool::NO_CONTAINER) || out.include?(AppLogsTool::NO_MATCH) ? nil : out.lines.first&.strip
     end
   end
 end

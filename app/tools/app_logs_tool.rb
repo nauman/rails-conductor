@@ -11,6 +11,7 @@ class AppLogsTool
 
   DEFAULT_TAIL = 200
   MAX_TAIL = 2000
+  DEPLOYED = "conductor.infra_revision".freeze
 
   def initialize(user:, runner: nil, kamal_ops: nil)
     @user = user
@@ -159,11 +160,14 @@ class AppLogsTool
     wanted = role.presence
     <<~SH.strip
       # A docker deploy labels its container with the app's stable key (ADR 0004), and
-      # it is the only container of the app, so it needs no role in its name.
-      OWN=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(app.resource_key)})
+      # it is the only container of the app, so it needs no role in its name. The second
+      # label is on every container Conductor deploys and on no other: an app whose slug
+      # looks like a key (app-12), or like the start of one (app), is not that app.
+      OWN=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(app.resource_key)} --filter label=#{DEPLOYED})
       ALL=$OWN
-      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)})
-      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]')
+      OTHERS=$(docker ps --format '{{.Names}}' --filter label=#{DEPLOYED})
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)} | grep -vxF "$OTHERS")
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]' | grep -vxF "$OTHERS")
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       # A container kamal replaced during a failed or superseded boot can still be
       # RUNNING, and tailing one is reading a release nobody is served. Drop them

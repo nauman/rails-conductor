@@ -68,6 +68,28 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/retained releases/i, @deployment.reload.log.to_s)
   end
 
+  test "stops nothing while another change to the app's route will not end" do
+    ssh = FakeSsh.new
+    EdgeLock.stub(:hold, ->(*, **) { raise EdgeLock::Busy, "another change is still running" }) do
+      assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    end
+    assert_empty ssh.commands.grep(/docker (stop|rm|run)/)
+    assert_match(/Nothing was stopped/, @deployment.reload.log.to_s)
+  end
+
+  # The older release may not have the path the app is checked at today.
+  test "an older release that only answers at /up is routed all the same" do
+    @app.update!(health_check_path: "/healthz")
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      next super(cmd) unless cmd.include?("--health-check-path")
+      @commands << cmd
+      { success: false, output: "", stderr: "Error: target failed to become healthy within configured timeout (30s)" }
+    end
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    assert_equal 2, ssh.commands.grep(/kamal-proxy deploy/).size
+  end
+
   test "repoints a container-targeting edge at the rolled-back container" do
     ssh = FakeSsh.new
 
@@ -217,5 +239,4 @@ class DockerRollbackTest < ActiveSupport::TestCase
 
     assert_nothing_raised { r.rollback!("abc1234") }
   end
-
 end

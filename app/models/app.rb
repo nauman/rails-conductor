@@ -641,12 +641,12 @@ class App < ApplicationRecord
   # and "alfaaz-rails" are the same stored value rather than one valid and one not.
   normalizes :app_root, with: ->(value) { value.to_s.strip.gsub(%r{\A/+|/+\z}, "").presence }
   # What people paste is often a whole address.
-  normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").delete_suffix(".").presence }
+  normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").sub(/:(80|443)\z/, "").delete_suffix(".").presence }
   DOMAIN_LABEL = /[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?/
   validates :domain, format: { with: /\A(\*\.)?#{DOMAIN_LABEL}(\.#{DOMAIN_LABEL})*\z/, message: "must be a hostname, such as shop.example.com" },
-            allow_blank: true, if: :domain_changed?
+            allow_blank: true, if: :new_domain?
   # The web proxy sends a hostname to one app. A second one would take it over.
-  validate :domain_is_free_on_this_server, if: :domain_changed?
+  validate :domain_is_free_on_this_server, if: :new_domain?
   validates :health_check_path, format: { with: %r{\A/[\w.\-/]*\z}, message: "must be a path starting with /" },
             allow_blank: true
   validates :database_mode, inclusion: { in: DATABASE_MODES }
@@ -715,8 +715,18 @@ class App < ApplicationRecord
 
   def record_route(status:, detail: nil, **values)
     update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
+    broadcast_route
+  end
+
+  def broadcast_route
     broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
       partial: "apps/domain_route", locals: { app: self }
+  end
+
+  # A form sends every field. One saved before the rules above comes back tidied up,
+  # which is no new domain, and must not stop the rest of the form.
+  def new_domain?
+    domain_changed? && domain != self.class.normalize_value_for(:domain, domain_in_database)
   end
 
   def remember_routed_domain
