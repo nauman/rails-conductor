@@ -29,7 +29,8 @@ class DomainRouteTest < ActiveSupport::TestCase
         return bad("no such container") if list_fails
         on_list&.call
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
-      when /docker ps -a/ then ok("#{FULL_ID} app-1-r1-abc\n")
+      when /docker ps -a -q/ then ok("#{FULL_ID}\n#{"f" * 64}\n")
+      when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
       when /docker inspect/
         on_inspect&.call
         ok(running ? "true\n" : "false\n")
@@ -119,6 +120,23 @@ class DomainRouteTest < ActiveSupport::TestCase
     route(box)
     assert_empty box.routes
     assert_equal [ nil, nil ], @app.reload.values_at(:route_status, :routed_domain)
+  end
+
+  # The deploy came before the route job: it routed the new domain only, and removed the
+  # container that the old one still points at.
+  test "an old domain whose container a deploy has removed is taken away, a stopped one of others is not" do
+    @app.update!(domain: "old.example.com")
+    @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com")
+    box = Box.new("old.example.com" => [ "old-example-com", "0123456789ab:3000" ])
+    assert route(box).ok?
+    assert_equal [ "new.example.com" ], box.routes.keys
+
+    [ "ffffffffffff:80", "blog-web:80" ].each do |target|
+      @app.update_columns(routed_domain: "old.example.com")
+      others = Box.new("old.example.com" => [ "blog", target ])
+      route(others)
+      assert_includes others.routes.keys, "old.example.com", target
+    end
   end
 
   test "a hostname that something else serves is never taken over or taken away" do

@@ -983,9 +983,17 @@ class AppDeployer
     domains.compact_blank.uniq.each do |domain|
       log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
       result = edge.publish(domain: domain, upstream: upstream, **checks)
-      log "Edge published (#{result[:service] || result[:route_id]})"
+      note "Edge published (#{result[:service] || result[:route_id]})"
     end
     DomainRoute.deployed!(app)
+  end
+
+  # Said after traffic has moved, when an error would undo the cutover and remove the
+  # container that is serving.
+  def note(message)
+    log message
+  rescue StandardError => e
+    Rails.logger.warn("[Deploy:#{app.slug}] could not log #{message.inspect}: #{e.class}: #{e.message}")
   end
 
   # Undo what a half-finished cutover changed. The old container is still serving
