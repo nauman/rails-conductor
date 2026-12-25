@@ -37,6 +37,8 @@ class CreateAppTool
     org, error = resolve_organization(input)
     return Result.fail(error) if error
 
+    return Result.fail(App::KAMAL_UNAVAILABLE) if input['deploy_method'] == 'kamal' && !org.control_plane_execution_allowed?
+
     server =
       if input['server_id'].present?
         org.servers.find_by(id: input['server_id'])

@@ -57,6 +57,22 @@ class AppTypeRequestTest < ActionDispatch::IntegrationTest
     assert_equal [ "/ok", true ], changed.value.values_at(:health_check_path, :migrates)
   end
 
+  test "an agent that asks for Kamal anyway is told why not, and nothing is created" do
+    given = { "name" => "k", "deploy_method" => "kamal", "repository_url" => "https://github.com/x/y.git" }
+    refused = CreateAppTool.new(user: @customer).call(given)
+    assert_not refused.success?
+    assert_match(/Kamal .*not available.* Use docker/, refused.error)
+    assert_empty @outside.apps.reload
+    assert CreateAppTool.new(user: @operator).call(given).success?
+
+    app = @outside.apps.create!(name: "d", deploy_method: "docker")
+    assert_not UpdateAppTool.new(user: @customer).call("app_id" => app.id, "deploy_method" => "kamal").success?
+    assert app.reload.docker?
+
+    own = @outside.apps.create!(name: "own-ci", deploy_method: "kamal")
+    assert UpdateAppTool.new(user: @customer).call("app_id" => own.id, "deploy_method" => "kamal", "notes" => "n").success?
+  end
+
   test "an agent is offered only what its organization can use" do
     offered = ->(org) { ToolRegistry.definitions_for(org).find { |d| d[:name] == "conductor_app" }[:input_schema][:properties] }
     assert_equal %w[docker native], offered.(@outside)[:deploy_method][:enum]
