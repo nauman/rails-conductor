@@ -35,7 +35,10 @@ module EgressGuard
       raise Refused, "#{host} resolves to a non-public address (#{ip})" if blocked?(ip)
       raise Refused, "#{host} resolves to an address Conductor reserves" if reserved?(ip, organization)
     end
-    parsed.first.to_s
+    # The caller dials ONE address, so there is no falling back from a family this
+    # host cannot route. A container rarely has IPv6 and a resolver often lists it
+    # first, which read as "down" for every healthy dual-stack site. IPv4 if any.
+    (parsed.find(&:ipv4?) || parsed.first).to_s
   rescue IPAddr::InvalidAddressError
     raise Refused, "#{host} is not a valid address"
   end

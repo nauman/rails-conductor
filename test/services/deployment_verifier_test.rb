@@ -14,7 +14,7 @@ class DeploymentVerifierTest < ActiveSupport::TestCase
     attr_reader :urls
     def initialize(*codes) = (@codes = codes; @urls = [])
 
-    def get(uri)
+    def get(uri, address: nil)
       @urls << uri.to_s
       @codes.shift || @codes_last || 200
     end
@@ -167,14 +167,135 @@ class DeploymentVerifierTest < ActiveSupport::TestCase
     assert_equal "succeeded", d.reload.status
   end
 
+  # ---- egress (plan 02 § 5.4) ------------------------------------------------
+  #
+  # The check runs FROM the control plane against a domain the org typed. A tenant
+  # app with the domain 127.0.0.1 made Conductor dial itself and saved the answer
+  # on the deployment. These drive the real Http, so what they assert is the socket.
+
+  # A one-shot HTTP server on loopback that records the request it was sent.
+  def with_loopback_server(response)
+    server = TCPServer.new("127.0.0.1", 0)
+    requests = Queue.new
+    thread = Thread.new do
+      loop do
+        socket = server.accept
+        head = +""
+        while (line = socket.gets) && line != "\r\n"
+          head << line
+        end
+        requests << head
+        socket.write(response)
+        socket.close
+      end
+    rescue IOError, Errno::EBADF
+      nil
+    end
+    yield server.addr[1], requests
+  ensure
+    server&.close
+    thread&.join(2)
+  end
+
+  def tenant_app!(domain)
+    _user, org = signed_up_tenant
+    server = org.servers.create!(name: "web-1", ip_address: "8.8.8.8", status: "online")
+    @app = org.apps.create!(name: "T", slug: "tenant-t", server: server, deploy_method: "docker", domain: domain)
+    @deployment = @app.deployments.create!(status: "succeeded", commit_sha: "abc1234def5678")
+  end
+
+  # Only the resolver's answer and the dial are stubbed; EgressGuard is the real one.
+  def dialled(answers)
+    dials = []
+    opener = ->(address, port, *) { dials << [ address, port ]; raise Errno::ECONNREFUSED, "stub" }
+    answers = answers.dup
+    EgressGuard.stub(:system_resolve, ->(_) { answers.size > 1 ? answers.shift : answers.first }) do
+      TCPSocket.stub(:open, opener) { verify(http: DeploymentVerifier::Http.new) }
+    end
+    dials
+  end
+
+  test "a tenant domain that is or resolves to a private address is never dialled" do
+    tenant_app!("app.example.com")
+    { "127.0.0.1" => [ [] ], "rebind.example.com" => [ %w[169.254.169.254] ],
+      "mixed.example.com" => [ %w[8.8.8.8 10.0.0.5] ] }.each do |domain, answers|
+      @app.update_columns(domain: domain)
+      assert_empty dialled(answers), domain
+      assert_equal "unknown", check("health")["status"], domain
+      assert_match(/not checked/, check("health")["detail"])
+    end
+  end
+
+  test "a tenant check dials the address that was checked, and re-checks it on every attempt" do
+    tenant_app!("flip.example.com")
+
+    assert_equal [ [ "8.8.8.8", 443 ] ], dialled([ %w[8.8.8.8], %w[127.0.0.1] ]),
+                 "the second attempt resolved to loopback and must be refused, not dialled"
+    assert_equal "unknown", check("health")["status"]
+  end
+
+  test "a pinned request keeps the hostname for the Host header, and a redirect is not followed" do
+    with_loopback_server("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n") do |port, requests|
+      code = DeploymentVerifier::Http.new.get(URI("http://app.example.com:#{port}/up"), address: "127.0.0.1")
+
+      assert_equal 302, code
+      assert_match(/^Host: app\.example\.com:#{port}/i, requests.pop)
+      assert_empty requests
+    end
+  end
+
+  test "only the status is read, so an endless body cannot hold or fill the worker" do
+    with_loopback_server("HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\nx") do |port, _|
+      assert_equal 200, DeploymentVerifier::Http.new.get(URI("http://app.example.com:#{port}/up"), address: "127.0.0.1")
+    end
+  end
+
+  test "a pinned request ignores an HTTP proxy, which would resolve the name again" do
+    with_loopback_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") do |port, _|
+      old = ENV["http_proxy"]
+      ENV["http_proxy"] = "http://127.0.0.1:1"
+      assert_equal 200, DeploymentVerifier::Http.new.get(URI("http://app.example.com:#{port}/up"), address: "127.0.0.1")
+    ensure
+      ENV["http_proxy"] = old
+    end
+  end
+
+  # The operator's own apps answer on private networks and on loopback behind a
+  # host proxy; the guard is for orgs nobody vetted, and must not touch these.
+  test "a vetted org's app on loopback is still checked" do
+    @app.update_columns(domain: "127.0.0.1")
+
+    dials = []
+    TCPSocket.stub(:open, ->(a, p, *) { dials << [ a, p ]; raise Errno::ECONNREFUSED, "stub" }) do
+      verify(http: DeploymentVerifier::Http.new)
+    end
+
+    assert_equal [ [ "127.0.0.1", 443 ] ], dials.uniq
+    assert_equal "fail", check("health")["status"]
+  end
+
+  # A docker deploy can succeed, and the app be switched to kamal with a registry
+  # of the tenant's choosing, before this delayed job runs.
+  test "a tenant's registry is never asked, whatever deploy method the app has by now" do
+    tenant_app!("app.example.com")
+    @app.update_columns(deploy_method: "kamal")
+    asked = Object.new
+    def asked.check = raise("the registry was asked")
+
+    verify(visibility: asked)
+
+    assert_equal "unknown", check("registry_private")["status"]
+    assert_match(/not asked/, check("registry_private")["detail"])
+  end
+
   # Audit round 2: a verification that passed its start-of-job check, then lost
   # the race to a newer deploy while retrying health, must not write the step.
   test "a verification overtaken mid-run records its result but leaves the step alone" do
     newer = nil
     http = FakeHttp.new(503, 200)
-    http.define_singleton_method(:get) do |uri|
+    http.define_singleton_method(:get) do |uri, address: nil|
       newer ||= @newer_factory.call
-      super(uri)
+      super(uri, address: address)
     end
     app = @app
     http.instance_variable_set(:@newer_factory, -> { app.deployments.create!(status: "succeeded", commit_sha: "fff0000aaaa") })
