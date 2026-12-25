@@ -955,19 +955,12 @@ class AppDeployer
     end
   end
 
+  # How long a route change that is already running is waited for. One takes a minute or
+  # so. A cutover that gives up here has moved nothing yet.
+  EDGE_WAIT = 120
+
   def publish_edge(upstream, incumbent_upstream: nil)
-    # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
-    # talks to its Admin API. Only pass what the chosen edge accepts.
-    edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
-    domains = [ app.domain ]
-    if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
-      domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
-    end
-    domains.compact_blank.uniq.each do |domain|
-      log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream)
-      log "Edge published (#{result[:service] || result[:route_id]})"
-    end
+    EdgeLock.hold(app, wait: EDGE_WAIT) { move_edge(upstream, incumbent_upstream) }
     true
   # Any edge failure, not just the two typed ones — reaching the outer rescue
   # would skip compensation and strand both the candidate and a database row
@@ -975,6 +968,32 @@ class AppDeployer
   rescue StandardError => e
     compensate_failed_cutover
     fail_step("edge republish failed: #{e.message}")
+  end
+
+  def move_edge(upstream, incumbent_upstream)
+    # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
+    # talks to its Admin API. Only pass what the chosen edge accepts.
+    edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
+    # Only kamal-proxy checks a target before it uses it.
+    checks = proxy_targets_container? ? { health_check_path: app.health_check_path } : {}
+    domains = [ app.domain ]
+    if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
+      domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
+    end
+    domains.compact_blank.uniq.each do |domain|
+      log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
+      result = edge.publish(domain: domain, upstream: upstream, **checks)
+      note "Edge published (#{result[:service] || result[:route_id]})"
+    end
+    DomainRoute.deployed!(app)
+  end
+
+  # Said after traffic has moved, when an error would undo the cutover and remove the
+  # container that is serving.
+  def note(message)
+    log message
+  rescue StandardError => e
+    Rails.logger.warn("[Deploy:#{app.slug}] could not log #{message.inspect}: #{e.class}: #{e.message}")
   end
 
   # Undo what a half-finished cutover changed. The old container is still serving

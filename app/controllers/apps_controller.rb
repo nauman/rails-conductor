@@ -8,7 +8,7 @@ class AppsController < ApplicationController
   # Generating a deploy key destroys the existing encrypted private key and
   # stores a new one — a credential write, not app config.
   owner_only :credentials, :generate_deploy_key
-  before_action :set_app, only: [ :show, :edit, :update, :destroy, :deploy, :stop, :restart, :logs, :jobs, :env_vars, :sync_status, :provision_database, :generate_deploy_key, :toggle_auto_deploy, :toggle_deploy_hold, :toggle_seed_on_next_deploy, :deploy_config, :toggle_self_describing, :update_runbook, :check_site, :put_behind_cloudflare, :edge ]
+  before_action :set_app, only: [ :show, :edit, :update, :destroy, :deploy, :stop, :restart, :logs, :jobs, :env_vars, :sync_status, :provision_database, :generate_deploy_key, :toggle_auto_deploy, :toggle_deploy_hold, :toggle_seed_on_next_deploy, :deploy_config, :toggle_self_describing, :update_runbook, :check_site, :put_behind_cloudflare, :route_domain, :edge ]
   # Needs @app loaded to compare against the requested repository.
   before_action :require_repository_capability!, only: :update
 
@@ -136,6 +136,14 @@ class AppsController < ApplicationController
     else
       redirect_to @app, alert: "This app has no public domain to check."
     end
+  end
+
+  # Make the domain's route again: after the DNS record or the app was put right.
+  def route_domain
+    return redirect_to @app, alert: "This app's domain is not routed by Conductor." unless DomainRoute.handles?(@app) && @app.domain.present?
+
+    @app.route_domain!
+    redirect_to @app, notice: "Setting up #{@app.domain}…"
   end
 
   # One-shot seed request: the next deploy runs db:seed + records a SeedApplication,

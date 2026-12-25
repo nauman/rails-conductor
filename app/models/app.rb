@@ -598,6 +598,13 @@ class App < ApplicationRecord
   # Trim whitespace and strip surrounding slashes before validating, so "/alfaaz-rails/"
   # and "alfaaz-rails" are the same stored value rather than one valid and one not.
   normalizes :app_root, with: ->(value) { value.to_s.strip.gsub(%r{\A/+|/+\z}, "").presence }
+  # What people paste is often a whole address.
+  normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").sub(/:(80|443)\z/, "").delete_suffix(".").presence }
+  DOMAIN_LABEL = /[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?/
+  validates :domain, format: { with: /\A(\*\.)?#{DOMAIN_LABEL}(\.#{DOMAIN_LABEL})*\z/, message: "must be a hostname, such as shop.example.com" },
+            allow_blank: true, if: :new_domain?
+  # The web proxy sends a hostname to one app. A second one would take it over.
+  validate :domain_is_free_on_this_server, if: :new_domain?
   validates :health_check_path, format: { with: %r{\A/[\w.\-/]*\z}, message: "must be a path starting with /" },
             allow_blank: true
   validates :database_mode, inclusion: { in: DATABASE_MODES }
@@ -637,6 +644,45 @@ class App < ApplicationRecord
   # sync, anywhere), push a Turbo Stream that replaces the badge on any open page
   # — no polling, no manual refresh. Subscribe with `turbo_stream_from @app`.
   after_update_commit :broadcast_status_badge, if: :status_relevantly_changed?
+
+  # Saving a domain makes its route (DomainRoute). The domain it replaces is kept in
+  # routed_domain until its own route is gone.
+  before_update :remember_routed_domain, if: -> { domain_changed? && DomainRoute.handles?(self) }
+  after_update_commit :route_domain!, if: -> { saved_change_to_domain? && DomainRoute.handles?(self) }
+
+  def route_domain!
+    record_route(status: "pending")
+    DomainRouteJob.perform_later(id)
+  end
+
+  # Not through a save: what a server answered must be recorded even for an app whose
+  # other settings no longer validate.
+  def record_route(status:, detail: nil, **values)
+    update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
+    broadcast_route
+  end
+
+  def broadcast_route
+    broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
+      partial: "apps/domain_route", locals: { app: self }
+  end
+
+  # A form sends every field. One saved before the rules above comes back tidied up,
+  # which is no new domain, and must not stop the rest of the form.
+  def new_domain?
+    domain_changed? && domain != self.class.normalize_value_for(:domain, domain_in_database)
+  end
+
+  def remember_routed_domain
+    self.routed_domain = domain_in_database if routed_domain.blank?
+  end
+
+  def domain_is_free_on_this_server
+    return if domain.blank? || server_id.blank?
+
+    other = App.where(server_id: server_id, domain: domain).where.not(id: id).first
+    errors.add(:domain, "is already used by #{other.name} on this server") if other
+  end
 
   def status_relevantly_changed?
     saved_change_to_status? || saved_change_to_container_status? || saved_change_to_status_check_error?

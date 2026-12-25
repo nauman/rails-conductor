@@ -17,7 +17,7 @@ class UpdateAppTool
         repository_url: { type: 'string',  description: 'Git repository URL' },
         branch:         { type: 'string',  description: 'Deploy branch' },
         app_root:       { type: 'string',  description: 'Monorepo only: path from the repository root to the Rails app (e.g. alfaaz-rails). Blank means the app IS the repo root.' },
-        domain:         { type: 'string',  description: 'Public domain' },
+        domain:         { type: 'string',  description: "Public domain. On a server with kamal-proxy, a running docker app is reachable there over HTTPS shortly after; send the same domain again to retry. `route` in the answer, and app_detail, say how it went." },
         port:           { type: 'integer', description: 'App port' },
         notes:          { type: 'string',  description: 'Free-form deploy notes (surfaced in fleet_status + API)' },
         deploy_hold:    { type: 'boolean', description: 'Hold deploys for this app (deploy preflight blocks). Set true when a coordination thread is owed; set false to clear.' },
@@ -64,6 +64,8 @@ class UpdateAppTool
       return Result.fail(app.errors.full_messages.join(', '))
     end
 
+    app.route_domain! if app.domain.present? && attrs.key?("domain") && !app.saved_change_to_domain? && DomainRoute.handles?(app)
+
     Result.ok({
       id:            app.id,
       app:           app.name,
@@ -71,6 +73,7 @@ class UpdateAppTool
       repository_url: app.repository_url,
       app_root:       app.app_root,
       domain:        app.domain,
+      route:         app.route_status,
       notes:         app.notes,
       migrate_command: app.migrate_command,
       seeds_needed:  app.seeds_needed,

@@ -192,6 +192,7 @@ Rails.application.routes.draw do
       patch :toggle_deploy_hold
       patch :toggle_seed_on_next_deploy
       post :check_site
+      post :route_domain
       post :put_behind_cloudflare
       post :edge
       get :deploy_config
