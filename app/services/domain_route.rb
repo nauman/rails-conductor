@@ -137,11 +137,13 @@ class DomainRoute
     return if domain.nil?
 
     own_containers
-    ids = container_ids
-    edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route, ids)) }
+    edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route)) }
   end
 
-  def dead?(route, ids)
+  # The containers are listed after the routes were read: one that started in between,
+  # with a route of its own, must not look like one that is gone.
+  def dead?(route)
+    ids = container_ids
     route.targets.any? && route.targets.all? do |target|
       host = target.split(":").first.to_s
       host.match?(/\A\h{12,64}\z/) && ids.none? { |id| id.start_with?(host) }
@@ -152,7 +154,8 @@ class DomainRoute
     res = ssh.execute_with_status("docker ps -a -q --no-trunc")
     raise Edge::KamalProxyAdapter::Error, "could not list the server's containers" unless res[:success]
 
-    res[:output].to_s.split
+    # The proxy itself runs in one, so none at all is an answer that got lost.
+    res[:output].to_s.split.presence || raise(Edge::KamalProxyAdapter::Error, "the server's list of containers came back empty")
   end
 
   # A route that serves other hostnames as well is left alone: a change to it, or its
