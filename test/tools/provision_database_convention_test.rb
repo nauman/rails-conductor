@@ -50,4 +50,33 @@ class ProvisionDatabaseConventionTest < ActiveSupport::TestCase
     assert_match(/app_id/, result.error)
     assert_no_match(/blank/i, result.error, "a validation error is not an explanation")
   end
+
+  test "app_id alone uses the shared cluster on the app's server" do
+    result = PostgresClusterClient.stub(:new, FakeSql.new) { ProvisionDatabaseTool.new(user: @user).call("app_id" => @app.id) }
+
+    assert result.success?, result.error
+    assert_equal @cluster, @app.databases.sole.database_cluster
+    assert_includes result.value[:env_set], "DATABASE_URL"
+  end
+
+  test "app_id alone on a server with no cluster starts one, and no answer carries a password" do
+    @cluster.destroy
+    key = SshKey.create!(name: "k", private_key: valid_private_key, organization: @org)
+    @server.update!(ssh_key: key, ssh_user: "deploy", edge_type: "kamal_proxy")
+    tool = ->(extra = {}) { ProvisionDatabaseTool.new(user: @user).call({ "app_id" => @app.id }.merge(extra)) }
+
+    first = tool.call
+    assert_equal "pending", first.value[:status], first.error
+    database = @app.databases.sole
+
+    database.record_setup(status: "error", detail: "no space left on device")
+    assert_match(/no space left on device.*retry=true/, tool.call.error)
+    assert_equal "pending", tool.call("retry" => true).value[:status]
+
+    Database.find_by!(app: @app).record_setup(status: "active")
+    ready = tool.call
+    assert_equal "active", ready.value[:status]
+    assert_includes ready.value[:env_set], "QUEUE_DATABASE_URL"
+    assert_not_includes ready.value.to_json, Database.find_by!(app: @app).password
+  end
 end

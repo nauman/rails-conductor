@@ -17,7 +17,7 @@ class DedicatedDbProvisionerTest < ActiveSupport::TestCase
 
   # Stands in for PostgresClusterClient (the docker-exec SQL layer).
   class FakeSqlClient
-    def create_database(name:, username:, password:)
+    def create_database(name:, username:, password:, **)
       { "name" => name, "username" => username, "action" => "created" }
     end
   end

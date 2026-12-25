@@ -6,9 +6,10 @@
 class VerifyBackupRestoreJob < ApplicationJob
   queue_as :ops
 
-  def perform(backup_id)
+  # requested: someone asked for this one now, so a paused schedule does not matter.
+  def perform(backup_id, requested: false)
     backup = Backup.find_by(id: backup_id)
-    return unless backup&.enabled?
+    return unless backup && (requested || backup.enabled?)
 
     result = BackupRestoreVerifier.new(backup).verify!
     Rails.logger.info("[RestoreVerify:#{backup.id}] #{result.status} — #{result.detail}")
@@ -23,7 +24,9 @@ class VerifyBackupRestoreJob < ApplicationJob
   # means a fleet of ten is fully covered in ten nights and then rotates, and a
   # never-tested backup always goes before a re-check.
   def self.sweep(organization = nil)
-    scope = Backup.enabled.where.not(credential_id: nil)
+    # One with nothing to restore yet is skipped without a date, so it would come first
+    # every night and no other would ever be tested.
+    scope = Backup.enabled.where.not(credential_id: nil).where(id: BackupRun.verifiable.select(:backup_id))
     scope = scope.where(organization: organization) if organization
 
     backup = scope.order(Arel.sql("verified_at ASC NULLS FIRST")).first

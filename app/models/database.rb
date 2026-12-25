@@ -4,6 +4,14 @@ class Database < ApplicationRecord
 
   STATUSES = %w[pending active error].freeze
 
+  # What a new Rails app keeps beside its main database. Each is <name>_<suffix>,
+  # owned by the same role, and reaches the app as <SUFFIX>_DATABASE_URL, which
+  # Rails reads for the database of that name in config/database.yml. An app that
+  # does not name one there never opens it.
+  RAILS_COMPANIONS = %w[cache queue cable].freeze
+  # Longer than fetching the Postgres image and starting it takes.
+  SETUP_STALE = 15.minutes
+
   belongs_to :organization
   belongs_to :database_cluster
   belongs_to :app, optional: true
@@ -12,6 +20,11 @@ class Database < ApplicationRecord
 
   validates :name, :username, presence: true
   validates :status, inclusion: { in: STATUSES }
+  validate { errors.add(:companions, "are not known") if (Array(companions) - RAILS_COMPANIONS).any? }
+
+  def active? = status == "active"
+  def being_set_up? = status == "pending" && updated_at > SETUP_STALE.ago
+  def companion_names = companions.map { |suffix| "#{name}_#{suffix}" }
 
   # Connection URL for the app's deploy config. Host is the cluster's container
   # name (reachable on the shared docker network).
@@ -22,8 +35,31 @@ class Database < ApplicationRecord
   # only counts if it was observed there. Falls back to the app's own network, and
   # to no constraint when there is no app — in which case connect_host answers with
   # whatever it has, which is the conservative container name until an alias exists.
-  def database_url(network: app&.deploy_network)
+  def database_url(network: app&.deploy_network, name: self.name)
     host = database_cluster.connect_host(network: network)
     "postgres://#{username}:#{password}@#{host}:#{database_cluster.port}/#{name}"
+  end
+
+  # Every address the app needs, by the name of its environment variable.
+  def urls(network: app&.deploy_network)
+    companions.each_with_object("DATABASE_URL" => database_url(network: network)) do |suffix, all|
+      all["#{suffix.upcase}_DATABASE_URL"] = database_url(network: network, name: "#{name}_#{suffix}")
+    end
+  end
+
+  # For a database on a shared cluster, whose address is not derived at deploy. One
+  # the app already has stays: it may point at data that is somewhere else.
+  def set_urls_on_app!
+    return [] if app.nil? || app.env_variables.exists?(key: "DATABASE_URL")
+
+    urls.reject { |key, _| app.env_variables.exists?(key: key) }.map do |key, value|
+      app.env_variables.create!(key: key, value: value, secret: true)
+      key
+    end
+  end
+
+  def record_setup(status:, detail: nil)
+    update!(status: status, detail: detail&.truncate(255))
+    app&.broadcast_database
   end
 end

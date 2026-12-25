@@ -1,6 +1,8 @@
 require "test_helper"
 
 class AppDatabaseProvisioningTest < ActionDispatch::IntegrationTest
+  include ActiveJob::TestHelper
+
   def sign_in_as(user)
     user.organizations.update_all(onboarded_at: Time.current)
     ps = Passwordless::Session.create!(authenticatable: user)
@@ -42,5 +44,55 @@ class AppDatabaseProvisioningTest < ActionDispatch::IntegrationTest
       post provision_database_app_path(@target_app)
     end
     assert_redirected_to @target_app
+  end
+
+  test "the app gets the URLs of a database on a shared cluster, and a value it had stays" do
+    fake = Object.new
+    def fake.create_database(**) = { "action" => "created" }
+    PostgresClusterClient.stub(:new, fake) { post provision_database_app_path(@target_app) }
+
+    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL], @target_app.env_variables.pluck(:key).sort
+    assert @target_app.env_variables.all?(&:secret)
+
+    kept = @org.apps.create!(name: "Kept", server: @server, deploy_method: "docker")
+    kept.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/db")
+    PostgresClusterClient.stub(:new, fake) { post provision_database_app_path(kept) }
+    assert_equal [ "postgres://elsewhere/db" ], kept.env_variables.pluck(:value).presence || kept.env_variables.map(&:value)
+  end
+
+  test "with no cluster, the app gets a Postgres of its own and the page follows it" do
+    @cluster.destroy
+    key = SshKey.create!(name: "k", private_key: valid_private_key, organization: @org)
+    @server.update!(ip_address: "10.0.0.9", ssh_key: key, ssh_user: "deploy", edge_type: "kamal_proxy")
+
+    assert_enqueued_with(job: AppPostgresJob) { post provision_database_app_path(@target_app) }
+    follow_redirect!
+    assert_select "#database_app_#{@target_app.id}", /setting up.*Starting Postgres on s1/m
+
+    @target_app.databases.sole.record_setup(status: "error", detail: "no space left on device")
+    get app_path(@target_app)
+    assert_select "#database_app_#{@target_app.id}", /no space left on device/
+    assert_select "#database_app_#{@target_app.id} button", "Try again"
+
+    @target_app.databases.sole.record_setup(status: "active")
+    get app_path(@target_app)
+    assert_select "#database_app_#{@target_app.id}", /The next deploy gives the app DATABASE_URL, CACHE_DATABASE_URL/
+  end
+
+  test "a restore test is one click, once there is a dump" do
+    credential = @org.credentials.create!(name: "store", provider: "aws", api_key: "k", api_secret: "s")
+    backup = @org.backups.create!(provider: "aws_s3", bucket_name: "dumps", credential: credential, server: @server, app: @target_app)
+
+    assert_no_enqueued_jobs(only: VerifyBackupRestoreJob) { post verify_backup_path(backup) }
+    assert_match(/Run it first/, flash[:alert])
+
+    backup.record_dispatch!(trigger: "manual").complete!(size_bytes: 900, object_key: "a/a.sql.gz")
+    assert_enqueued_with(job: VerifyBackupRestoreJob, args: [ backup.id, { requested: true } ]) { post verify_backup_path(backup) }
+
+    backup.begin_run!
+    backup.mark_completed!(size_bytes: 900)
+    backup.record_restore_success!(note: "restored a.sql.gz into a clean postgres: 12 tables")
+    get backup_path(backup)
+    assert_select "body", /12 tables/
   end
 end

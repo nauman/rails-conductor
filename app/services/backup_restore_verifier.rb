@@ -112,9 +112,10 @@ class BackupRestoreVerifier
   end
 
   def scratch_image
-    slug = backup.app&.slug
-    if slug.present?
-      out = capture("docker inspect --format '{{.Config.Image}}' #{esc("#{slug}-db")} 2>/dev/null")
+    app = backup.app
+    recorded = app&.dedicated_database(server: @server)&.database_cluster&.container_name
+    [ recorded, ("#{app.slug}-db" if app) ].compact.uniq.each do |container|
+      out = capture("docker inspect --format '{{.Config.Image}}' #{esc(container)} 2>/dev/null")
       return out.strip if out.to_s.strip.present?
     end
     PostgresContainerClient::DEFAULT_IMAGE
@@ -148,9 +149,14 @@ class BackupRestoreVerifier
     return @restored_database if defined?(@restored_database)
 
     sql = "select datname from pg_database " \
-          "where datname not in ('postgres','template0','template1') limit 1"
-    out = capture("docker exec #{esc(token)} psql -U postgres -tAc #{esc(sql)}")
-    @restored_database = out.to_s.strip.presence || "postgres"
+          "where datname not in ('postgres','template0','template1') order by oid"
+    names = capture("docker exec #{esc(token)} psql -U postgres -tAc #{esc(sql)}").to_s.split
+
+    # A dump of the whole server can hold several. The app's own is the one that has to
+    # be there: its cache coming back proves nothing about its data.
+    expected = backup.app&.dedicated_database(server: @server)
+    expected = nil if expected && expected.companions.empty? && names.exclude?(expected.name)
+    @restored_database = (names.any? && expected&.name) || names.first || "postgres"
   end
 
   def count_tables

@@ -288,10 +288,15 @@ class DatabaseBackup
   end
 
   # The app's dedicated DB container name if one is actually running on the box,
-  # else nil. Named <slug>-db by DedicatedDbProvisioner.
+  # else nil. The one Conductor recorded when it made it comes first; a <slug>-db is
+  # from before containers were named after the app's id.
   def dedicated_db_container(ssh, app)
     return nil unless app
-    running_container(ssh, [ "#{app.slug}-db" ])
+
+    recorded = app.dedicated_database(server: backup.server || app.server)&.database_cluster&.container_name
+    # A URL the operator set says the data is somewhere else.
+    recorded = nil if app.env_variables.exists?(key: "DATABASE_URL")
+    running_container(ssh, [ recorded, "#{app.slug}-db" ].compact.uniq)
   end
 
   # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,

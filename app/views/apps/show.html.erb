@@ -195,34 +195,7 @@
 
     <%# Sidebar — configuration and the facts you set once. %>
     <div class="space-y-5">
-      <%= render layout: "shared/panel",
-            locals: { title: "Database",
-                      tone: (@app.databases.any? { |db| db.status == "error" } ? :danger : :default) } do %>
-        <% if @app.databases.any? %>
-          <% @app.databases.each do |db| %>
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-sm text-ink"><%= db.name %></span>
-              <%= rui_badge(text: db.status, color: db.status == "active" ? :success : db.status == "error" ? :danger : :warning, size: :sm) %>
-            </div>
-            <dl class="mt-3 space-y-2 font-mono text-2xs">
-              <div><dt class="text-faint">Host</dt><dd class="text-body"><%= db.database_cluster.container_name %>:<%= db.database_cluster.port %></dd></div>
-              <div><dt class="text-faint">Role</dt><dd class="text-body"><%= db.username %></dd></div>
-              <div>
-                <dt class="text-faint">DATABASE_URL</dt>
-                <dd class="break-all text-body select-all"><%= current_operator? ? db.database_url : "postgres://•••••@#{db.database_cluster.container_name}/#{db.name}" %></dd>
-              </div>
-            </dl>
-          <% end %>
-        <% else %>
-          <p class="text-sm text-muted">
-            No database yet. Provision one on a registered <%= rui_link("cluster", url: database_clusters_path) %> — role,
-            database and password are created for you.
-          </p>
-          <div class="mt-3">
-            <%= rui_button_to("Provision database", provision_database_app_path(@app), method: :post, variant: :solid, color: :primary, size: :sm) %>
-          </div>
-        <% end %>
-      <% end %>
+      <%= render "database", app: @app, operator: current_operator? %>
 
       <%= render layout: "shared/panel", locals: { title: "Repository" } do %>
         <% if @app.repository_url.present? %>
