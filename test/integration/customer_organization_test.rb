@@ -218,6 +218,30 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     assert_empty shell.runs
   end
 
+  test "an app moved to a customer org while a deploy held it is refused" do
+    invited = Organization.create_for(User.create!(email: "invited@example.com"), name: "Invited")
+    app = app!(invited, deploy_method: "kamal", self_describing: true)
+    held = App.find(app.id).tap(&:organization)
+    App.where(id: app.id).update_all(organization_id: @org.id)
+
+    assert_match(/customer organizations never run/, held.current_control_plane_refusal)
+    assert_equal invited, held.organization, "asking changes nothing on the app in hand"
+  end
+
+  # The check runs when a deploy starts; the deploy can then run for a long time.
+  test "an org cannot be marked while one of its deploys is running" do
+    invited = Organization.create_for(User.create!(email: "invited@example.com"), name: "Invited")
+    deployment = app!(invited).deployments.create!(status: "building")
+
+    error = assert_raises(Organization::SourceChangeRefused) { invited.treat_as_customer!(by: @admin) }
+    assert_match(/deploy/, error.message)
+    assert_nil invited.reload.signup_source
+
+    deployment.update!(status: "succeeded")
+    invited.treat_as_customer!(by: @admin)
+    assert invited.reload.customer?
+  end
+
   # Only a customer org's apps are let off re-checking a venue they already had.
   test "a suspended operator org's control app is refused on every save, as before" do
     org = Organization.create_for(User.create!(email: "team@example.com"), name: "Team")

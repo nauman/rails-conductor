@@ -204,6 +204,11 @@ class Organization < ApplicationRecord
       if users.where(admin: true).exists? || apps.self_managed.exists?
         raise SourceChangeRefused, "#{name} has a platform admin in it, or runs Conductor itself — it is not a customer."
       end
+      # The refusal to run here is asked when a deploy starts, so one that already
+      # started must finish first.
+      if Deployment.in_progress.where(app: apps).exists?
+        raise SourceChangeRefused, "#{name} has a deploy in progress. Try again when it has finished."
+      end
 
       change_source!(CUSTOMER, reason: "marked as a customer", by: by)
     end

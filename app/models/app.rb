@@ -222,10 +222,17 @@ class App < ApplicationRecord
   end
 
   # The same answer read from the database, for the moment something is about to
-  # RUN: a job can hold this app, org loaded, from before an admin changed the org.
+  # RUN: a job can hold this app, org loaded, from before an admin changed either.
+  # The shared lock waits out a change being made right now; a change that comes
+  # later is refused while a deploy is in progress (Organization#treat_as_customer!).
   def current_control_plane_refusal
-    reload_organization if organization_id && persisted?
-    control_plane_refusal
+    return control_plane_refusal unless persisted?
+
+    now = App.find_by(id: id)
+    return "this app no longer exists" if now.nil?
+
+    now.organization = Organization.lock("FOR SHARE").find_by(id: now.organization_id) if now.organization_id
+    now.control_plane_refusal
   end
 
   def adopt_kamal_contract
