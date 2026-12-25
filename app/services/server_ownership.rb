@@ -50,7 +50,12 @@ class ServerOwnership
 
     output = @ssh.with_only_stored_key { |s| s.execute(self.class.probe_command(nonce)) }
     if output.to_s.lines.map(&:strip).include?("#{NONCE_PREFIX}#{nonce}")
-      @server.update!(ownership_verified_at: Time.current)
+      # Only for the address and nonce just asked: either may have changed meanwhile.
+      asked = { ownership_nonce: nonce, ip_address: @server.ip_address, ssh_port: @server.ssh_port }
+      if Server.where(id: @server.id, **asked).update_all(ownership_verified_at: Time.current, updated_at: Time.current).zero?
+        return fail("this server's address changed while it was being checked — check it again")
+      end
+      @server.reload
       Result.new(ok: true, detail: "Verified: Conductor's key for this server is installed.")
     else
       fail(@ssh.error.presence || "Connected, but the verification line is not in ~/.ssh/authorized_keys")

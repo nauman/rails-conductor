@@ -5,8 +5,8 @@ module PrepareServerHelper
     "Check the server" => %w[check],
     "Install the basics" => %w[packages],
     "Install Docker" => %w[docker],
-    "Create the deploy user" => %w[provision verify_deploy_sudo grant_sudo_wrappers],
-    "Turn on the firewall, close root and password logins" => %w[firewall close_db ssh_harden],
+    "Create the deploy user" => %w[guard provision verify_deploy_sudo grant_sudo_wrappers],
+    "Turn on the firewall, close root and password logins" => %w[firewall close_db ssh_harden reached],
     "Start the web proxy" => %w[proxy]
   }.freeze
 

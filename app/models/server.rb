@@ -73,6 +73,14 @@ class Server < ApplicationRecord
     ownership_verified_at.present?
   end
 
+  # The proof was about one address. Point the server somewhere else and it has to
+  # be made again, or a proven server would be a way to any address at all.
+  before_update :forget_ownership_proof, if: -> { (ip_address_changed? || ssh_port_changed?) && !ownership_verified_at_changed? }
+
+  def forget_ownership_proof
+    self.ownership_verified_at = nil
+  end
+
   scope :online, -> { where(status: "online") }
   scope :degraded, -> { where(status: "degraded") }
   scope :offline, -> { where(status: "offline") }

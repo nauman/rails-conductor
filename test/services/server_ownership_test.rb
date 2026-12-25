@@ -59,4 +59,29 @@ class ServerOwnershipTest < ActiveSupport::TestCase
     nonce = ServerOwnership.issue_nonce!(server)
     assert_match(/\Assh-ed25519 \S+ conductor-verify-#{nonce}\z/, ServerOwnership.authorized_keys_line(server))
   end
+
+  test "a verified server that is pointed at another address has to prove it again" do
+    _user, org = signed_up_tenant
+    server = org.servers.create!(name: "moves", ip_address: "8.8.8.8", status: "offline", ownership_verified_at: Time.current)
+
+    server.update!(name: "renamed")
+    assert server.ownership_verified?
+    server.update!(ip_address: "8.8.4.4")
+    refute server.reload.ownership_verified?
+  end
+
+  test "a proof that arrives after the address changed does not count for the new address" do
+    _user, org = signed_up_tenant
+    server = org.servers.create!(name: "races", ip_address: "8.8.8.8", status: "offline")
+    nonce = ServerOwnership.issue_nonce!(server)
+    ssh = Object.new
+    ssh.define_singleton_method(:error) { nil }
+    ssh.define_singleton_method(:with_only_stored_key) do |&_|
+      Server.find(server.id).update!(ip_address: "8.8.4.4")
+      "#{ServerOwnership::NONCE_PREFIX}#{nonce}"
+    end
+
+    refute ServerOwnership.new(server, ssh: ssh).verify!.ok?
+    refute server.reload.ownership_verified?
+  end
 end
