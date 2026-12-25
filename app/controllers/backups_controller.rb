@@ -65,7 +65,7 @@ class BackupsController < ApplicationController
 
   # Create the R2 bucket a backup is about to write to, without leaving Conductor.
   def create_bucket
-    name = params[:bucket_name].to_s.strip
+    name = (params[:bucket_name] || params.dig(:backup, :bucket_name)).to_s.strip
     r = R2Bucket.new(current_organization.credentials.where(provider: "cloudflare")).create!(name: name)
 
     redirect_back fallback_location: backups_path,

@@ -136,4 +136,32 @@ class ConvertedPagesRenderTest < ActionDispatch::IntegrationTest
       assert_select "h1", { minimum: 1 }, "#{name} has no headline"
     end
   end
+
+  # A form inside a form ends the outer one in the browser, and whatever follows belongs
+  # to no form: "Create Backup" did nothing when clicked. The markup looks fine to every
+  # test that posts directly.
+  test "no page puts a form inside a form" do
+    pages = [ app_path(@subject), new_app_path, edit_app_path(@subject), server_path(@server), new_server_path, edit_server_path(@server),
+              backups_path, backup_path(@backup), new_backup_path, edit_backup_path(@backup), credentials_path, new_credential_path,
+              edit_credential_path(@credential), ssh_keys_path, new_ssh_key_path, members_path, database_clusters_path, new_database_cluster_path,
+              database_pulls_path, mcp_tokens_path, users_path, jobs_app_path(@subject) ]
+
+    nested = pages.select do |path|
+      get path
+      assert_response :success, path
+      depth = 0
+      response.body.scan(%r{<(/?)form\b}).any? { |(closing)| (depth += closing.empty? ? 1 : -1) > 1 }
+    end
+    assert_empty nested
+  end
+
+  test "the bucket in the backup form can be created from it" do
+    asked = []
+    maker = Object.new
+    maker.define_singleton_method(:create!) { |name:| asked << name; Struct.new(:ok?, :message).new(true, "made") }
+    R2Bucket.stub(:new, maker) do
+      post create_bucket_backups_path, params: { _method: "post", backup: { bucket_name: "from-the-form" } }
+    end
+    assert_equal [ "from-the-form" ], asked
+  end
 end
