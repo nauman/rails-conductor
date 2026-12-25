@@ -221,6 +221,13 @@ class App < ApplicationRecord
       "(built on your server), or run Kamal from your own CI"
   end
 
+  # The same answer read from the database, for the moment something is about to
+  # RUN: a job can hold this app, org loaded, from before an admin changed the org.
+  def current_control_plane_refusal
+    reload_organization if organization_id && persisted?
+    control_plane_refusal
+  end
+
   def adopt_kamal_contract
     self.self_describing = true if kamal? && (new_record? || will_save_change_to_deploy_method?)
   end
@@ -524,11 +531,12 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
-  # On change, not on every save: an org can become a customer after its apps chose
-  # `control`, and that must not make every later save (status, deployed_at) fail.
+  # For a customer org, on change rather than on every save: an org can become a
+  # customer after its apps chose `control`, and that must not make every later save
+  # (status, deployed_at) fail.
   # What enforces the policy is KamalDeployer's refusal; this is the early message.
   validate :build_venue_respects_control_plane_policy,
-           if: -> { new_record? || will_save_change_to_build_venue? || will_save_change_to_organization_id? }
+           if: -> { !organization&.customer? || new_record? || will_save_change_to_build_venue? || will_save_change_to_organization_id? }
 
   def build_venue_respects_control_plane_policy
     return if control_plane_permitted?

@@ -201,6 +201,33 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     assert_nil inherited.reload.build_venue
   end
 
+  # A deploy job can already hold the app, with its org loaded, when an admin marks
+  # the org. The refusal asks the database, not the copy in memory.
+  test "a deploy already holding the app sees the org it belongs to now" do
+    invited = Organization.create_for(User.create!(email: "invited@example.com"), name: "Invited")
+    app = app!(invited, deploy_method: "kamal", self_describing: true)
+    held = App.find(app.id)
+    assert held.organization.control_plane_execution_allowed?
+    Organization.find(invited.id).treat_as_customer!(by: @admin)
+    shell = RecordingShell.new
+
+    refute KamalDeployer.new(held, app.deployments.create!(status: "pending"), shell: shell).deploy!
+    ops_app = App.find(app.id)
+    ops_app.association(:organization).target = invited # still the operator's, in memory
+    assert_match(/customer organizations never run/, KamalOps.new(ops_app).unavailable_reason)
+    assert_empty shell.runs
+  end
+
+  # Only a customer org's apps are let off re-checking a venue they already had.
+  test "a suspended operator org's control app is refused on every save, as before" do
+    org = Organization.create_for(User.create!(email: "team@example.com"), name: "Team")
+    app = app!(org)
+    app.update_columns(build_venue: "control")
+    org.update_columns(trust_level: "suspended")
+
+    refute App.find(app.id).update(status: "running")
+  end
+
   test "the operator's own org and a self-signed-up org cannot be marked" do
     own = Organization.create_for(@admin, name: "ops")
     _user, signed_up = signed_up_tenant
