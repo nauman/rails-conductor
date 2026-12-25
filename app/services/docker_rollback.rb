@@ -33,6 +33,22 @@ class DockerRollback
 
     return false unless image_present?(version)
 
+    # Taken before anything is stopped: a route change that will not end is then a
+    # rollback that did not start, not an app without a route.
+    return false unless EdgeLock.hold(app, wait: AppDeployer::EDGE_WAIT) { move_to(version) }
+
+    deployment.succeed!
+    log "Rollback to #{version} completed"
+    true
+  rescue EdgeLock::Busy => e
+    fail_with("#{e.message.upcase_first}. Nothing was stopped; try again in a minute.")
+  rescue StandardError => e
+    fail_with("Unexpected error: #{e.message}")
+  end
+
+  private
+
+  def move_to(version)
     @previous_edge_upstream = current_edge_upstream
     return false unless swap_to(version)
 
@@ -46,14 +62,8 @@ class DockerRollback
       return false
     end
 
-    deployment.succeed!
-    log "Rollback to #{version} completed"
     true
-  rescue StandardError => e
-    fail_with("Unexpected error: #{e.message}")
   end
-
-  private
 
   # Fail before touching the running container: a rollback that stops the app and
   # THEN discovers the target image is gone has turned a bad release into an

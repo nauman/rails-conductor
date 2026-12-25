@@ -955,7 +955,22 @@ class AppDeployer
     end
   end
 
+  # How long a route change that is already running is waited for. One takes a minute or
+  # so. A cutover that gives up here has moved nothing yet.
+  EDGE_WAIT = 120
+
   def publish_edge(upstream, incumbent_upstream: nil)
+    EdgeLock.hold(app, wait: EDGE_WAIT) { move_edge(upstream, incumbent_upstream) }
+    true
+  # Any edge failure, not just the two typed ones — reaching the outer rescue
+  # would skip compensation and strand both the candidate and a database row
+  # pointing at a container that never took traffic.
+  rescue StandardError => e
+    compensate_failed_cutover
+    fail_step("edge republish failed: #{e.message}")
+  end
+
+  def move_edge(upstream, incumbent_upstream)
     # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
     # talks to its Admin API. Only pass what the chosen edge accepts.
     edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
@@ -971,13 +986,6 @@ class AppDeployer
       log "Edge published (#{result[:service] || result[:route_id]})"
     end
     DomainRoute.deployed!(app)
-    true
-  # Any edge failure, not just the two typed ones — reaching the outer rescue
-  # would skip compensation and strand both the candidate and a database row
-  # pointing at a container that never took traffic.
-  rescue StandardError => e
-    compensate_failed_cutover
-    fail_step("edge republish failed: #{e.message}")
   end
 
   # Undo what a half-finished cutover changed. The old container is still serving
