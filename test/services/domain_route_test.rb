@@ -9,10 +9,12 @@ class DomainRouteTest < ActiveSupport::TestCase
   # `kamal-proxy ls` as v0.10.5 prints it.
   HEADER = "\e[3;94mService\e[0m  \e[3;94mHost\e[0m  \e[3;94mPath\e[0m  \e[3;94mTarget\e[0m  \e[3;94mState\e[0m  \e[3;94mTLS\e[0m\n".freeze
 
+  UNHEALTHY = "Error: target failed to become healthy within configured timeout (30s)".freeze
+
   # A box: its routes change as kamal-proxy's would.
   class Box
     attr_reader :routes, :commands
-    attr_accessor :running, :refuse, :list_fails, :on_deploy
+    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list
 
     def initialize(routes = {})
       @routes = routes # host => [ service, target ]
@@ -25,12 +27,15 @@ class DomainRouteTest < ActiveSupport::TestCase
       case cmd
       when /kamal-proxy ls/
         return bad("no such container") if list_fails
+        on_list&.call
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
       when /docker ps -a/ then ok("#{FULL_ID} app-1-r1-abc\n")
-      when /docker inspect/ then ok(running ? "true\n" : "false\n")
+      when /docker inspect/
+        on_inspect&.call
+        ok(running ? "true\n" : "false\n")
       when /kamal-proxy deploy (\S+) --host (\S+) --target (\S+)/
-        return bad(refuse) if refuse
-        routes[$2] = [ $1, $3 ]
+        return bad(refuse || UNHEALTHY) if refuse || (refuse_path && cmd.include?("--health-check-path #{refuse_path}"))
+        routes[$2.delete("\\")] = [ $1, $3 ]
         on_deploy&.call
         ok
       when /kamal-proxy remove (\S+)/
@@ -171,6 +176,91 @@ class DomainRouteTest < ActiveSupport::TestCase
     box.on_deploy = nil
     assert route(box).ok?
     assert_equal [ "second.example.com" ], box.routes.keys
+  end
+
+  test "a deploy that starts while the container is looked at is left to it" do
+    @app.update_columns(routed_domain: "old.example.com", domain: "shop.example.com")
+    routes = { "old.example.com" => [ "old-example-com", "#{CONTAINER}:3000" ] }
+    box = Box.new(routes.dup)
+    box.running = false
+    box.on_inspect = -> { @app.deployments.create!(status: "building") }
+    assert route(box).busy?
+    assert_equal routes, box.routes
+    assert_equal "old.example.com", @app.reload.routed_domain
+  end
+
+  test "a route change that another process is making goes first" do
+    @app.update!(domain: "shop.example.com")
+    box = Box.new
+    EdgeLock.stub(:hold, ->(*, **) { raise EdgeLock::Busy }) { assert route(box).busy? }
+    assert_empty box.commands
+  end
+
+  test "two hostnames that give the same key both keep their route" do
+    others = { "a-b.example.com" => [ "a-b-example-com", "ffffffffffff:80" ], "example.com" => [ "example-com", "ffffffffffff:80" ] }
+    [ "a.b.example.com", "*.example.com" ].each do |domain|
+      @app.update_columns(domain: domain, routed_domain: nil)
+      box = Box.new(others.dup)
+      assert route(box).ok?
+      assert_equal others, box.routes.except(domain)
+      assert_equal "#{CONTAINER}:3000", box.routes[domain].last
+      service = box.routes[domain].first
+      route(box)
+      assert_equal service, box.routes[domain].first
+    end
+  end
+
+  # What decides is the listing the change is made from.
+  test "a hostname that another service takes at the last moment is not taken over" do
+    @app.update!(domain: "shop.example.com")
+    foreign = [ "blog-web", "ffffffffffff:80" ]
+    box = Box.new
+    box.on_list = -> { box.routes["shop.example.com"] = foreign }
+    assert_equal :failed, route(box).status
+    assert_equal foreign, box.routes["shop.example.com"]
+    assert_equal 1, box.commands.grep(/proxy ls/).size
+  end
+
+  test "a container whose name only starts like one of the app's is somebody else's" do
+    @app.update!(domain: "shop.example.com")
+    [ "app-1-r1-ab", "app-1-r1-abc-2", CONTAINER.first(11) ].each do |name|
+      foreign = { "shop.example.com" => [ "shop-example-com", "#{name}:80" ] }
+      box = Box.new(foreign.dup)
+      assert_equal :failed, route(box).status, name
+      assert_equal foreign, box.routes
+    end
+    own = Box.new("shop.example.com" => [ "shop-example-com", "app-1-r1-abc:80" ])
+    assert route(own).ok?
+  end
+
+  test "a path the proxy gets no 200 from is tried once more with the proxy's own" do
+    @app.update!(domain: "shop.example.com")
+    box = Box.new
+    box.refuse_path = "/healthz"
+    assert route(box).ok?
+    assert_equal 2, box.commands.grep(/proxy deploy/).size
+    assert_no_match(/health-check-path/, box.commands.grep(/proxy deploy/).last)
+  end
+
+  test "a DNS hint never lands on a newer answer" do
+    @app.update_columns(domain: "shop.example.com", route_status: "live")
+    late = ->(_) { App.find(@app.id).update_columns(route_status: "failed", route_detail: "taken"); "shop.example.com has no DNS record yet." }
+    DomainRoute.note_missing_dns(@app, dns: late)
+    assert_equal %w[failed taken], App.find(@app.id).values_at(:route_status, :route_detail)
+  end
+
+  test "what cannot be written down after a deploy does not reach the deploy" do
+    @app.update_columns(domain: "shop.example.com")
+    @app.stub(:record_route, ->(**) { raise "cable is down" }) { assert_nothing_raised { DomainRoute.deployed!(@app) } }
+  end
+
+  test "a domain from before the rules does not stop a form that sends it back" do
+    { "Shop.Example.com:443" => "Shop.Example.com:443", "a.com, B.com" => "a.com, B.com" }.each do |old, sent|
+      App.where(id: @app.id).update_all([ "domain = ?", old ])
+      app = App.find(@app.id)
+      assert app.update(domain: sent, notes: "changed"), app.errors.full_messages.to_sentence
+    end
+    refute App.find(@app.id).update(domain: "other one.com")
   end
 
   test "the job looks again while a deploy runs, and gives up in the end" do

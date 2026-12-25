@@ -84,12 +84,18 @@ class HardenServer
     ENV["CONDUCTOR_FAIL2BAN_ALLOWLIST"].to_s.split(/[\s,]+/).grep(IP_TOKEN).join(" ")
   end
 
+  # The packages stay outside the guard, which may end what it wraps at any moment.
   def firewall_script
-    <<~BASH
+    <<~BASH + guarded(firewall_rules)
       set -e
       export DEBIAN_FRONTEND=noninteractive
       sudo apt-get install -y -qq ufw fail2ban >/dev/null 2>&1 || true
-      #{@gate.strip.gsub("\n", "\n      ")}
+    BASH
+  end
+
+  def firewall_rules
+    <<~BASH
+      set -e
       # THE PORT THIS SERVER ACTUALLY USES, not just the OpenSSH profile. That
       # profile only covers 22, so enabling UFW on a box that listens on a custom
       # port cuts every subsequent connection — including the identity verification
@@ -123,7 +129,6 @@ class HardenServer
       # CIDRs are accepted, not just bare addresses.
       sudo mkdir -p /etc/fail2ban/jail.d
       printf '[DEFAULT]\\nignoreip = 127.0.0.1/8 ::1 %s #{self.class.operator_allowlist}\\n\\n[sshd]\\nbantime = 1h\\n' "$client_ip" | sudo tee /etc/fail2ban/jail.d/00-conductor-allowlist.local >/dev/null
-      #{@gate.strip.gsub("\n", "\n      ")}
       sudo ufw --force enable >/dev/null
       sudo systemctl enable fail2ban >/dev/null 2>&1 || true
       sudo systemctl restart fail2ban >/dev/null 2>&1 || sudo systemctl start fail2ban >/dev/null 2>&1 || true
@@ -166,15 +171,14 @@ class HardenServer
   BASH
 
   # on_step: called with each step as it finishes, for a caller that shows progress.
-  # gate: shell put directly in front of the two changes that can shut a login out
-  # (SshWayBack).
-  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, gate: "")
+  # guard: wraps the shell of the two changes that can shut a login out (SshWayBack).
+  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, guard: nil)
     @server        = server
     @provided_root = root_ssh                                                # tests inject the privileged seam
     @deploy_ssh    = deploy_ssh || SshConnection.new(server, user: DEPLOY_USER) # freshly-provisioned identity
     @auditor       = auditor
     @on_step       = on_step
-    @gate          = gate
+    @guard         = guard
     @steps         = []
   end
 
@@ -217,7 +221,7 @@ class HardenServer
     #
     # Doing it here needs post-hardening verification with automatic rollback, which
     # is a design change rather than a step. See the session log.
-    run_root("ssh_harden", @gate + SSH_HARDEN) or return failed_result
+    run_root("ssh_harden", guarded(SSH_HARDEN)) or return failed_result
 
     @server.update!(ssh_user: DEPLOY_USER)
 
@@ -261,6 +265,8 @@ class HardenServer
   end
 
   private
+
+  def guarded(script) = @guard ? @guard.call(script) : script
 
   def run_root(name, script)
     res = privileged_ssh.execute_with_status(script)

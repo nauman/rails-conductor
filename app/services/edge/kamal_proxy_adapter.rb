@@ -1,3 +1,4 @@
+require "digest"
 require "shellwords"
 
 class Edge
@@ -10,6 +11,8 @@ class Edge
   # stable key derived from the host. Runs over SSH on the target box.
   class KamalProxyAdapter
     class Error < StandardError; end
+    # The block given to #publish said that the hostname is not the caller's.
+    class NotAllowed < Error; end
 
     PROXY_CONTAINER = "kamal-proxy".freeze
 
@@ -23,43 +26,78 @@ class Edge
     Route = Struct.new(:service, :hosts, :targets, keyword_init: true)
 
     # health_check_path: the proxy moves traffic only to a target that answers 200
-    # there. Its own default is /up, which only a Rails app is sure to have.
-    def publish(domain:, upstream:, health_check_path: nil)
-      svc = service_for(domain)
-      check = " --health-check-path #{esc(health_check_path)}" if health_check_path.present?
-      run!("docker exec #{PROXY_CONTAINER} kamal-proxy deploy #{esc(svc)} " \
-           "--host #{esc(domain)} --target #{esc(upstream)} --tls#{check}", "publish #{domain}")
+    # there. Its own default is /up, which only a Rails app is sure to have. It is still
+    # the second try: a path that redirects, or that this release does not have yet, is
+    # no reason to refuse one the proxy took before the path was passed on.
+    #
+    # With a block, the route that has the hostname now (or nil) is given to it, and
+    # only a true answer lets the change through. It is the same listing that decides
+    # which service is replaced, so nothing can come in between the two.
+    def publish(domain:, upstream:, health_check_path: nil, &allowed)
+      svc = service_for(domain, &allowed)
+      begin
+        deploy!(svc, domain, upstream, health_check_path)
+      rescue Error => e
+        raise unless health_check_path.present? && health_check_path != DEFAULT_PATH && e.message.match?(UNHEALTHY)
+
+        begin
+          deploy!(svc, domain, upstream, nil)
+        rescue Error
+          raise e
+        end
+      end
       { edge: "kamal_proxy", domain: domain, upstream: upstream, service: svc, applied_by: "kamal-proxy" }
     end
 
+    # With a block, as for #publish; without a route or a true answer nothing happens.
     def unpublish(domain:)
-      svc = service_for(domain)
+      if block_given?
+        route = route_for(domain)
+        return unless route && yield(route)
+        svc = route.service
+      else
+        svc = service_for(domain)
+      end
       run!("docker exec #{PROXY_CONTAINER} kamal-proxy remove #{esc(svc)}", "unpublish #{domain}")
       { edge: "kamal_proxy", domain: domain, service: svc, applied_by: "kamal-proxy" }
     end
 
+    DEFAULT_PATH = "/up".freeze
+    UNHEALTHY = /healthy|timed? ?out/i
+
     # The route that serves this hostname now, or nil. Raises when the proxy cannot be
     # asked: "no route" and "no answer" lead to opposite decisions.
     def route_for(domain)
+      wanted = domain.to_s.downcase
+      routes.find { |route| route.hosts.include?(wanted) }
+    end
+
+    private
+
+    # What the proxy serves now. The command is `ls`, NOT `list` — same spelling
+    # StrayProxyCleaner uses. Its output carries ANSI colour and a header row, both of
+    # which must be stripped or the header parses as a route.
+    def routes
       res = @ssh.execute_with_status("docker exec #{PROXY_CONTAINER} kamal-proxy ls 2>/dev/null")
       raise Error, "could not read the current routes from kamal-proxy" unless res[:success]
 
-      wanted = domain.to_s.downcase
-      res[:output].to_s.gsub(/\e\[[0-9;]*m/, "").lines.each do |line|
+      res[:output].to_s.gsub(/\e\[[0-9;]*m/, "").lines.filter_map do |line|
         next if line.match?(/\bService\b/i) && line.match?(/\bTarget\b/i) # header
 
         # Newer versions have a Path column between the host and the target.
         service, hosts, *rest = line.strip.split(/\s+/)
-        hosts = hosts.to_s.downcase.split(",")
-        next unless hosts.include?(wanted)
+        next if hosts.blank?
 
         target = rest.find { |field| !field.start_with?("/") }
-        return Route.new(service: service, hosts: hosts, targets: target.to_s.split(","))
+        Route.new(service: service, hosts: hosts.downcase.split(","), targets: target.to_s.split(","))
       end
-      nil
     end
 
-    private
+    def deploy!(service, domain, upstream, path)
+      check = " --health-check-path #{esc(path)}" if path.present?
+      run!("docker exec #{PROXY_CONTAINER} kamal-proxy deploy #{esc(service)} " \
+           "--host #{esc(domain)} --target #{esc(upstream)} --tls#{check}", "publish #{domain}")
+    end
 
     # kamal-proxy's route key. Order matters:
     #
@@ -75,47 +113,31 @@ class Edge
     def service_for(domain)
       return @service if @service.present?
 
-      existing, reachable = live_service_for(domain)
-      return existing if existing.present?
-
+      wanted = domain.to_s.downcase
       # FAIL CLOSED. If the proxy could not be queried we do NOT know whether a
       # route already owns this host, and publishing under a derived key would
       # create a SECOND service claiming it — split, intermittent traffic, which
       # is harder to diagnose than a clean failure.
-      unless reachable
-        raise Error, "could not read the current routes from kamal-proxy, so the service key for " \
-                     "#{domain} is unknown; refusing to publish and risk a duplicate route"
+      current = begin
+        routes
+      rescue StandardError => e
+        raise Error, "#{e.message}, so the service key for #{domain} is unknown; " \
+                     "refusing to publish and risk a duplicate route"
+      end
+      if block_given? && !yield(current.find { |route| route.hosts.include?(wanted) })
+        raise NotAllowed, "#{domain} is already used by something else on this server, so it was left as it is."
       end
 
-      derived_service(domain) # proxy answered and no route owns this host yet
+      existing = current.find { |route| route.hosts == [ wanted ] }
+      existing&.service || derived_service(wanted, current)
     end
 
-    def derived_service(domain)
-      domain.to_s.downcase.gsub(/[^a-z0-9]+/, "-").gsub(/\A-+|-+\z/, "")
-    end
-
-    # Return the service currently serving `domain`, read from the live proxy.
-    #
-    # The command is `ls`, NOT `list` — same spelling StrayProxyCleaner uses.
-    # Its output carries ANSI colour and a "Service / Host / Target ..." header
-    # row, both of which must be stripped or the header parses as a route.
-    # Best-effort: any failure falls back to the derived key.
-    # Returns [service_or_nil, proxy_was_reachable].
-    def live_service_for(domain)
-      res = @ssh.execute_with_status("docker exec #{PROXY_CONTAINER} kamal-proxy ls 2>/dev/null")
-      return [ nil, false ] unless res[:success]
-
-      wanted = domain.to_s.downcase
-      res[:output].to_s.gsub(/\e\[[0-9;]*m/, "").lines.each do |line|
-        next if line.match?(/\bService\b/i) && line.match?(/\bTarget\b/i) # header
-
-        service, host = line.strip.split(/\s+/).first(2)
-        next if service.blank? || host.blank?
-        return [ service, true ] if host.downcase == wanted
-      end
-      [ nil, true ]
-    rescue StandardError
-      [ nil, false ]
+    # a.b.example.com and a-b.example.com give the same key, and so do *.example.com and
+    # example.com. A key that serves another hostname would be taken from it.
+    def derived_service(domain, current)
+      key = domain.gsub(/[^a-z0-9]+/, "-").gsub(/\A-+|-+\z/, "")
+      taken = current.any? { |route| route.service == key && !route.hosts.include?(domain) }
+      taken ? "#{key}-#{Digest::SHA256.hexdigest(domain).first(8)}" : key
     end
 
     def esc(str) = Shellwords.escape(str.to_s)
