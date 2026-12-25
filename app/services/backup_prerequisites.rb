@@ -67,18 +67,22 @@ class BackupPrerequisites
   # arch (x86_64 / aarch64) rather than assuming Intel — the fleet has both.
   # `--update` makes a re-run harmless. The download and unzip need no
   # privileges; only the final install step does.
-  def install_official_v2
-    @ssh.execute_with_status(<<~SH.strip)
-      set -e
-      command -v curl >/dev/null 2>&1 || sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y curl
-      command -v unzip >/dev/null 2>&1 || sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y unzip
-      cd /tmp
-      curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o /tmp/awscliv2.zip
-      unzip -q -o /tmp/awscliv2.zip -d /tmp
-      sudo -n /tmp/aws/install --update
-      rm -rf /tmp/awscliv2.zip /tmp/aws
-    SH
-  end
+  #
+  # Unpacked in a new directory only this user can write, in their home. Not /tmp: a
+  # hardened server mounts it noexec, and a fixed name there would let any other user
+  # of the server put their own file where root is about to run one.
+  OFFICIAL_V2 = <<~SH.strip.freeze
+    set -e
+    command -v curl >/dev/null 2>&1 || sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y curl
+    command -v unzip >/dev/null 2>&1 || sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y unzip
+    dir=$(mktemp -d "${HOME:?}/.conductor-aws-XXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "$dir/aws.zip"
+    unzip -q -o "$dir/aws.zip" -d "$dir"
+    sudo -n "$dir/aws/install" --update
+  SH
+
+  def install_official_v2 = @ssh.execute_with_status(OFFICIAL_V2)
 
   def installer
     @installer ||= PackageInstaller.new(@server, [ PACKAGE ], ssh: @ssh)
