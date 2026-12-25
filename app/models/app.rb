@@ -212,7 +212,11 @@ class App < ApplicationRecord
   def control_plane_refusal
     return nil if control_plane_permitted?
 
-    "#{organization.self_signed_up? ? 'self-signed-up' : organization.trust_level} organizations never run " \
+    kind = if organization.self_signed_up? then "self-signed-up"
+    elsif organization.customer? then "customer"
+    else organization.trust_level
+    end
+    "#{kind} organizations never run " \
       "builds or Kamal on Conductor's own host — deploy with the docker or native method " \
       "(built on your server), or run Kamal from your own CI"
   end
@@ -520,7 +524,11 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
-  validate :build_venue_respects_control_plane_policy
+  # On change, not on every save: an org can become a customer after its apps chose
+  # `control`, and that must not make every later save (status, deployed_at) fail.
+  # What enforces the policy is KamalDeployer's refusal; this is the early message.
+  validate :build_venue_respects_control_plane_policy,
+           if: -> { new_record? || will_save_change_to_build_venue? || will_save_change_to_organization_id? }
 
   def build_venue_respects_control_plane_policy
     return if control_plane_permitted?

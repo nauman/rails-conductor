@@ -43,6 +43,18 @@ class Organization < ApplicationRecord
   # keeps exactly the powers it had. Only the sign-up path writes `new`.
   TRUST_LEVELS = %w[new trusted suspended].freeze
   OPEN_SIGNUP = "open_signup".freeze
+
+  # How an org came to be here (`signup_source`). NULL is the operator's own: the
+  # operator's team, and everyone invited before customers existed.
+  #
+  #   open_signup — a stranger signed up.
+  #   customer    — the operator invited an outside customer. `trusted`, so its
+  #                 owner has full control of its own servers and no new-account
+  #                 limits, but it is still not us: nothing of theirs runs on
+  #                 Conductor's host, addresses stay guarded and servers prove
+  #                 control.
+  CUSTOMER = "customer".freeze
+  OUTSIDE_SOURCES = [ OPEN_SIGNUP, CUSTOMER ].freeze
   PROMOTION_PERIOD = 7.days
 
   validates :trust_level, inclusion: { in: TRUST_LEVELS }
@@ -51,6 +63,14 @@ class Organization < ApplicationRecord
   def trusted? = trust_level == "trusted"
   def suspended? = trust_level == "suspended"
   def self_signed_up? = signup_source == OPEN_SIGNUP
+  def customer? = signup_source == CUSTOMER
+  def outside_tenant? = OUTSIDE_SOURCES.include?(signup_source)
+
+  # The operator's own orgs, as SQL. Spelled with IS NULL because NOT IN drops NULLs.
+  scope :operator_vetted, lambda {
+    where(trust_level: "trusted")
+      .where("organizations.signup_source IS NULL OR organizations.signup_source NOT IN (?)", OUTSIDE_SOURCES)
+  }
   def card_verified? = card_verified_at.present?
 
   # Does anything this org asks for run ON the control plane — a build on the
@@ -58,16 +78,16 @@ class Organization < ApplicationRecord
   # is ERB, .kamal/secrets is shell, .kamal/hooks are executables)? Each of those
   # is code from the tenant running beside every other tenant's secrets.
   #
-  # Only orgs the operator vetted get it: never a self-signed-up org, whatever
-  # its trust level (§ 5.3 "operator org only"), and never a new/suspended one.
+  # Only the operator's own orgs get it: never a self-signed-up or customer org,
+  # whatever its trust level (§ 5.3 "operator org only"), and never a new/suspended one.
   def control_plane_execution_allowed?
-    trusted? && !self_signed_up?
+    trusted? && !outside_tenant?
   end
 
   # Servers of an org the operator did not vet must prove control before any job
   # runs on them, and connect only to public addresses (§ 5.4).
   def untrusted_network_origin?
-    self_signed_up? || !trusted?
+    outside_tenant? || !trusted?
   end
 
   # A new org cannot reach onboarding (or anything else) before the card check.
@@ -142,15 +162,67 @@ class Organization < ApplicationRecord
   end
 
   # Who vets an org created from inside the app (the "new organization" page)?
-  # In invite-only mode every user was invited, so the org is trusted, as before.
+  # In invite-only mode the operator's own people get a trusted org, as before.
   # In open mode a non-admin's extra org is a sign-up in all but name: it starts
   # new, is marked self-signed-up, and passes its own card check — otherwise a
   # second org would be a way round every limit the first one has.
+  #
+  # Closing sign-up does not vet anyone, and an invitation is only as good as who
+  # sent it: a person known here only through outside orgs gets an outside org.
   def self.trust_for_new_org(user)
-    return {} if user.admin? || !SignupMode.open?
+    return {} if user.admin?
+    return { trust_level: "new", signup_source: OPEN_SIGNUP } if SignupMode.open?
 
-    { trust_level: "new", signup_source: OPEN_SIGNUP }
+    case user.outside_source
+    when OPEN_SIGNUP then { trust_level: "new", signup_source: OPEN_SIGNUP }
+    when CUSTOMER    then { signup_source: CUSTOMER }
+    else {}
+    end
   end
+
+  # A new org for an outside customer. The admin who creates it does not join it;
+  # the customer's owner comes in by invitation and starts at guided setup.
+  def self.create_customer!(name:, owner_email:, by:)
+    transaction do
+      org = create!(name: name, signup_source: CUSTOMER)
+      org.trust_events.create!(from_level: org.trust_level, to_level: org.trust_level,
+                               reason: "created as a customer", user: by)
+      invitation = org.invitations.create!(email: owner_email.to_s.downcase.strip, role: "owner", invited_by: by)
+      [ org, invitation ]
+    end
+  end
+
+  class SourceChangeRefused < StandardError; end
+
+  # Treat an existing invited org as an outside customer from now on. Its servers
+  # must prove control before Conductor connects again. Nothing on its apps is
+  # rewritten — a build venue is only read by KamalDeployer, which refuses them
+  # first — so undoing this restores exactly what was there.
+  def treat_as_customer!(by:)
+    with_lock do
+      raise SourceChangeRefused, "#{name} is already an outside organization." if outside_tenant?
+      if users.where(admin: true).exists? || apps.self_managed.exists?
+        raise SourceChangeRefused, "#{name} has a platform admin in it, or runs Conductor itself — it is not a customer."
+      end
+
+      change_source!(CUSTOMER, reason: "marked as a customer", by: by)
+    end
+  end
+
+  # Undo of the above, for an org that turned out to be ours.
+  def treat_as_team!(by:)
+    with_lock do
+      raise SourceChangeRefused, "#{name} is not a customer organization." unless customer?
+
+      change_source!(nil, reason: "marked as the operator's team", by: by)
+    end
+  end
+
+  def change_source!(source, reason:, by:)
+    trust_events.create!(from_level: trust_level, to_level: trust_level, reason: reason, user: by)
+    update!(signup_source: source)
+  end
+  private :change_source!
 
   def add_member(user, role: :member)
     memberships.create!(user: user, role: role)

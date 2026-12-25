@@ -42,8 +42,9 @@ module OperatorPolicy
   MEMBER = %i[chat].freeze
 
   # Capabilities that run code on the CONTROL PLANE rather than the org's own
-  # servers. Granted to operators of an org the operator vetted — never to a
-  # self-signed-up org, at any trust level (Organization#control_plane_execution_allowed?).
+  # servers. Granted to operators of the operator's own orgs — never to a
+  # self-signed-up or customer org, at any trust level
+  # (Organization#control_plane_execution_allowed?).
   #
   #   :control_build — build on Conductor's host, or drive Kamal from it (Kamal
   #                    evaluates the repo's deploy.yml ERB, secrets and hooks there)
