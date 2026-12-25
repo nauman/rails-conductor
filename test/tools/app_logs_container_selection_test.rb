@@ -168,8 +168,20 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
     assert_equal "app-web", chosen_for(@app, [ deployed, [ "app-web", {} ] ])
   end
 
+  test "a name that only starts like the app's is another app's" do
+    @org.apps.create!(name: "Acme admin", slug: "acme-admin.v2", server: @server, deploy_method: "kamal")
+    assert_nil chosen_for(@app, [ [ "acme-admin.v2-web", {} ] ])
+    assert_equal "acme-web", chosen_for(@app, [ [ "acme-admin.v2-web", {} ], [ "acme-web", {} ] ])
+    assert_equal "acme-adminxv2-web", chosen_for(@app, [ [ "acme-adminxv2-web", {} ] ])
+
+    [ "app", "app-12" ].each do |slug|
+      @app.update_columns(slug: slug)
+      assert_nil chosen_for(@app, [ [ "app-12-db", {} ] ], role: "db"), slug
+    end
+  end
+
   # The container the rendered shell reads, on a host with these [name, labels].
-  def chosen_for(app, containers)
+  def chosen_for(app, containers, role: nil)
     in_a_sandbox do |dir|
       File.write("#{dir}/docker", <<~SH)
         #!#{RbConfig.ruby}
@@ -182,7 +194,7 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
         puts containers.map(&:first)
       SH
       File.chmod(0o755, "#{dir}/docker")
-      shell = AppLogsTool.new(user: User.first).send(:command_for, app, 5)
+      shell = AppLogsTool.new(user: User.first).send(:command_for, app, 5, role: role)
       out, = run_shell("PATH=#{dir}:$PATH sh -c #{Shellwords.escape(shell)}")
       out.include?(AppLogsTool::NO_CONTAINER) || out.include?(AppLogsTool::NO_MATCH) ? nil : out.lines.first&.strip
     end
