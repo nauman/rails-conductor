@@ -124,4 +124,31 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
     assert_not_includes cmd.app_logs(lines: 50), "--roles",
                         "no role asked for means kamal's own default, not a guess"
   end
+
+  # A docker deploy names its container app-<id>-r<n>-<sha> and labels it app-<id>.
+  # Neither has the slug or a role in it, so an agent was told that nothing runs.
+  test "a container that a docker deploy made is found by the app's own label" do
+    @app.update_columns(deploy_method: "docker")
+    in_a_sandbox do |dir|
+      name = "#{@app.resource_key}-r1-abc123"
+      FileUtils.mkdir_p("#{dir}/bin")
+      File.write("#{dir}/bin/docker", <<~SH)
+        #!/bin/sh
+        case "$*" in
+          *label=role=*) ;;
+          *label=service=#{@app.resource_key}) echo #{name} ;;
+          ps*label=*) ;;
+          ps*) printf 'acme-other-app\\n#{name}\\n' ;;
+          logs*) echo "2026-01-01T00:00:00Z hello from node" ;;
+        esac
+      SH
+      File.chmod(0o755, "#{dir}/bin/docker")
+      out, = run_shell("PATH=#{dir}/bin:$PATH sh -c #{Shellwords.escape(render)}")
+      assert_equal name, out.lines.first.strip
+      assert_includes out, "hello from node"
+
+      out, = run_shell("PATH=#{dir}/bin:$PATH sh -c #{Shellwords.escape(render(role: "queue"))}")
+      assert_match(/NO_MATCH/, out, "a role that was asked for is never answered with another container")
+    end
+  end
 end

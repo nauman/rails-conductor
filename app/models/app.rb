@@ -202,6 +202,23 @@ class App < ApplicationRecord
     self.build_venue = control_plane_permitted? ? DEFAULT_BUILD_VENUE : "target"
   end
 
+  def rails? = app_type == "rails"
+
+  # Only what nobody gave: a blank health check path is a choice too ("skip it").
+  def adopt_app_type_defaults
+    AppType.find(app_type)&.defaults&.each do |attribute, value|
+      self[attribute] = value unless public_send("#{attribute}_came_from_user?")
+    end
+  end
+
+  def native_is_for_rails
+    errors.add(:deploy_method, "native runs Rails apps (Puma); use docker for this one") if native? && !rails?
+  end
+
+  def self_managed_is_for_the_operator
+    errors.add(:self_managed, "is only for Conductor's own app") unless control_plane_permitted?
+  end
+
   # Plan 02 § 5.3: an org the operator did not vet never builds on, or drives
   # Kamal from, Conductor's own host. nil org = legacy row, admin-only, unchanged.
   def control_plane_permitted?
@@ -537,6 +554,10 @@ class App < ApplicationRecord
                       message: "may contain only lowercase letters, digits, dots, dashes and underscores" }
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
+  validates :app_type, inclusion: { in: AppType::KEYS }
+  validate :native_is_for_rails, if: -> { app_type_changed? || deploy_method_changed? }
+  # A self-managed app is Conductor's own release, reconciled as such.
+  validate :self_managed_is_for_the_operator, if: -> { self_managed_changed? && self_managed? }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
   # For a customer org, on change rather than on every save: an org can become a
   # customer after its apps chose `control`, and that must not make every later save
@@ -702,6 +723,7 @@ class App < ApplicationRecord
   }
   scope :with_server_ssh, -> { joins(:server).merge(Server.with_ssh) }
 
+  before_validation :adopt_app_type_defaults, on: :create
   before_validation :adopt_build_venue
   before_validation :adopt_kamal_contract
   before_validation :adopt_stable_names, on: :create

@@ -158,7 +158,11 @@ class AppLogsTool
     slug = app.slug.to_s
     wanted = role.presence
     <<~SH.strip
-      ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)})
+      # A docker deploy labels its container with the app's stable key (ADR 0004), and
+      # it is the only container of the app, so it needs no role in its name.
+      OWN=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(app.resource_key)})
+      ALL=$OWN
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)})
       [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]')
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       # A container kamal replaced during a failed or superseded boot can still be
@@ -167,6 +171,7 @@ class AppLogsTool
       ALL=$(printf '%s\n' "$ALL" | grep -v '_replaced_' || true)
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       #{selection_for(slug, wanted)}
+      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | head -1)' if wanted.nil?}
       [ -z "$C" ] && { echo #{NO_MATCH}; echo "$ALL"; exit 0; }
       echo "$C"
       echo #{CONTAINERS}

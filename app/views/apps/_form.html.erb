@@ -1,4 +1,4 @@
-<%= form_with model: app, class: "space-y-6" do |f| %>
+<%= form_with model: app, class: "space-y-6", data: { controller: "app-type" } do |f| %>
   <% if app.errors.any? %>
     <div class="rounded-card border border-danger/30 bg-danger-tint p-4">
       <div class="text-sm font-medium text-danger-deep">Please fix the following errors:</div>
@@ -54,6 +54,24 @@
     </div>
   </div>
 
+  <%# What it is. On a new app the choice fills in the settings below that depend on it. %>
+  <% host_options = app.control_plane_permitted? %>
+  <div class="rounded-large border border-border bg-surface p-6 shadow-soft space-y-3">
+    <h2 class="text-sm font-semibold text-ink">App type</h2>
+    <div class="space-y-3">
+      <% AppType::ALL.each do |type| %>
+        <label class="flex items-start gap-2 cursor-pointer">
+          <%= f.radio_button :app_type, type.key, class: "mt-0.5 border-border-strong text-ink focus:ring-primary",
+                data: { action: "change->app-type#change", defaults: (type.defaults.to_json if app.new_record?) }.compact %>
+          <span>
+            <span class="block text-sm text-body"><%= type.label %></span>
+            <span class="block text-2xs text-muted"><%= type.hint %></span>
+          </span>
+        </label>
+      <% end %>
+    </div>
+  </div>
+
   <%# Repository & Deployment %>
   <div class="rounded-large border border-border bg-surface p-6 shadow-soft space-y-6" data-controller="deploy-method-toggle">
     <h2 class="text-sm font-semibold text-ink">Repository & Deployment</h2>
@@ -67,16 +85,18 @@
           <span class="text-sm text-body">Docker</span>
           <span class="text-xs text-faint">(build & run container)</span>
         </label>
-        <label class="flex items-center gap-2 cursor-pointer">
+        <label class="flex items-center gap-2 cursor-pointer" data-app-type-target="rails">
           <%= f.radio_button :deploy_method, "native", class: "border-border-strong text-ink focus:ring-primary", data: { action: "change->deploy-method-toggle#change" } %>
           <span class="text-sm text-body">Native</span>
           <span class="text-xs text-faint">(Puma + systemd)</span>
         </label>
+        <% if host_options || app.kamal? %>
         <label class="flex items-center gap-2 cursor-pointer">
           <%= f.radio_button :deploy_method, "kamal", class: "border-border-strong text-ink focus:ring-primary", data: { action: "change->deploy-method-toggle#change" } %>
           <span class="text-sm text-body">Kamal</span>
           <span class="text-xs text-faint">(git pull + kamal deploy)</span>
         </label>
+        <% end %>
       </div>
     </div>
 
@@ -95,7 +115,7 @@
       <div>
         <%= f.label :app_root, "App Root", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
         <%= f.text_field :app_root, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "leave blank unless it is a monorepo" %>
-        <p class="mt-1 text-2xs text-muted">Monorepos only: the path from the repository root to the Rails app, e.g. <code class="font-mono">alfaaz-rails</code>. Blank means the app is the repository root.</p>
+        <p class="mt-1 text-2xs text-muted">Monorepos only: the path from the repository root to the app, e.g. <code class="font-mono">alfaaz-rails</code>. Blank means the app is the repository root.</p>
       </div>
 
       <div data-deploy-method-toggle-target="dockerFields">
@@ -128,7 +148,7 @@
       <%= f.label :ssl_enabled, "Enable SSL (HTTPS)", class: "text-sm text-body" %>
     </div>
 
-    <div class="flex items-start gap-3">
+    <div class="flex items-start gap-3" data-app-type-target="rails">
       <%= f.check_box :migrates, class: "mt-0.5 rounded border-border-strong text-ink focus:ring-primary" %>
       <div>
         <%= f.label :migrates, "Run database migrations before each release goes live", class: "text-sm text-body" %>
@@ -142,7 +162,7 @@
       <p class="mt-1 text-2xs text-muted">Runs from the NEW image in a one-off container on the app's server, before traffic switches; a failure stops the deploy. It gets the app's env plus its migration-only secrets, which the running app never sees. Blank keeps the default <code>db:migrate</code> gate.</p>
     </div>
 
-    <div class="flex items-start gap-3">
+    <div class="flex items-start gap-3" data-app-type-target="rails">
       <%= f.check_box :seeds_needed, class: "mt-0.5 rounded border-border-strong text-ink focus:ring-primary" %>
       <div>
         <%= f.label :seeds_needed, "This app has deploy seeds", class: "text-sm text-body" %>
@@ -150,6 +170,7 @@
       </div>
     </div>
 
+    <% if host_options %>
     <div>
       <%= f.label :build_venue, "Where the image is built", class: "block text-sm font-medium text-body" %>
       <%= f.select :build_venue, [ [ "Not chosen (whatever SSH config selects)", "" ], [ "Conductor's box (control)", "control" ], [ "The app's own server (target)", "target" ] ], {}, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
@@ -162,6 +183,7 @@
         <p class="mt-1 text-2xs text-muted">A self-deploy replaces the container running the deploy, so its status is reconciled when the new release boots. Leave off for normal apps.</p>
       </div>
     </div>
+    <% end %>
   </div>
 
   <div class="flex items-center justify-between pt-4">

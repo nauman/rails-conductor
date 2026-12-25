@@ -74,9 +74,10 @@ class AppReadinessTool
   end
 
   def required_keys(app)
-    keys = [ "RAILS_MASTER_KEY" ]
+    # What another kind of app needs is only known to its own code.
+    keys = app.rails? ? [ "RAILS_MASTER_KEY" ] : []
     keys << "KAMAL_REGISTRY_PASSWORD" if app.kamal?
-    keys << "DATABASE_URL" unless app.dedicated_db?
+    keys << "DATABASE_URL" if app.rails? && !app.dedicated_db?
     keys.uniq
   end
 
