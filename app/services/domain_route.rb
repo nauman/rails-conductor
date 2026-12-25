@@ -131,11 +131,28 @@ class DomainRoute
                  health_check_path: @app.health_check_path) { |route| route.nil? || only_mine?(route) }
   end
 
+  # One whose container is gone altogether serves nobody. It was this app's domain, and a
+  # deploy that came first has removed the container it was for.
   def withdraw(domain)
     return if domain.nil?
 
     own_containers
-    edge.unpublish(domain: domain) { |route| only_mine?(route) }
+    ids = container_ids
+    edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route, ids)) }
+  end
+
+  def dead?(route, ids)
+    route.targets.any? && route.targets.all? do |target|
+      host = target.split(":").first.to_s
+      host.match?(/\A\h{12,64}\z/) && ids.none? { |id| id.start_with?(host) }
+    end
+  end
+
+  def container_ids
+    res = ssh.execute_with_status("docker ps -a -q --no-trunc")
+    raise Edge::KamalProxyAdapter::Error, "could not list the server's containers" unless res[:success]
+
+    res[:output].to_s.split
   end
 
   # A route that serves other hostnames as well is left alone: a change to it, or its
@@ -150,11 +167,12 @@ class DomainRoute
   end
 
   # Ids and names of this app's containers, stopped ones too. The app's own label
-  # decides (ADR 0006), and the recorded container for one made before labels.
+  # decides (ADR 0006), and the recorded container for one made before labels. The
+  # second label is Conductor's alone: a Kamal service may be called app-12 as well.
   def own_containers
     @own_containers ||= begin
       service = Shellwords.escape("label=service=#{@app.resource_key}")
-      res = ssh.execute_with_status("docker ps -a --no-trunc --filter #{service} --format '{{.ID}} {{.Names}}'")
+      res = ssh.execute_with_status("docker ps -a --no-trunc --filter #{service} --filter label=conductor.infra_revision --format '{{.ID}} {{.Names}}'")
       raise Edge::KamalProxyAdapter::Error, "could not list the app's containers" unless res[:success]
 
       (res[:output].to_s.split(/[\s,]+/) << @app.container_id).compact_blank

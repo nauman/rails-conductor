@@ -135,6 +135,18 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
   end
 
   # The record must never point at a container that is about to be removed.
+  test "a log line that fails after traffic moved does not remove what is serving" do
+    ssh = FakeSsh.new
+    log = @deployer.method(:log)
+    broken = ->(message) { message.start_with?("Edge published") ? raise("cable is down") : log.call(message) }
+    @deployer.stub(:log, broken) { cutover(ssh) }
+
+    moved = ssh.commands.index { |c| c.include?("kamal-proxy deploy") }
+    assert moved
+    assert_empty ssh.commands[moved..].grep(/docker rm -f \S*(-r\d|newcid)/)
+    assert_equal "newcid111", @app.reload.container_id
+  end
+
   test "a failed promotion restores the recorded container to the incumbent" do
     ssh = FakeSsh.new(fail_on: "docker update --restart")
     @app.update_columns(container_id: "newcid111")
