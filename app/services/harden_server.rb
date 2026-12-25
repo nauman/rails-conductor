@@ -164,12 +164,14 @@ class HardenServer
   BASH
 
   # on_step: called with each step as it finishes, for a caller that shows progress.
-  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil)
+  # gate: shell put in front of the two steps that can shut a login out (SshWayBack).
+  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, gate: "")
     @server        = server
     @provided_root = root_ssh                                                # tests inject the privileged seam
     @deploy_ssh    = deploy_ssh || SshConnection.new(server, user: DEPLOY_USER) # freshly-provisioned identity
     @auditor       = auditor
     @on_step       = on_step
+    @gate          = gate
     @steps         = []
   end
 
@@ -186,7 +188,7 @@ class HardenServer
     # broad grant provisioning laid down for bootstrapping.
     run_root("grant_sudo_wrappers", ServerSudo.grant_command(@server, user: DEPLOY_USER)) or return failed_result
 
-    run_root("firewall", firewall_script) or return failed_result
+    run_root("firewall", @gate + firewall_script) or return failed_result
     run_root("close_db",  CLOSE_DB)  or return failed_result
 
     # CONDUCTOR'S OWN KEY IS *NOT* INSTALLED HERE, deliberately.
@@ -212,7 +214,7 @@ class HardenServer
     #
     # Doing it here needs post-hardening verification with automatic rollback, which
     # is a design change rather than a step. See the session log.
-    run_root("ssh_harden", SSH_HARDEN) or return failed_result
+    run_root("ssh_harden", @gate + SSH_HARDEN) or return failed_result
 
     @server.update!(ssh_user: DEPLOY_USER)
 

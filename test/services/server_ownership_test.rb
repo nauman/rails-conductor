@@ -84,4 +84,14 @@ class ServerOwnershipTest < ActiveSupport::TestCase
     refute ServerOwnership.new(server, ssh: ssh).verify!.ok?
     refute server.reload.ownership_verified?
   end
+
+  test "a save from an older copy of the server cannot carry the proof to another address" do
+    _user, org = signed_up_tenant
+    server = org.servers.create!(name: "stale", ip_address: "8.8.8.8", status: "offline")
+    older = Server.find(server.id)
+    server.update!(ownership_verified_at: Time.current)
+
+    older.update!(ip_address: "8.8.4.4")
+    refute server.reload.ownership_verified?
+  end
 end

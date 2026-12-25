@@ -79,6 +79,9 @@ class Server < ApplicationRecord
 
   def forget_ownership_proof
     self.ownership_verified_at = nil
+    # Written even if it was nil when this copy was loaded: the proof may have come in
+    # since, and it was about the old address.
+    ownership_verified_at_will_change!
   end
 
   scope :online, -> { where(status: "online") }

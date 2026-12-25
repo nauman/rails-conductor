@@ -119,6 +119,7 @@ class PrepareServerTest < ActiveSupport::TestCase
     { sudo: 'if [ "$1" = -n ]; then shift; fi; exec "$@"', id: "echo 0", sleep: "exit 0", timeout: 'shift; exec "$@"' }.merge(tools).each do |name, body|
       next if body.nil?
 
+      FileUtils.rm_f("#{bin}/#{name}") # it may be a link to the real tool
       File.write("#{bin}/#{name}", "#!/bin/sh\necho \"#{name} $*\" >> #{dir}/calls\n#{body}\n")
       File.chmod(0o755, "#{bin}/#{name}")
     end
@@ -177,7 +178,7 @@ class PrepareServerTest < ActiveSupport::TestCase
 
   test "a running kamal-proxy that serves both web ports is the expected holder" do
     in_a_sandbox do |dir|
-      both = %q{case "$1" in port) echo 0.0.0.0:1 ;; *) echo true ;; esac}
+      both = %q{case "$*" in "port kamal-proxy 80/tcp") echo 0.0.0.0:80 ;; port*) echo 0.0.0.0:443 ;; *) echo true ;; esac}
       _, err, status = run_shell(check_in(dir, listening: %w[0050 01BB]), env: stubs(dir, "apt-get": "exit 1", docker: both))
       assert_equal 0, status, err
 
@@ -185,6 +186,27 @@ class PrepareServerTest < ActiveSupport::TestCase
       _, err, status = run_shell(check_in(dir, listening: %w[0050]), env: stubs(dir, "apt-get": "exit 1", docker: only80))
       refute_equal 0, status
       assert_match(/kamal-proxy.*does not publish ports 80 and 443/, err)
+    end
+  end
+
+  test "a kamal-proxy on other host ports is not the holder of the web ports" do
+    in_a_sandbox do |dir|
+      other = %q{case "$*" in "port kamal-proxy 80/tcp") echo 0.0.0.0:8080 ;; port*) echo 0.0.0.0:8443 ;; *) echo true ;; esac}
+      _, err, status = run_shell(check_in(dir, listening: %w[0050]), env: stubs(dir, "apt-get": "exit 1", docker: other))
+      refute_equal 0, status
+      assert_match(/does not publish ports 80 and 443/, err)
+    end
+  end
+
+  test "a table of ports that cannot be read, or not understood, is a refusal" do
+    in_a_sandbox do |dir|
+      [ { cat: "exit 1" }, { awk: "exit 1" } ].each do |broken|
+        out, err, status = run_shell(check_in(dir), env: stubs(dir, "apt-get": "exit 1", **broken))
+        refute_equal 0, status
+        refute_includes out, "CHECK_OK"
+        assert_match(/could not see which ports are in use/, err)
+        broken.each_key { |name| FileUtils.rm("#{dir}/bin/#{name}") }
+      end
     end
   end
 
@@ -295,7 +317,7 @@ class PrepareServerTest < ActiveSupport::TestCase
           case "$*" in *Networks*) [ -f #{dir}/$n ] && echo '{"kamal":{}}' ;; *) cat #{dir}/$n 2>/dev/null || exit 1 ;; esac ;;
         "create "*) #{create} ;;
         "start "*) #{start} ;;
-        "port "*) echo 0.0.0.0:443 ;;
+        "port "*) echo "0.0.0.0:${3%/tcp}" ;;
         "rm "*) for a; do n=$a; done; rm -f #{dir}/$n ;;
       esac
     SH
@@ -373,95 +395,6 @@ class PrepareServerTest < ActiveSupport::TestCase
       _, err, status = run_shell(PrepareServer::PROXY, env: stubs(dir, docker: "echo 'permission denied' >&2; exit 1", curl: "exit 0"))
       refute_equal 0, status
       assert_match(/cannot use Docker/, err)
-    end
-  end
-
-  # ---- the way back -----------------------------------------------------------
-
-  def guard_in(dir, token: "run1", seconds: 0)
-    FileUtils.mkdir_p("#{dir}/ssh")
-    PrepareServer.guard_script(token, seconds: seconds).gsub(PrepareServer::GUARD_DIR, "#{dir}/guard").gsub(PrepareServer::SSH_DROP_IN, "#{dir}/ssh/10-hardening.conf")
-  end
-
-  # setsid runs its command and is waited for, so the test sees what the timer does.
-  def guard_stubs(dir, firewall: "inactive")
-    env = stubs(dir, ufw: %([ "$1" = status ] && echo "Status: #{firewall}"; exit 0), sshd: "exit 0", systemctl: "exit 0",
-                     nohup: 'exec "$@"', setsid: %("$@"; echo done > #{dir}/timer-done), sleep: "[ \"$1\" = 0 ] || exec /bin/sleep 0.1")
-    FileUtils.ln_sf("/bin/sh", "#{dir}/bin/sh")
-    env
-  end
-
-  def wait_for_timer(dir) = 100.times { File.exist?("#{dir}/timer-done") ? break : sleep(0.05) }
-
-  test "with no word from Conductor the server puts back the firewall and SSH it had" do
-    in_a_sandbox do |dir|
-      out, err, status = run_shell(guard_in(dir, seconds: 1), env: guard_stubs(dir))
-      assert_equal 0, status, err
-      assert_includes out, "GUARD_OK"
-      File.write("#{dir}/ssh/10-hardening.conf", "PermitRootLogin no\n")
-      wait_for_timer(dir)
-      assert_match(/ufw --force disable/, calls(dir))
-      refute File.exist?("#{dir}/ssh/10-hardening.conf")
-      assert_match(/systemctl reload ssh/, calls(dir))
-      refute File.exist?("#{dir}/guard")
-    end
-  end
-
-  test "a server that was already hardened keeps its firewall and SSH settings" do
-    in_a_sandbox do |dir|
-      script = guard_in(dir, seconds: 1)
-      File.write("#{dir}/ssh/10-hardening.conf", "PermitRootLogin no\n")
-      run_shell(script, env: guard_stubs(dir, firewall: "active"))
-      wait_for_timer(dir)
-      refute_match(/ufw --force disable/, calls(dir))
-      assert File.exist?("#{dir}/ssh/10-hardening.conf")
-    end
-  end
-
-  test "a login as deploy calls the timer off" do
-    in_a_sandbox do |dir|
-      env = guard_stubs(dir)
-      # The timer starts only after deploy has been in.
-      File.write("#{dir}/bin/setsid", "#!/bin/sh\nprintf '%s ' \"$@\" > #{dir}/later\n")
-      run_shell(guard_in(dir), env: env)
-      100.times { File.exist?("#{dir}/later") ? break : sleep(0.05) }
-      out, = run_shell(PrepareServer::REACHED.gsub(PrepareServer::GUARD_DIR, "#{dir}/guard"), env: env)
-      assert_includes out, "REACHED_OK"
-      File.write("#{dir}/ssh/10-hardening.conf", "PermitRootLogin no\n")
-      run_shell(File.read("#{dir}/later"), env: env)
-      refute_match(/ufw --force disable/, calls(dir))
-      assert File.exist?("#{dir}/ssh/10-hardening.conf")
-    end
-  end
-
-  # The second run starts from a server the first one half changed. What to go back
-  # to is what was there before the first.
-  test "a repeated run keeps the first run's way back and silences its timer" do
-    in_a_sandbox do |dir|
-      env = guard_stubs(dir)
-      File.write("#{dir}/bin/setsid", "#!/bin/sh\nprintf '%s ' \"$@\" > #{dir}/later-$(ls #{dir} | grep -c later)\n")
-      %w[ls].each { |t| FileUtils.ln_sf("/bin/#{t}", "#{dir}/bin/#{t}") }
-      run_shell(guard_in(dir, token: "run1"), env: env)
-      100.times { File.exist?("#{dir}/later-0") ? break : sleep(0.05) }
-      File.write("#{dir}/bin/ufw", "#!/bin/sh\necho \"ufw $*\" >> #{dir}/calls\necho 'Status: active'\n")
-      File.write("#{dir}/ssh/10-hardening.conf", "PermitRootLogin no\n")
-      run_shell(guard_in(dir, token: "run2"), env: env)
-      100.times { File.exist?("#{dir}/later-1") ? break : sleep(0.05) }
-
-      run_shell(File.read("#{dir}/later-0"), env: env)
-      refute_match(/ufw --force disable/, calls(dir), "the first run's timer no longer counts")
-      run_shell(File.read("#{dir}/later-1"), env: env)
-      assert_match(/ufw --force disable/, calls(dir))
-      refute File.exist?("#{dir}/ssh/10-hardening.conf")
-    end
-  end
-
-  test "a login that comes after the server undid the hardening is not a success" do
-    in_a_sandbox do |dir|
-      out, err, status = run_shell(PrepareServer::REACHED.gsub(PrepareServer::GUARD_DIR, "#{dir}/guard"), env: guard_stubs(dir))
-      refute_equal 0, status
-      refute_includes out, "REACHED_OK"
-      assert_match(/undid the changes/, err)
     end
   end
 end

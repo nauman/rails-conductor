@@ -1,5 +1,3 @@
-require "securerandom"
-
 # "Prepare this server": takes a bare box Conductor can reach as root to one an app
 # can be deployed to, with nobody logging in to it.
 #
@@ -44,33 +42,36 @@ class PrepareServer
     #{AS_ROOT}
     command -v apt-get >/dev/null 2>&1 || {
       echo "Conductor can prepare Ubuntu or Debian servers; this one has no apt-get." >&2; exit 3; }
-    [ -r /proc/net/tcp ] || {
+    blind() {
       echo "Conductor could not see which ports are in use on this server. Nothing was changed." >&2; exit 3; }
-    listens() {
-      cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
-        awk -v port=":$1\$" '$4 == "0A" && $2 ~ port { found = 1 } END { exit !found }'
+    table=$(cat /proc/net/tcp) && [ -n "$table" ] || blind
+    [ ! -e /proc/net/tcp6 ] || table6=$(cat /proc/net/tcp6) || blind
+    # Prints used or free. Anything else means that it could not tell.
+    port_is() {
+      printf '%s\\n' "$table" "$table6" |
+        awk -v want="$1\$" '$4 == "0A" && $2 ~ want { found = 1 } END { print (found ? "used" : "free") }'
     }
     running=no
     if command -v docker >/dev/null 2>&1; then
       running=$($as_root docker container inspect -f '{{.State.Running}}' kamal-proxy 2>/dev/null) || running=no
     fi
     if [ "$running" = true ]; then
-      { $as_root docker port kamal-proxy 80/tcp && $as_root docker port kamal-proxy 443/tcp; } >/dev/null 2>&1 || {
+      { $as_root docker port kamal-proxy 80/tcp | grep -q '^0\\.0\\.0\\.0:80$' &&
+        $as_root docker port kamal-proxy 443/tcp | grep -q '^0\\.0\\.0\\.0:443$'; } 2>/dev/null || {
         echo "A kamal-proxy is running on this server but does not publish ports 80 and 443. Nothing was changed." >&2; exit 3; }
     else
       for port in 80:0050 443:01BB; do
-        listens "${port#*:}" || continue
+        case "$(port_is ":${port#*:}")" in free) continue ;; used) ;; *) blind ;; esac
         holder=$($as_root ss -tlnpH "sport = :${port%:*}" 2>/dev/null | sed -n 's/.*users:(("\\([^"]*\\)".*/\\1/p' | head -n 1)
         echo "port ${port%:*} is already used by ${holder:-another program}. Conductor's proxy needs ports 80 and 443: stop or remove it, then prepare the server again. Nothing was changed." >&2
         exit 3
       done
     fi
     for conf in /etc/postgresql/*/main/postgresql.conf; do
-      [ -f "$conf" ] && listens 1538 || continue
-      if cat /proc/net/tcp | awk '$4 == "0A" && $2 == "00000000:1538" { found = 1 } END { exit !found }'; then
-        echo "Postgres on this server accepts connections from outside. Preparing would close that and restart it, so Conductor left everything as it is: this is for new servers." >&2
-        exit 3
-      fi
+      [ -f "$conf" ] || continue
+      case "$(port_is '^00000000:1538')" in free) continue ;; used) ;; *) blind ;; esac
+      echo "Postgres on this server accepts connections from outside. Preparing would close that and restart it, so Conductor left everything as it is: this is for new servers." >&2
+      exit 3
     done
     echo CHECK_OK
   SH
@@ -151,8 +152,10 @@ class PrepareServer
           echo "the proxy could not be started" >&2; exit 4; }
         ;;
     esac
-    docker port kamal-proxy 443/tcp >/dev/null 2>&1 || {
-      echo "the proxy on this server does not publish port 443, so it cannot serve HTTPS" >&2; exit 4; }
+    for port in 80 443; do
+      docker port kamal-proxy "$port/tcp" 2>/dev/null | grep -q "^0\\.0\\.0\\.0:$port\$" || {
+        echo "the proxy on this server does not have port $port, so it cannot serve HTTPS" >&2; exit 4; }
+    done
     docker container inspect -f '{{json .NetworkSettings.Networks}}' kamal-proxy | grep -q '"#{NETWORK}"' ||
       docker network connect #{NETWORK} kamal-proxy || exit 4
     # Any answer will do: with no app yet, it is a 404.
@@ -165,62 +168,11 @@ class PrepareServer
     echo PROXY_OK
   SH
 
-  # THE WAY BACK. HardenServer checks deploy before it changes the firewall and SSH,
-  # and nothing it can check beforehand proves the way in survives the change: a
-  # firewall rule from before can start to count, a login method can be the one in
-  # use. So the server itself undoes both, after GUARD_SECONDS, unless a NEW login as
-  # deploy has said it got in (REACHED). It needs nothing from Conductor to do so.
-  #
-  # It only ever returns to what was there: a firewall that was on stays on. A second
-  # run inside the window keeps the first run's record of that, since by then the
-  # server is no longer as it was, and only the newest run's timer counts.
-  GUARD_SECONDS = 600
-  GUARD_DIR = "/run/conductor-prepare".freeze
-  SSH_DROP_IN = "/etc/ssh/sshd_config.d/10-hardening.conf".freeze # written by HardenServer
-
-  UNDOES_ITSELF = "The server itself undoes what this run changed in its firewall and SSH within " \
-                  "#{GUARD_SECONDS / 60} minutes; prepare it again after that.".freeze
-
-  def self.guard_script(token, seconds: GUARD_SECONDS)
-    <<~SH
-      #{AS_ROOT}
-      $as_root mkdir -p #{GUARD_DIR} && $as_root chmod 700 #{GUARD_DIR} || exit 4
-      if ! $as_root test -s #{GUARD_DIR}/was; then
-        firewall=off; $as_root ufw status 2>/dev/null | grep -q '^Status: active' && firewall=on
-        ssh=open; $as_root test -e #{SSH_DROP_IN} && ssh=hardened
-        echo "$firewall $ssh" | $as_root tee #{GUARD_DIR}/was >/dev/null || exit 4
-      fi
-      $as_root tee #{GUARD_DIR}/undo-#{token}.sh >/dev/null <<'UNDO' || exit 4
-      PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
-      sleep #{seconds}
-      [ "$(cat #{GUARD_DIR}/run 2>/dev/null)" = #{token} ] || exit 0
-      read -r firewall ssh < #{GUARD_DIR}/was || exit 0
-      [ "$firewall" = off ] && ufw --force disable
-      if [ "$ssh" = open ]; then
-        rm -f #{SSH_DROP_IN}
-        systemctl reload ssh || systemctl reload sshd || service ssh reload
-      fi
-      rm -rf #{GUARD_DIR}
-      UNDO
-      echo #{token} | $as_root tee #{GUARD_DIR}/run >/dev/null || exit 4
-      $as_root setsid nohup sh #{GUARD_DIR}/undo-#{token}.sh </dev/null >/dev/null 2>&1 &
-      echo GUARD_OK
-    SH
-  end
-
-  # Run as deploy on a new connection: that it runs at all is the proof. A guard that
-  # is gone has already undone the hardening, so that is not a success.
-  REACHED = <<~SH.freeze
-    sudo -n test -s #{GUARD_DIR}/run || { echo "the time ran out and the server undid the changes" >&2; exit 4; }
-    sudo -n rm -rf #{GUARD_DIR} || exit 4
-    echo REACHED_OK
-  SH
-
   # progress: called with the steps so far, after each one.
   def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, progress: nil, after: nil)
     @server = server
     @harden = HardenServer.new(server, root_ssh: root_ssh, deploy_ssh: deploy_ssh, auditor: auditor,
-                               on_step: ->(step) { record(step) })
+                               on_step: ->(step) { record(step) }, gate: SshWayBack::GATE)
     @deploy_ssh = deploy_ssh
     @progress = progress
     @after = after || -> { refresh_what_conductor_knows }
@@ -236,16 +188,16 @@ class PrepareServer
     run("packages", PACKAGES, @privileged) or return failed
     run("docker", DOCKER, @privileged) or return failed
 
-    run("guard", self.class.guard_script(SecureRandom.hex(8)), @privileged) or return failed
+    run("guard", SshWayBack::ARM, @privileged) or return failed
 
     hardened = @harden.call
-    return failed("#{hardened.error.to_s.strip.delete_suffix(":")}. #{UNDOES_ITSELF}") unless hardened.ok?
+    return failed("#{hardened.error.to_s.strip.delete_suffix(":")}. #{SshWayBack::PROMISE}") unless hardened.ok?
 
     # New connections from here: that is what proves the way in, and group membership
     # is decided when a session starts.
     deploy = @deploy_ssh || SshConnection.new(@server, user: HardenServer::DEPLOY_USER)
-    run("reached", REACHED, deploy) or return failed(
-      "Conductor could not confirm its login after changing the firewall and SSH. #{UNDOES_ITSELF} (#{@error})"
+    run("reached", SshWayBack::REACHED, deploy) or return failed(
+      "Conductor could not confirm its login after changing the firewall and SSH. #{SshWayBack::PROMISE} (#{@error})"
     )
     run("proxy", PROXY, deploy) or return failed
 
