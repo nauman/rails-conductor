@@ -32,7 +32,9 @@ class SshWayBack
   #
   # A step that fails ends the script with `firing` and the copies still there, and
   # systemd runs it again. The second pass is for the case that systemd could not end
-  # the change: that must not keep the server from going back.
+  # the change: that must not keep the server from going back. The state goes before the
+  # unit, in one step: cut off between the two, a unit is left that does nothing, and not
+  # a `firing` that no unit would ever end and every later run would wait for.
   RESTORE = <<~SH.freeze
     PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
     cd #{DIR} || exit 0
@@ -52,10 +54,11 @@ class SshWayBack
       systemctl try-reload-or-restart ssh || systemctl try-reload-or-restart sshd || exit 1
       [ "$pass" = 2 ] || sleep 15
     done
+    rm -rf #{DIR}.done
+    mv #{DIR} #{DIR}.done || exit 1
     systemctl disable #{UNIT}
     rm -f #{UNIT_FILE}
     rm -rf #{DIR}.done
-    mv #{DIR} #{DIR}.done && rm -rf #{DIR}.done
   SH
 
   # Copies are kept only while a clock is still running on them (`again`). Those of an
@@ -76,6 +79,8 @@ class SshWayBack
     again=no
     [ ! -e armed ] || again=yes
     [ ! -e firing ] || { echo "the server is still undoing an earlier run; try again in a minute" >&2; exit 4; }
+    # KILL: a change ended by a plain stop would be reported as one that succeeded.
+    systemctl kill --signal=KILL #{CHANGE_UNIT} 2>/dev/null || true
     systemctl stop #{CHANGE_UNIT} 2>/dev/null || true
     if [ "$again" = no ]; then
       rm -rf saved; mkdir saved
@@ -92,6 +97,7 @@ class SshWayBack
     cat > #{UNIT_FILE} <<'UNIT'
     [Unit]
     Description=Undo a server preparation that nobody could log in after
+    ConditionPathExists=#{DIR}/undo.sh
     [Service]
     ExecStart=/bin/sh #{DIR}/undo.sh
     Restart=on-failure

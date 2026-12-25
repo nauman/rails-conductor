@@ -231,6 +231,28 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
+  # systemd counts the end by a plain stop as success, and the older run would go on.
+  test "a new run kills what an older one is still changing" do
+    in_a_sandbox do |dir|
+      calls = armed_host(dir).read("calls").lines.map(&:strip)
+      assert_operator calls.index("systemctl kill --signal=KILL #{SshWayBack::CHANGE_UNIT}"), :<, calls.index("ufw status")
+    end
+  end
+
+  test "a restore cut off while it was tidying up does not stand in the way of the next run" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.harden!
+      host.time_is_up!
+      undo = host.read("#{host.state}/undo.sh")
+      run_shell(undo[0...undo.index("systemctl disable")], env: host.env)
+      assert host.exist?(SshWayBack::UNIT_FILE)
+      assert_match(%r{ConditionPathExists=.*/conductor-prepare/undo.sh}, host.read(SshWayBack::UNIT_FILE))
+
+      assert_includes on(host, SshWayBack::ARM).first, "GUARD_OK"
+    end
+  end
+
   test "a change that systemd could not end is undone by the second pass" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
