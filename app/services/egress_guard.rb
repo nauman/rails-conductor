@@ -54,9 +54,7 @@ module EgressGuard
   end
 
   def reserved_addresses(organization)
-    vetted_org_ids = Organization.where(trust_level: "trusted")
-                                 .where("signup_source IS NULL OR signup_source <> ?", Organization::OPEN_SIGNUP)
-                                 .where.not(id: organization&.id).select(:id)
+    vetted_org_ids = Organization.operator_vetted.where.not(id: organization&.id).select(:id)
     stored = Server.where(organization_id: vetted_org_ids).or(Server.where(organization_id: nil))
                    .pluck(:ip_address).compact
     configured = ENV["CONDUCTOR_RESERVED_ADDRESSES"].to_s.split(",").map(&:strip)

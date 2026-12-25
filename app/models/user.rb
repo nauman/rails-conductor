@@ -85,6 +85,20 @@ class User < ApplicationRecord
     Organization.create_for(self, name: email.split("@").first)
   end
 
+  # Which kind of outside org this person is known here through — nil for the
+  # operator's own people. Invitations count as well as memberships: being removed
+  # from a customer's org does not make someone one of ours.
+  def outside_source
+    return nil if admin? || organizations.operator_vetted.exists?
+
+    known_through = organizations.pluck(:signup_source) +
+                    Organization.joins(:invitations).where(invitations: { email: email.to_s.downcase }).pluck(:signup_source)
+    return Organization::CUSTOMER if known_through.include?(Organization::CUSTOMER)
+
+    # Only the open sign-up path verifies an address for someone who is not an admin.
+    Organization::OPEN_SIGNUP if known_through.include?(Organization::OPEN_SIGNUP) || email_verified_at?
+  end
+
   has_many :memberships, dependent: :destroy
   has_many :organizations, through: :memberships
 

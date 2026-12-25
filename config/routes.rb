@@ -123,10 +123,13 @@ Rails.application.routes.draw do
   # Platform admin (webmaster) — cross-org administration
   namespace :admin do
     root to: "organizations#index"
-    resources :organizations, only: [:index, :show] do
+    resources :organizations, only: [:index, :show, :new, :create] do
       member do
         post :suspend
         post :reinstate
+        post :customer
+        post :team
+        post :resend_invitations
       end
     end
     resources :users, only: [:index]

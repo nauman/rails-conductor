@@ -8,11 +8,16 @@
     </nav>
   </div>
 
-  <div class="mt-6 rounded-large border border-border bg-surface shadow-soft">
+  <div class="mt-4 flex justify-end">
+    <%= link_to "New customer", new_admin_organization_path, class: "rounded-control bg-primary px-3 py-1.5 text-sm font-medium text-white" %>
+  </div>
+
+  <div class="mt-4 rounded-large border border-border bg-surface shadow-soft">
     <table class="w-full text-sm">
       <thead class="text-left font-mono text-2xs uppercase tracking-label text-faint">
         <tr class="border-b border-border">
           <th class="px-5 py-3">Organization</th>
+          <th class="px-5 py-3">Kind</th>
           <th class="px-5 py-3">Members</th>
           <th class="px-5 py-3">Onboarded</th>
           <th class="px-5 py-3"></th>
@@ -22,6 +27,7 @@
         <% @organizations.each do |org| %>
           <tr>
             <td class="px-5 py-3 font-medium text-ink"><%= org.name %></td>
+            <td class="px-5 py-3 text-body"><%= organization_kind(org) %></td>
             <td class="px-5 py-3 text-body"><%= org.users.size %></td>
             <td class="px-5 py-3">
               <%= rui_badge(text: org.onboarded? ? "yes" : "pending", color: org.onboarded? ? :success : :warning, size: :sm) %>

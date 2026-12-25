@@ -52,7 +52,8 @@ class KamalDeployer
   def deploy!
     deployment.start!
     log "Deploying #{app.name} via Kamal (control machine: Conductor)"
-    return fail_with("Refused: #{app.control_plane_refusal}") if app.control_plane_refusal
+    refusal = app.current_control_plane_refusal
+    return fail_with("Refused: #{refusal}") if refusal
 
     return fail_with("App has no repository_url") if app.repository_url.blank?
     return fail_with("App has no target host") if deploy_server&.ip_address.blank?
@@ -153,7 +154,8 @@ class KamalDeployer
   def rollback!(version)
     deployment.start!
     log "Rolling back #{app.name} to release #{version} via Kamal (control machine: Conductor)"
-    return fail_with("Refused: #{app.control_plane_refusal}") if app.control_plane_refusal
+    refusal = app.current_control_plane_refusal
+    return fail_with("Refused: #{refusal}") if refusal
 
     return fail_with("App has no repository_url") if app.repository_url.blank?
     return fail_with("App has no target host") if deploy_server&.ip_address.blank?

@@ -1,0 +1,26 @@
+<% content_for :title, "New customer · Conductor" %>
+
+<section class="mx-auto max-w-md">
+  <%= link_to "← All organizations", admin_organizations_path, class: "text-sm text-muted hover:text-ink" %>
+  <h1 class="mt-2 font-display text-xl text-ink">New customer</h1>
+  <p class="mt-1 text-sm text-muted">
+    Creates a separate organization and emails its owner an invitation. They get full control of their own
+    servers. None of their code runs on Conductor's host, and each server must be verified first.
+  </p>
+
+  <%= form_with model: @organization, url: admin_organizations_path, method: :post, class: "mt-6 space-y-4" do |f| %>
+    <% if @organization.errors.any? %>
+      <%= rui_alert(type: :danger) { @organization.errors.full_messages.to_sentence } %>
+    <% end %>
+    <div>
+      <%= f.label :name, "Customer name", class: "block text-sm font-medium text-body" %>
+      <%= f.text_field :name, required: true, class: "mt-1 block w-full rounded-control border-border-strong sm:text-sm" %>
+    </div>
+    <div>
+      <%= label_tag "organization_owner_email", "Owner's email", class: "block text-sm font-medium text-body" %>
+      <%= email_field_tag "organization[owner_email]", @owner_email, id: "organization_owner_email", required: true,
+            class: "mt-1 block w-full rounded-control border-border-strong sm:text-sm" %>
+    </div>
+    <%= f.submit "Create and invite", class: "w-full cursor-pointer rounded-control bg-primary px-4 py-2.5 text-sm font-medium text-white" %>
+  <% end %>
+</section>

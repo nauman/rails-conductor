@@ -62,7 +62,8 @@ class KamalOps
     # was never meant to resolve, and reporting THAT — while the operator's actual
     # question, "then what does deploy it", went unanswered.
     # Every kamal verb parses the repo's deploy.yml (ERB) on this host.
-    return @app.control_plane_refusal if @app.control_plane_refusal
+    refusal = @app.current_control_plane_refusal
+    return refusal if refusal
 
     if FleetCanon.shape_for(@app)[:driver] == "external"
       return "#{@app.name} does not deploy via kamal — Conductor is not its driver. " \
