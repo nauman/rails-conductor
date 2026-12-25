@@ -14,7 +14,8 @@ class BackupsController < ApplicationController
   end
 
   def new
-    @backup = current_organization.backups.new
+    # On, and for as long as "Protect it nightly" keeps them: the page calls that the default.
+    @backup = current_organization.backups.new(enabled: true, retention_days: BackupDefaults::RETENTION_DAYS)
     load_form_data
   end
 

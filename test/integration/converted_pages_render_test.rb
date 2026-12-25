@@ -155,6 +155,12 @@ class ConvertedPagesRenderTest < ActionDispatch::IntegrationTest
     assert_empty nested
   end
 
+  test "a new backup runs every night unless someone unticks it" do
+    get new_backup_path
+    assert_select "input[type=checkbox][name='backup[enabled]'][checked]"
+    assert_select "input[name='backup[retention_days]'][value='14']"
+  end
+
   test "the bucket in the backup form can be created from it" do
     asked = []
     maker = Object.new
