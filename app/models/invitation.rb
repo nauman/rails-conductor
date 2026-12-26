@@ -14,9 +14,8 @@ class Invitation < ApplicationRecord
   # Invitation mail goes out from the instance's sender, so a `new` org's cap is
   # also a cap on how much mail a stranger can make us send (plan 02 § 5.3).
   def within_tenant_invitation_limit
-    return unless organization && TenantLimits.invitation_limit_reached?(organization)
-
-    errors.add(:base, "New organizations can send up to #{TenantLimits.limit(organization, :invitations)} invitations")
+    refusal = organization && TenantLimits.invitation_refusal(organization)
+    errors.add(:base, refusal) if refusal
   end
 
   # § 4.2 residual: a tenant inviting the platform admin hopes the admin clicks,

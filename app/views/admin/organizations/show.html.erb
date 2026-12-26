@@ -29,6 +29,28 @@
     <% end %>
   </p>
 
+  <% if Billing.applies_to?(@organization) %>
+    <% standing = Billing.standing(@organization) %>
+    <div class="mt-6 rounded-large border border-border bg-surface px-5 py-4 shadow-soft">
+      <p class="text-sm text-body"><strong>Plan:</strong> <%= billing_summary(standing) %></p>
+      <% if @organization.subscription&.live? %>
+        <p class="mt-1 text-sm text-muted">Charged by Stripe, <%= @organization.subscription.price %> (<%= @organization.subscription.status %>). Suspending it here does not stop the charges: cancel in Stripe too.</p>
+      <% else %>
+        <%= form_with url: plan_admin_organization_path(@organization), method: :patch, class: "mt-3 flex flex-wrap items-end gap-3 text-sm" do |f| %>
+          <div>
+            <%= f.label :complimentary_plan, "Plan without paying", class: "mb-1 block text-xs text-muted" %>
+            <%= f.select :complimentary_plan, options_for_select(Plan.all.map { |plan| [ plan.name, plan.key ] }, @organization.complimentary_plan), { include_blank: "None" }, class: "rounded-control border-border-strong text-sm" %>
+          </div>
+          <div>
+            <%= f.label :complimentary_until, "Until (empty: no end)", class: "mb-1 block text-xs text-muted" %>
+            <%= f.date_field :complimentary_until, value: @organization.complimentary_until, class: "rounded-control border-border-strong text-sm" %>
+          </div>
+          <%= f.submit "Save", class: "cursor-pointer rounded-control border border-border px-3 py-2 text-sm" %>
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
+
   <div class="mt-6 rounded-large border border-border bg-surface shadow-soft">
     <div class="border-b border-border px-5 py-3 text-sm font-semibold text-body">Members</div>
     <ul class="divide-y divide-border">

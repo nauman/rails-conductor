@@ -57,6 +57,7 @@ class StripeCardCheck
     raise Error, "The card could not be verified (#{intent['status']}). Try another card." unless intent["status"] == "succeeded"
 
     organization.update!(card_verified_at: Time.current)
+    Billing.start_trial!(organization)
     true
   end
 

@@ -1,0 +1,16 @@
+<%# The plans side by side. `action` renders what stands under each, given the plan. %>
+<div class="grid gap-5 md:grid-cols-3">
+  <% Plan.all.each do |plan| %>
+    <div class="flex flex-col rounded-large border border-border bg-surface p-6 shadow-soft" data-plan="<%= plan.key %>">
+      <h3 class="font-display text-xl text-ink"><%= plan.name %></h3>
+      <p class="mt-1 text-sm text-muted"><%= plan.pitch %></p>
+      <p class="mt-4 text-ink"><span class="font-display text-4xl"><%= plan.price(interval) %></span> <span class="text-sm text-muted">a <%= interval %></span></p>
+      <ul class="mt-4 flex-1 space-y-1.5 text-sm text-body">
+        <li><strong><%= plan_limit(plan.servers, "server") %></strong></li>
+        <li><%= plan.people ? pluralize(plan.people, "person") : "Unlimited people" %></li>
+        <li>Unlimited apps and deploys</li>
+      </ul>
+      <div class="mt-6"><%= action.call(plan) %></div>
+    </div>
+  <% end %>
+</div>
