@@ -589,6 +589,12 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :app_type, inclusion: { in: AppType::KEYS }
+  validate :organization_may_add_apps, on: :create
+  def organization_may_add_apps
+    refusal = organization && TenantLimits.app_refusal(organization)
+    errors.add(:base, refusal) if refusal
+  end
+
   validate :native_is_for_rails, if: -> { app_type_changed? || deploy_method_changed? }
   # A self-managed app is Conductor's own release, reconciled as such.
   validate :self_managed_is_for_the_operator, if: -> { self_managed_changed? && self_managed? }

@@ -74,7 +74,7 @@ class ApplicationController < ActionController::Base
   # Paths reachable before the card check: signing in/out, sign-up itself, and the
   # card step. NOT the rest of /onboarding — registering a server is real work.
   CARD_EXEMPT = %r{\A/(onboarding/card|users/sign|signup)(/|\z)}
-  ONBOARDING_EXEMPT = %r{\A/(onboarding|users/sign|signup)(/|\z)}
+  ONBOARDING_EXEMPT = %r{\A/(onboarding|billing|users/sign|signup)(/|\z)}
 
   def require_onboarding
     return unless current_user && current_organization

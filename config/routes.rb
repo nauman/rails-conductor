@@ -109,6 +109,16 @@ Rails.application.routes.draw do
   # First-run onboarding (name your organization)
   resource :onboarding, only: [:show, :update], controller: "onboarding"
 
+  # The hosted service's own plans and payments (config/plans.yml). 404s nothing and shows
+  # nothing unless billing is configured.
+  resource :billing, only: :show, controller: "billing" do
+    post :subscribe
+    post :change
+    post :manage
+    get :returned
+  end
+  post "/webhooks/stripe", to: "stripe_webhooks#create", as: :stripe_webhook
+
   # Organization members + invitations
   resources :members, only: [:index, :update, :destroy]
   resources :invitations, only: [:create]
@@ -130,6 +140,7 @@ Rails.application.routes.draw do
         post :customer
         post :team
         post :resend_invitations
+        patch :plan
       end
     end
     resources :users, only: [:index]

@@ -1,0 +1,4 @@
+<%= render layout: "billing_mailer/message", locals: { button: "Update the card" } do %>
+  <p>The last payment for <strong><%= @organization.name %></strong> did not go through. Everything works as before until <strong><%= day(@date) %></strong>.</p>
+  <p>Please update the card or pay the open invoice before then. After that date you can no longer deploy or add servers and apps. The apps you already run are not touched.</p>
+<% end %>

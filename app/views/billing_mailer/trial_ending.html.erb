@@ -1,0 +1,4 @@
+<%= render layout: "billing_mailer/message", locals: { button: "Choose a plan" } do %>
+  <p>The trial of <strong><%= @organization.name %></strong> ends on <strong><%= day(@date) %></strong>. You will not be charged unless you choose a plan.</p>
+  <p>Without a plan you can no longer deploy or add servers and apps. The apps you already run are not touched.</p>
+<% end %>

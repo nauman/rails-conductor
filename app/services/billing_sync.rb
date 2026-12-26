@@ -1,0 +1,71 @@
+# Copies one subscription from Stripe. Webhooks, the return from checkout and the daily
+# sweep all come through here, and each asks Stripe what is true now, so it does not matter
+# which arrives first or whether one is lost.
+class BillingSync
+  def initialize(client: StripeClient.new)
+    @client = client
+  end
+
+  # Returns the outcome in a few words, for the event log.
+  def call(organization, stripe_id)
+    found = @client.get("/v1/subscriptions/#{stripe_id}")
+    return "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
+
+    outcome = organization.with_lock { store(organization, found) }
+    BillingNotices.new(organization.reload).deliver_due
+    outcome
+  end
+
+  # Subscriptions Stripe has for this organization that it would charge for.
+  def live(organization)
+    return [] if organization.stripe_customer_id.blank?
+
+    @client.get("/v1/subscriptions", customer: organization.stripe_customer_id, limit: 10)
+           .fetch("data").select { |found| Subscription::LIVE.include?(found["status"]) }
+  end
+
+  private
+
+  def store(organization, found)
+    subscription = organization.subscription || organization.build_subscription
+    if subscription.stripe_id.present? && subscription.stripe_id != found["id"]
+      # An old subscription's last events must not overwrite the one in use.
+      return "older subscription, ignored" unless Subscription::LIVE.include?(found["status"])
+
+      if subscription.live?
+        Rails.logger.error("[billing] organization #{organization.id} has two live subscriptions: #{subscription.stripe_id}, #{found['id']}")
+        return "second live subscription: refund and cancel one in Stripe"
+      end
+      subscription.past_due_since = subscription.ended_at = nil
+    end
+
+    subscription.update!(attributes(subscription, found))
+    subscription.status
+  end
+
+  def attributes(subscription, found)
+    item = found.dig("items", "data", 0) || {}
+    price = item["price"] || {}
+    status = found.fetch("status")
+    {
+      stripe_id: found.fetch("id"), status: status,
+      plan: price.dig("metadata", "conductor_plan") || found.dig("metadata", "conductor_plan"),
+      interval: price.dig("recurring", "interval"), amount: price["unit_amount"], currency: price["currency"],
+      current_period_end: time(item["current_period_end"]),
+      cancel_at: time(found["cancel_at"]) || (time(item["current_period_end"]) if found["cancel_at_period_end"]),
+      ended_at: time(found["ended_at"]),
+      past_due_since: past_due_since(subscription, status)
+    }
+  end
+
+  # From the first time we hear of it until a payment goes through. A subscription Stripe
+  # gives up on keeps the date, so the days promised after a failed payment still count.
+  def past_due_since(subscription, status)
+    return if Subscription::PAID.include?(status)
+    return subscription.past_due_since unless %w[past_due unpaid].include?(status)
+
+    subscription.past_due_since || Time.current
+  end
+
+  def time(seconds) = (Time.zone.at(seconds) if seconds)
+end

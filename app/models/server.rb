@@ -61,9 +61,8 @@ class Server < ApplicationRecord
   end
 
   def within_tenant_server_limit
-    return unless organization && TenantLimits.server_limit_reached?(organization)
-
-    errors.add(:base, "New organizations can register up to #{TenantLimits.limit(organization, :servers)} servers")
+    refusal = organization && TenantLimits.server_refusal(organization)
+    errors.add(:base, refusal) if refusal
   end
 
   # Proof of control (§ 5.4). Servers of orgs the operator vetted never needed it.

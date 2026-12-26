@@ -1,0 +1,33 @@
+# What the hosted service charges and what each plan includes. The pricing page, the
+# limits and Stripe all read this file.
+#
+# Changing a price: edit it here, then run `bin/rails billing:setup` (docs: billing guide).
+# That makes a new Stripe price; people already subscribed keep the price they have.
+currency: usd           # amounts below are in its smallest unit (cents)
+trial_days: 14          # no charge follows a trial: the customer picks a plan
+grace_days: 14          # after a failed payment, everything works this long
+backup_days_after: 30   # after that, scheduled backups go on this long
+
+# servers / people: how many a plan covers. Empty means no limit.
+plans:
+  starter:
+    name: Starter
+    for: One or two servers
+    month: 1500
+    year: 15000
+    servers: 2
+    people: 3
+  growth:
+    name: Growth
+    for: A team with several apps
+    month: 3900
+    year: 39000
+    servers: 10
+    people: 10
+  business:
+    name: Business
+    for: A fleet, or many clients
+    month: 8900
+    year: 89000
+    servers: 30
+    people:

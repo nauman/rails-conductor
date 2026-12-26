@@ -53,6 +53,18 @@ module Admin
       redirect_to admin_organization_path(params[:id]), alert: e.message
     end
 
+    # A plan without Stripe: a pilot customer invoiced by hand, or a gift.
+    def plan
+      organization = Organization.find(params[:id])
+      plan = Plan.find(params[:complimentary_plan])
+      if plan && organization.subscription&.live?
+        return redirect_to admin_organization_path(organization), alert: "Stripe is charging #{organization.name}. Cancel that subscription first."
+      end
+
+      organization.update!(complimentary_plan: plan&.key, complimentary_until: (params[:complimentary_until].presence if plan))
+      redirect_to admin_organization_path(organization), notice: plan ? "#{organization.name} has the #{plan.name} plan without paying." : "#{organization.name} no longer has a free plan."
+    end
+
     # Plan 02 § 5.3: an admin can always demote or suspend. Suspension revokes
     # tokens and OAuth grants; SshConnection then refuses the org's servers.
     def suspend

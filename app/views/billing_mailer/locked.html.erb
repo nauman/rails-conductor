@@ -1,0 +1,4 @@
+<%= render layout: "billing_mailer/message", locals: { button: "Choose a plan" } do %>
+  <p><strong><%= @organization.name %></strong> has no active plan, so you cannot deploy or add servers and apps now.</p>
+  <p>Your apps keep running. Scheduled backups go on until <strong><%= day(@date + Plan.backup_days_after) %></strong>. You can still restore a backup and read logs.</p>
+<% end %>

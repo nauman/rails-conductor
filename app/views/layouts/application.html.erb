@@ -61,7 +61,7 @@
             <% if user_signed_in? %>
               <%
                 data_active     = %w[/backups /database_clusters /database_pulls].any? { |p| request.path.start_with?(p) }
-                settings_active = %w[/credentials /ssh_keys /members /mcp_tokens /organizations /integrations /admin].any? { |p| request.path.start_with?(p) }
+                settings_active = %w[/credentials /ssh_keys /members /mcp_tokens /organizations /billing /integrations /admin].any? { |p| request.path.start_with?(p) }
               %>
               <%# Scrollable on mobile so no item is clipped/unreachable; at md+
                   overflow is visible so the Data/Settings dropdowns can hang down. %>
@@ -80,6 +80,9 @@
                   <%= nav_group "Settings", active: settings_active do %>
                     <%= nav_menu_link "Members", members_path, active: request.path.start_with?('/members') %>
                     <%= nav_menu_link "Organizations", organizations_path, active: request.path.start_with?('/organizations') %>
+                    <% if current_organization && Billing.applies_to?(current_organization) %>
+                      <%= nav_menu_link "Billing", billing_path, active: request.path.start_with?('/billing') %>
+                    <% end %>
                     <%= nav_menu_link "SSH Keys", ssh_keys_path, active: request.path.start_with?('/ssh_keys') %>
                     <%= nav_menu_link "Credentials", credentials_path, active: request.path.start_with?('/credentials') %>
                     <%= nav_menu_link "API Tokens", mcp_tokens_path, active: request.path.start_with?('/mcp_tokens') %>
@@ -116,6 +119,7 @@
       </header>
 
       <main class="flex-1">
+        <%= render "billing/banner" if user_signed_in? && current_organization %>
         <% if notice.present? %>
           <div class="bg-primary-tint border-b border-primary/30">
             <div class="max-w-7xl mx-auto px-4 py-3">

@@ -82,7 +82,15 @@ env:
     - SES_SMTP_PASSWORD
     - SENTRY_DSN
     - CONDUCTOR_MCP_TOKEN
+    # Hosted sign-up and billing. Kamal refuses a secret it cannot find, so each is listed
+    # only when it is set.
+<% %w[STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET TURNSTILE_SECRET_KEY].select { |name| ENV[name].to_s != "" }.each do |name| %>
+    - <%= name %>
+<% end %>
   clear:
+<% %w[SIGNUP_MODE SIGNUP_TERMS_URL STRIPE_PUBLISHABLE_KEY STRIPE_TAX TURNSTILE_SITE_KEY SUPPORT_EMAIL LEGAL_NAME LEGAL_ADDRESS LEGAL_LAW].select { |name| ENV[name].to_s != "" }.each do |name| %>
+    <%= name %>: <%= ENV[name].to_json %>
+<% end %>
     # Run the Solid Queue Supervisor inside the web server's Puma process to do jobs.
     SOLID_QUEUE_IN_PUMA: true
 

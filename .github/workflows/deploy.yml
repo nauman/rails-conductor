@@ -77,6 +77,19 @@ jobs:
       SES_SMTP_PASSWORD: ${{ secrets.SES_SMTP_PASSWORD }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       CONDUCTOR_MCP_TOKEN: ${{ secrets.CONDUCTOR_MCP_TOKEN }}
+      # Hosted sign-up and billing, all optional: config/deploy.yml passes on only what is set.
+      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+      STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+      TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+      STRIPE_PUBLISHABLE_KEY: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
+      STRIPE_TAX: ${{ vars.STRIPE_TAX }}
+      TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+      SIGNUP_MODE: ${{ vars.SIGNUP_MODE }}
+      SIGNUP_TERMS_URL: ${{ vars.SIGNUP_TERMS_URL }}
+      SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+      LEGAL_NAME: ${{ vars.LEGAL_NAME }}
+      LEGAL_ADDRESS: ${{ vars.LEGAL_ADDRESS }}
+      LEGAL_LAW: ${{ vars.LEGAL_LAW }}
     steps:
       - uses: actions/checkout@v7
         with:
