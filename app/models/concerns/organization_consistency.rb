@@ -11,8 +11,17 @@
 module OrganizationConsistency
   extend ActiveSupport::Concern
 
+  included { class_attribute :same_organization_associations, default: [] }
+
+  # Which of them belong to somebody else, or to the operator.
+  def borrowed
+    same_organization_associations.select { |name| public_send(name) && public_send(name).organization_id != organization_id }
+                                  .map { |name| name.to_s.humanize(capitalize: false) }
+  end
+
   class_methods do
     def validate_same_organization(*associations)
+      self.same_organization_associations += associations
       validate do
         associations.each do |assoc|
           related = public_send(assoc)
