@@ -1,97 +1,79 @@
 ---
-title: Backup credentials (Cloudflare R2)
-description: Create the R2 bucket and the S3 access key pair Conductor needs to upload database backups, and avoid the API-token confusion that silently breaks uploads.
+title: Backup storage (Wasabi, Cloudflare R2, Amazon S3)
+description: Connect the bucket your database backups go to. Choose the service, paste a key pair, and Conductor tests it before any backup uses it.
 order: 8
 ---
 
-# Backup credentials (Cloudflare R2)
+# Backup storage
 
-A backup needs two things that are easy to confuse: a **bucket** to write to, and
-an **S3 access key pair** to write with. Conductor can create the bucket for you.
-It deliberately does **not** mint the key pair — see [Why Conductor doesn't mint
-keys](#why-conductor-doesnt-mint-keys).
+Backups go from your server straight to a bucket you own. You need two things: a
+**private bucket**, and an **access key pair** that can list it and read, write and delete
+objects in it.
 
-## The one mistake worth naming first
+**Credentials → Connect storage**, then choose a service. Conductor fills in the address,
+saves the connection and tests it at once: it writes a small file, reads it back, lists it
+and deletes it. A connection that fails is kept so you can fix it, and no backup uses it
+until it passes.
 
-Cloudflare's R2 token screen shows you **two different things**:
+## Which one
+
+| | Good to know |
+|---|---|
+| **Wasabi** | On pay-as-you-go, every file is billed for at least 90 days and the account for at least 1 TB a month |
+| **Cloudflare R2** | No charge for downloads, so a restore costs nothing extra |
+| **Amazon S3** | Downloads out of AWS are charged |
+
+Backblaze B2, DigitalOcean Spaces and any other service that speaks the S3 API work too. A
+service on your own private network can be used only on a self-hosted Conductor.
+
+## Wasabi
+
+1. Create a bucket. Note its **region**.
+2. **Access Keys → Create Access Key**, for a user limited to this bucket.
+3. In Conductor, choose Wasabi and the same region, and paste the pair.
+
+## Amazon S3
+
+1. Create a bucket with public access blocked. Note its **region**.
+2. In IAM, create a user with this policy and an access key for it:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::YOUR-BUCKET" },
+    { "Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::YOUR-BUCKET/*" }
+  ]
+}
+```
+
+3. In Conductor, choose Amazon S3 and the same region, and paste the pair.
+
+## Cloudflare R2
+
+1. Create a bucket. If you choose a **jurisdiction** (such as the EU) for it, choose the same
+   one in Conductor: such a bucket answers at its own address only.
+2. **R2 → Manage API tokens → Create API token**, with **Object Read & Write**, for this
+   bucket only. If you limit it to certain IP addresses, allow your servers' (they upload)
+   and Conductor's (it runs the test).
+3. Copy the **Access Key ID** and **Secret Access Key** at the bottom of the page.
+4. In Conductor, choose Cloudflare R2 and paste the pair and your **Account ID**.
+
+Cloudflare shows two different things on that page:
 
 | What you see | What it is | Use it for backups? |
 |---|---|---|
-| **Token value** (`v1.0-…`) | A Cloudflare **API token** — a bearer token for the Cloudflare REST API | **No** |
-| **Access Key ID** + **Secret Access Key** | An **S3 credential pair** | **Yes** |
+| **Token value** | A token for Cloudflare's own API | **No** |
+| **Access Key ID** + **Secret Access Key** | An S3 key pair | **Yes** |
 
-Backups upload over the S3 protocol (`aws s3 cp`), which can only authenticate
-with the key pair. An API token pasted into the same field looks completely
-valid — right account, right permissions, no error on save — and then every
-upload fails at the storage layer. Copy the **bottom** pair, not the top value.
+## Then
 
-## 1. Create the bucket
+**Backups → Protect** gives every app without a backup a nightly one, kept for 14 days. On a
+backup's page, **Run now** makes one at once and **Test a restore** proves it.
 
-In Conductor, on the backup form, use **Create bucket** next to the bucket name
-field, or over MCP:
-
-```
-conductor_storage action=create_bucket bucket=<name>
-```
-
-Creating an existing bucket is a no-op, so it is safe to re-run. Bucket names
-must be lowercase letters, digits, and hyphens (3–63 chars).
-
-Region: leave the location hint unset unless you have a reason. **It cannot be
-changed after creation** — moving data later means creating a second bucket and
-copying.
-
-## 2. Create the S3 key pair
-
-In the Cloudflare dashboard, in **the account that owns the bucket** (an R2
-token is account-scoped and cannot reach buckets in another account):
-
-1. **R2** → **API** → **Manage API tokens** → **Create API token**.
-2. **Token name**: something traceable, e.g. `conductor-backups`.
-3. **Permissions**: **Object Read & Write**.
-   Not *Admin Read & Write* — backups never create or delete buckets, and a
-   backup credential that can delete a bucket can delete your backups.
-4. **Specify bucket(s)**: **Apply to specific buckets** → your backup bucket.
-   Scoping matters: this key will sit on Conductor and be used by every app.
-5. **TTL**: no expiry, unless you have a rotation process that will actually
-   rotate it. An expiring backup credential fails silently at 3am.
-6. *(Optional)* **Client IP filtering**: the **app servers'** public IPs, not
-   Conductor's. Dumps are produced and uploaded on the box being backed up.
-7. **Create**, then copy **Access Key ID** and **Secret Access Key**. The secret
-   is shown **once**.
-
-## 3. Store it in Conductor
-
-**Credentials → New credential**:
-
-| Field | Value |
-|---|---|
-| Name | e.g. `R2 backups (<bucket>)` |
-| Provider | Cloudflare |
-| API key | **Access Key ID** |
-| API secret | **Secret Access Key** |
-| Account ID | The Cloudflare account that owns the bucket |
-
-The account ID is required — it forms the S3 endpoint
-`https://<account_id>.r2.cloudflarestorage.com`.
-
-Re-saving a credential with the secret field left blank **keeps** the stored
-secret. To replace it, paste the new one; to remove it, use the explicit clear
-action.
-
-## 4. Point backups at it and prove it works
-
-On each backup, set **Credential** and **Bucket**, then **Run now**. Do not stop
-at a green status — open the run and confirm:
-
-- the dump is a valid gzip archive (checked before upload);
-- the object was **confirmed present in the bucket** after upload, by asking the
-  bucket, not by the exit code of the upload;
-- a **restore verification** succeeded — the dump was restored into a throwaway
-  Postgres container and the table count reported.
-
-That last one is the only evidence that matters. A backup that has never been
-restored is a hypothesis.
+Leaving the key fields blank when you edit a connection keeps the stored ones. To move to
+another bucket, connect it and choose it on each backup; the old dumps stay where they are.
 
 ## Why Conductor doesn't mint keys
 
@@ -109,10 +91,10 @@ so a person issues it and hands it over.
 
 | Symptom | Cause |
 |---|---|
-| Upload fails, credential looks right | An API token was pasted instead of the Access Key ID / Secret pair |
-| `NoSuchBucket` | Bucket is in a different Cloudflare account than the token, or was never created |
+| "does not know this access key ID" | On R2, the token value was pasted instead of the pair below it |
+| "There is no bucket named …" | It was never created, or is in another region, account or jurisdiction |
 | `aws: command not found` | The AWS CLI is missing on the **app server** — the upload runs there, not on the Conductor host |
-| `AccessDenied` on upload | Token scoped to specific buckets, but not this one |
+| "These keys may not …" | The key is limited to other buckets, or may not list or delete |
 | Dump uploads but restore verification fails | The dump is truncated or corrupt — the backup was never usable; treat as a failure |
 
 ## Know that it restores

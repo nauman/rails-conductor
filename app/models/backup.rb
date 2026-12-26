@@ -18,6 +18,14 @@ class Backup < ApplicationRecord
   # run, which is why a skipped night used to leave no evidence at all.
   has_many :runs, class_name: "BackupRun", dependent: :destroy
 
+  # A storage connection is one bucket at one vendor, so it answers both questions.
+  before_validation do
+    if credential&.object_storage?
+      self.provider = credential.storage_vendor
+      self.bucket_name = credential.bucket_name
+    end
+  end
+
   validates :provider, presence: true, inclusion: { in: PROVIDERS }
   # bucket_name reaches a SHELL on the managed box — the dump path, stat, rm -f,
   # the S3 URI, and the upload confirmation — and it is editable by owners AND
@@ -74,7 +82,7 @@ class Backup < ApplicationRecord
 
   # True when the credential can sign an S3 upload: an access key and a secret.
   # A Cloudflare API token has a key and no secret.
-  def storage_keys? = credential.present? && credential.api_key.present? && credential.api_secret.present?
+  def storage_keys? = credential.present? && credential.storage_keys?
   # Due AND not already running. Without the second half, a backup whose process
   # died mid-run stays "running" with next_run_at in the past, so the dispatcher
   # re-enqueues it EVERY MINUTE — a stampede that exhausted SSH on the box and

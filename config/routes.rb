@@ -178,6 +178,8 @@ Rails.application.routes.draw do
   resources :credentials, except: [:show] do
     member { post :verify }
   end
+  # Where backups go: Wasabi, R2, S3, ... (a credential of its own kind).
+  resources :storage_connections, only: [ :new, :create, :edit, :update ]
   resources :apps do
     member do
       post :deploy

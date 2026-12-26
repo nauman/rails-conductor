@@ -30,43 +30,54 @@
   <div class="rounded-large border border-border bg-surface p-6 shadow-soft space-y-6">
     <h2 class="text-sm font-semibold text-ink">Storage Destination</h2>
 
-    <div class="grid gap-6 sm:grid-cols-2">
+    <% if @credentials.any? %>
+      <% backup.credential ||= @credentials.first unless backup.persisted? %>
+      <% older = @credentials.reject(&:object_storage?) %>
       <div>
-        <%= f.label :provider, class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
-        <%= f.select :provider, (BackupVendors.s3_compatible + [ BackupVendors[(backup.provider if backup.provider == "local")] ].compact).map { |v| [v.label, v.key] }, {}, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
+        <%= f.label :credential_id, "Storage", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+        <%= f.select :credential_id, @credentials.map { |c| [ c.object_storage? ? "#{c.name} (#{c.vendor.label}, #{c.bucket_name})" : "#{c.name} (older credential)", c.id ] },
+              { include_blank: backup.persisted? && backup.credential.nil? ? "Select storage" : false },
+              class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
+        <p class="mt-1 text-2xs text-muted"><%= link_to "Connect another bucket", new_storage_connection_path, class: "underline hover:no-underline" %></p>
       </div>
+    <% else %>
+      <p class="text-sm text-body">
+        No storage is connected yet.
+        <%= link_to "Connect Wasabi, Cloudflare R2 or Amazon S3", new_storage_connection_path, class: "font-medium text-primary hover:text-primary-strong" %> first.
+      </p>
+    <% end %>
 
-      <div>
-        <%= f.label :credential_id, "Credential", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
-        <% if @credentials.any? %>
-          <%= f.collection_select :credential_id, @credentials, :id, :name, { include_blank: "Select credential" }, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
-        <% else %>
-          <div class="mt-1 text-sm text-muted">
-            No credentials available. <%= link_to "Add one first", new_credential_path, class: "text-ink hover:underline" %>.
+    <%# A storage connection knows its vendor and bucket. A credential from before them does not. %>
+    <% if older&.any? || (backup.persisted? && !backup.credential&.object_storage?) %>
+      <details class="rounded-card border border-border bg-fill p-4" <%= "open" unless backup.credential&.object_storage? %>>
+        <summary class="cursor-pointer text-sm font-medium text-body">Service and bucket, for an older credential</summary>
+        <div class="mt-4 grid gap-6 sm:grid-cols-2">
+          <div>
+            <%= f.label :provider, "Service", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+            <%= f.select :provider, (BackupVendors.s3_compatible + [ BackupVendors[(backup.provider if backup.provider == "local")] ].compact).map { |v| [v.label, v.key] }, {}, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
           </div>
-        <% end %>
-      </div>
-    </div>
+          <div>
+            <%= f.label :bucket_name, class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+            <%= f.text_field :bucket_name, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "my-backups-bucket" %>
+            <p class="mt-1 text-2xs text-muted">
+              The bucket must already exist.
+              <% if @r2_account %>
+                <%# Not a button_to: that is a form, and a form inside this one ends it, which left
+                    "Create Backup" belonging to no form at all. _method undoes the edit form's patch. %>
+                <%= f.button "Create it in Cloudflare R2", type: :submit, name: "_method", value: "post",
+                      formaction: create_bucket_backups_path, formmethod: :post, formnovalidate: true,
+                      data: { turbo_confirm: "Create this R2 bucket in the connected Cloudflare account?" },
+                      class: "underline hover:no-underline" %>
+              <% end %>
+            </p>
+          </div>
+        </div>
+      </details>
+    <% end %>
 
-    <div class="grid gap-6 sm:grid-cols-2">
-      <div>
-        <%= f.label :bucket_name, class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
-        <%= f.text_field :bucket_name, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "my-backups-bucket" %>
-        <p class="mt-1 text-2xs text-muted">
-          The bucket must already exist.
-          <%# Not a button_to: that is a form, and a form inside this one ends it, which left
-              "Create Backup" belonging to no form at all. _method undoes the edit form's patch. %>
-          <%= f.button "Create it in Cloudflare R2", type: :submit, name: "_method", value: "post",
-                formaction: create_bucket_backups_path, formmethod: :post, formnovalidate: true,
-                data: { turbo_confirm: "Create this R2 bucket in the connected Cloudflare account?" },
-                class: "underline hover:no-underline" %>
-        </p>
-      </div>
-
-      <div>
-        <%= f.label :retention_days, "Retention (days)", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
-        <%= f.number_field :retention_days, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary", min: 1, max: 365, value: backup.retention_days || 7 %>
-      </div>
+    <div class="sm:w-1/2">
+      <%= f.label :retention_days, "Retention (days)", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+      <%= f.number_field :retention_days, class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary", min: 1, max: 365, value: backup.retention_days || 7 %>
     </div>
 
     <div>

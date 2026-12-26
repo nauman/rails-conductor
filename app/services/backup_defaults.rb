@@ -16,6 +16,15 @@ class BackupDefaults
   # rather use, not a preference the operator can't override.
   PROVIDER_BY_CREDENTIAL = { "cloudflare" => "cloudflare_r2", "aws" => "aws_s3" }.freeze
 
+  # The organization's storage a backup could go to, as built for it first.
+  def self.storage_credentials(organization)
+    return [] unless organization
+
+    organization.credentials.active.where(provider: [ Credential::STORAGE_PROVIDER, *PROVIDER_BY_CREDENTIAL.keys ])
+                .select(&:storage_keys?)
+                .sort_by { |cred| [ cred.object_storage? ? 0 : 1, cred.provider, cred.id ] }
+  end
+
   def initialize(app)
     @app = app
   end
@@ -31,7 +40,7 @@ class BackupDefaults
       organization: @app.organization,
       server: @app.server,
       credential: credential,
-      provider: PROVIDER_BY_CREDENTIAL.fetch(credential.provider, "cloudflare_r2"),
+      provider: credential.backup_provider,
       bucket_name: bucket_name,
       schedule: SCHEDULE,
       retention_days: RETENTION_DAYS,
@@ -61,15 +70,9 @@ class BackupDefaults
   # And it must carry S3 keys. A verified Cloudflare API token qualifies as
   # "connected" but has no secret, so a backup pointed at it dumps the database
   # every night and fails at the upload. The secret is encrypted, so filter in Ruby.
-  def storage_credential
-    @app.organization.credentials
-        .where(provider: PROVIDER_BY_CREDENTIAL.keys, active: true)
-        .where.not(verified_at: nil)
-        .order(:provider, :id)
-        .find { |cred| cred.api_key.present? && cred.api_secret.present? }
-  end
+  def storage_credential = self.class.storage_credentials(@app.organization).find(&:verified?)
 
-  # One bucket, one prefix per app (design B6 — changeable). Prefixed rather than a
+  # For a credential that names no bucket. One bucket, one prefix per app (design B6 — changeable). Prefixed rather than a
   # bucket each so a new app needs no bucket creation and no new permission.
   def bucket_name
     ENV["CONDUCTOR_BACKUP_BUCKET"].presence || "#{@app.organization.name.parameterize}-backups"

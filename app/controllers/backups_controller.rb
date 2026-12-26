@@ -5,6 +5,7 @@ class BackupsController < ApplicationController
 
   def index
     @backups = current_organization.backups.includes(:server, :app, :credential).order(created_at: :desc)
+    @storage_ready = @backups.any?(&:storage_keys?) || BackupDefaults.storage_credentials(current_organization).any?(&:verified?)
     # Coverage leads the page: the fleet had 0 of 12 apps protected and the old list
     # couldn't show that, because an app with no backup has no row.
     @unprotected_apps = current_organization.apps.naggable.includes(:backups).reject { |app| app.backups.any? }
@@ -52,6 +53,10 @@ class BackupsController < ApplicationController
   # afterwards. Skips apps that already have a backup, and apps the operator has parked —
   # acting on a placeholder is the same mistake as nagging about one.
   def protect_all
+    unless BackupDefaults.storage_credentials(current_organization).any?(&:verified?)
+      return redirect_to new_storage_connection_path, alert: "Backups need somewhere to go first. Choose a storage service."
+    end
+
     protected_now = current_organization.apps.naggable.reject { |app| app.backups.any? }
                                         .filter_map { |app| BackupDefaults.new(app).protect! }
 
@@ -99,7 +104,10 @@ class BackupsController < ApplicationController
   def load_form_data
     @servers = current_organization.servers.order(:name)
     @apps = current_organization.apps.order(:name)
-    @credentials = current_organization.credentials.active.where(provider: %w[cloudflare aws]).order(:name)
+    @credentials = BackupDefaults.storage_credentials(current_organization).select do |cred|
+      !cred.object_storage? || cred.verified? || cred == @backup.credential
+    end
+    @r2_account = current_organization.credentials.exists?(provider: "cloudflare")
   end
 
   def backup_params

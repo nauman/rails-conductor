@@ -13,6 +13,7 @@ class CredentialsController < ApplicationController
   end
 
   def edit
+    redirect_to edit_storage_connection_path(@credential) if @credential.object_storage?
   end
 
   def create
@@ -45,6 +46,8 @@ class CredentialsController < ApplicationController
         [ @credential.verify_cloudflare!, "verified — #{@credential.zones_list.size} zone(s) found." ]
       elsif @credential.ses?
         [ @credential.verify_ses!, "verified — SES SMTP credentials accepted." ]
+      elsif @credential.object_storage?
+        [ @credential.verify_storage!, "works: Conductor wrote, read, listed and deleted a test file." ]
       else
         return redirect_to credentials_path, alert: "Verify isn't available for #{@credential.provider.titleize}."
       end
