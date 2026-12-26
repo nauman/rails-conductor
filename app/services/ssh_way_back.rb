@@ -89,6 +89,9 @@ class SshWayBack
   # A state without `armed` and `firing` is what an attempt left that was cut off before
   # its clock started, or after it was stopped. With the lock held it is nobody's.
   #
+  # After a reboot it waits for what it changes: a firewall or an SSH that is just starting
+  # would read half of the old files and half of the new.
+  #
   # `armed` comes last of the files, so whoever finds it finds a unit that can end it. That
   # unit is started again here, for a run that was cut off before it did so itself.
   def arm
@@ -122,6 +125,7 @@ class SshWayBack
       [Unit]
       Description=Undo a server preparation that nobody could log in after
       ConditionPathExists=#{DIR}/undo.sh
+      After=ufw.service ssh.service sshd.service fail2ban.service
       [Service]
       ExecStart=/bin/sh #{DIR}/undo.sh
       Restart=on-failure
