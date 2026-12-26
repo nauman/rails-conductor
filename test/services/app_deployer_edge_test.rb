@@ -67,6 +67,14 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     assert_not_includes publish, "starrrs-com"
   end
 
+  test "a hostname that another app's container serves is not taken, and the deploy says so" do
+    @org.apps.create!(name: "Other", server: @server, deploy_method: "docker", container_id: "15c72f2e2f9e")
+    ssh = FakeSsh.new
+    assert_not republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+    assert_match(/already used by something else/, @deployment.reload.log)
+  end
+
   # The proxy CLI is `ls`; StrayProxyCleaner uses the same. `list` silently
   # returns nothing, which would fall back to a derived key and create a SECOND
   # service for the host — the intermittent-502 failure this fix exists to avoid.

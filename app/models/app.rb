@@ -604,7 +604,7 @@ class App < ApplicationRecord
   validates :domain, format: { with: /\A(\*\.)?#{DOMAIN_LABEL}(\.#{DOMAIN_LABEL})*\z/, message: "must be a hostname, such as shop.example.com" },
             allow_blank: true, if: :new_domain?
   # The web proxy sends a hostname to one app. A second one would take it over.
-  validate :domain_is_free_on_this_server, if: :new_domain?
+  validate :domain_is_free_on_this_server, if: -> { new_domain? || will_save_change_to_server_id? }
   validates :health_check_path, format: { with: %r{\A/[\w.\-/]*\z}, message: "must be a path starting with /" },
             allow_blank: true
   validates :database_mode, inclusion: { in: DATABASE_MODES }
@@ -673,15 +673,30 @@ class App < ApplicationRecord
     domain_changed? && domain != self.class.normalize_value_for(:domain, domain_in_database)
   end
 
+  # Every hostname that has, or may have, a route to this app. It is more than one while
+  # an older one waits to be taken away. A comma cannot be part of a hostname.
+  def routed_domains = routed_domain.to_s.split(",")
+  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.uniq.join(",").presence
+
   def remember_routed_domain
-    self.routed_domain = domain_in_database if routed_domain.blank?
+    self.routed_domain = self.class.routed_domain_list(routed_domains, domain_in_database)
   end
 
   def domain_is_free_on_this_server
+    taken = domain_taken_on(server_id)
+    errors.add(:domain, taken) if taken
+  end
+
+  # Why this app's domain cannot be used on that server, or nil.
+  def domain_taken_on(server_id)
     return if domain.blank? || server_id.blank?
 
-    other = App.where(server_id: server_id, domain: domain).where.not(id: id).first
-    errors.add(:domain, "is already used by #{other.name} on this server") if other
+    # Older records may have capitals in it.
+    other = App.where(server_id: server_id).where("lower(domain) = ?", domain.downcase).where.not(id: id).first
+    return unless other
+
+    name = other.organization_id == organization_id ? other.name : "another app"
+    "is already used by #{name} on this server"
   end
 
   def status_relevantly_changed?

@@ -14,7 +14,7 @@ class DomainRouteTest < ActiveSupport::TestCase
   # A box: its routes change as kamal-proxy's would.
   class Box
     attr_reader :routes, :commands
-    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :all_ids
+    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :all_ids, :inspect_answer, :remove_fails, :others
 
     def initialize(routes = {})
       @routes = routes # host => [ service, target ]
@@ -30,9 +30,11 @@ class DomainRouteTest < ActiveSupport::TestCase
         on_list&.call
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
       when /docker ps -a -q/ then ok(all_ids || "#{FULL_ID}\n#{"f" * 64}\n")
+      when /docker ps -a .*label=conductor.infra_revision.*Label "service"/ then ok(others.to_s)
       when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
       when /docker inspect/
         on_inspect&.call
+        return inspect_answer if inspect_answer
         ok(running ? "true\n" : "false\n")
       when /kamal-proxy deploy (\S+) --host (\S+) --target (\S+)/
         return bad(refuse || UNHEALTHY) if refuse || (refuse_path && cmd.include?("--health-check-path #{refuse_path}"))
@@ -40,6 +42,7 @@ class DomainRouteTest < ActiveSupport::TestCase
         on_deploy&.call
         ok
       when /kamal-proxy remove (\S+)/
+        return bad("Error: connection lost") if remove_fails
         routes.reject! { |_, (service, _)| service == $1 }
         ok
       else raise "unexpected: #{cmd}"
@@ -150,7 +153,7 @@ class DomainRouteTest < ActiveSupport::TestCase
     box.on_list = -> { box.all_ids = "" }
     assert_equal :failed, route(box).status
     assert_includes box.routes.keys, "old.example.com"
-    assert_equal "old.example.com", @app.reload.routed_domain, "it is still to be taken away"
+    assert_equal %w[new.example.com old.example.com], @app.reload.routed_domains, "it is still to be taken away"
   end
 
   test "a hostname that something else serves is never taken over or taken away" do
@@ -189,6 +192,55 @@ class DomainRouteTest < ActiveSupport::TestCase
     box.running = false
     assert_equal :waiting, route(box).status
     assert_empty box.routes
+  end
+
+  test "a server that does not answer costs the app nothing, a container that is gone does" do
+    old = { "old.example.com" => [ "old-example-com", "#{CONTAINER}:3000" ] }
+    @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com")
+    [ { success: false, output: nil, stderr: "Connection timed out" }, { success: true, output: "", stderr: "" } ].each do |answer|
+      box = Box.new(old.dup)
+      box.inspect_answer = answer
+      assert_equal :failed, route(box).status
+      assert_equal old, box.routes
+      assert_equal "old.example.com", @app.reload.routed_domain
+    end
+
+    box = Box.new(old.dup)
+    box.inspect_answer = { success: false, output: "", stderr: "Error: No such object: #{CONTAINER}" }
+    assert_equal :waiting, route(box).status
+    assert_empty box.routes
+  end
+
+  test "an old route that cannot be taken away is remembered, and so is the new one" do
+    @app.update_columns(domain: "b.example.com", routed_domain: "a.example.com")
+    box = Box.new("a.example.com" => [ "a-example-com", "#{CONTAINER}:3000" ])
+    box.remove_fails = true
+    assert_equal :failed, route(box).status
+    assert_equal %w[a.example.com b.example.com], box.routes.keys
+
+    box.remove_fails = false
+    @app.reload.update!(domain: "c.example.com")
+    assert route(box).ok?
+    assert_equal [ "c.example.com" ], box.routes.keys
+    assert_equal "c.example.com", @app.reload.routed_domain
+  end
+
+  test "a deploy may take over an old route of the app, not another app's" do
+    other = @org.apps.create!(name: "blog", server: @server, deploy_method: "docker", container_id: "abcdefabcdef")
+    box = Box.new
+    box.others = "#{other.resource_key} #{"d" * 64} app-9-r1-x\n"
+    at = ->(target) { Edge::KamalProxyAdapter::Route.new(service: "x", hosts: [ "shop.example.com" ], targets: [ target ]) }
+    may = ->(route) { DomainRoute.may_take?(@app.reload, route, ssh: box) }
+
+    assert may.(nil)
+    assert may.(at.("#{CONTAINER}:80"))
+    assert may.(at.("15c72f2e2f9e:3000")), "a container from an earlier Kamal deploy"
+    [ "dddddddddddd:80", "app-9-r1-x:80", "abcdefabcdef:80" ].each { |target| refute may.(at.(target)), target }
+
+    @app.update_columns(domain: "shop.example.com")
+    foreign = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
+    assert_equal :failed, route(foreign).status
+    refute may.(at.("ffffffffffff:80")), "it was refused when the domain was saved"
   end
 
   test "a deploy goes first" do
@@ -348,6 +400,19 @@ class DomainRouteTest < ActiveSupport::TestCase
     other = @org.apps.new(name: "other", server: @server, domain: "Shop.example.com")
     refute other.valid?
     assert_match(/already used by shop/, other.errors[:domain].sole)
-    assert_predicate @org.apps.new(name: "other", domain: "shop.example.com"), :valid?
+
+    # Nor by the way round: the domain first, on no server, and the server afterwards.
+    other.server = nil
+    assert_predicate other, :valid?
+    other.save!
+    refute AppFormChange.update(other, { server_id: @server.id })
+    assert_match(/already used by shop/, other.errors[:domain].sole)
+    assert_nil other.reload.server_id
+  end
+
+  test "a domain in capitals from before the rules is taken too, and another organization's app is not named" do
+    App.where(id: @app.id).update_all(domain: "Shop.Example.com")
+    other = Organization.create!(name: "Other").apps.new(name: "other", domain: "shop.example.com")
+    assert_equal "is already used by another app on this server", other.domain_taken_on(@server.id)
   end
 end

@@ -52,6 +52,16 @@ class AppTransferRunnerTest < ActiveSupport::TestCase
     assert_equal @target, @app.reload.server, "app must move to its new home after a transfer"
   end
 
+  test "a domain that the target already has stops the transfer before anything moves" do
+    @app.update!(domain: "shop.example.com")
+    @org.apps.create!(name: "there", server: @target, domain: "shop.example.com")
+    fc = FakeCollaborators.new
+    t = transfer
+    assert_not AppTransferRunner.new(t, collaborators: fc).run
+    assert_empty fc.calls
+    assert_match(/already used by there/, t.reload.error)
+  end
+
   test "a clone leaves App#server on the source (source stays live)" do
     t = transfer(mode: "clone")
     AppTransferRunner.new(t, collaborators: FakeCollaborators.new).run
