@@ -8,22 +8,26 @@ class BillingCheckout
     @client = client
   end
 
+  # One at a time for an organization: two tabs, or two owners, must not leave two checkouts
+  # that can both be paid.
   def subscribe(plan, interval, email:, success_url:, cancel_url:)
-    fits!(plan)
-    refuse_a_second_subscription!
-    price = price_for(plan, interval)
-    customer = customer_id(email)
-    close_previous_checkout
+    exclusively do
+      fits!(plan)
+      refuse_a_second_subscription!
+      price = price_for(plan, interval)
+      customer = customer_id(email)
+      close_open_checkouts
 
-    session = @client.post("/v1/checkout/sessions",
-      mode: "subscription", customer: customer, client_reference_id: @organization.id,
-      line_items: [ { price: price["id"], quantity: 1 } ],
-      subscription_data: { metadata: { organization_id: @organization.id, conductor_plan: plan.key } },
-      automatic_tax: ({ enabled: true } if tax?), customer_update: ({ address: "auto", name: "auto" } if tax?),
-      tax_id_collection: ({ enabled: true } if tax?),
-      success_url: success_url, cancel_url: cancel_url)
-    @organization.update!(stripe_checkout_session_id: session.fetch("id"))
-    session.fetch("url")
+      session = @client.post("/v1/checkout/sessions",
+        mode: "subscription", customer: customer, client_reference_id: @organization.id,
+        line_items: [ { price: price["id"], quantity: 1 } ],
+        subscription_data: { metadata: { organization_id: @organization.id, conductor_plan: plan.key } },
+        automatic_tax: ({ enabled: true } if tax?), customer_update: ({ address: "auto", name: "auto" } if tax?),
+        tax_id_collection: ({ enabled: true } if tax?),
+        success_url: success_url, cancel_url: cancel_url)
+      @organization.update!(stripe_checkout_session_id: session.fetch("id"))
+      session.fetch("url")
+    end
   end
 
   # Stripe shows what will be charged now and asks to confirm. A smaller plan starts at the
@@ -54,9 +58,15 @@ class BillingCheckout
 
   def fits!(plan)
     servers = @organization.servers.count
-    return if plan.covers_servers?(servers)
+    unless plan.covers_servers?(servers)
+      raise Refused, "#{plan.name} covers #{plan.servers} servers and you have #{servers}. Remove some first, or pick a larger plan."
+    end
 
-    raise Refused, "#{plan.name} covers #{plan.servers} servers and you have #{servers}. Remove some first, or pick a larger plan."
+    people = TenantLimits.people(@organization)
+    return if plan.covers_people?(people)
+
+    raise Refused, "#{plan.name} covers #{plan.people} people and you have #{people}, open invitations included. " \
+                   "Remove some first, or pick a larger plan."
   end
 
   def live_subscription!
@@ -75,16 +85,36 @@ class BillingCheckout
     raise Refused, "You already have a subscription. Change its plan instead."
   end
 
-  # A checkout left open in another tab could still be paid.
-  def close_previous_checkout
+  def exclusively
+    Billing.lock(@organization) do
+      @organization.reload
+      yield
+    end
+  rescue EdgeLock::Busy
+    raise Refused, "Another change to your plan is still being made. Please try again in a minute."
+  rescue ActiveRecord::RecordNotFound
+    raise Refused, "This organization has been deleted."
+  end
+
+  # A checkout left open in another tab could still be paid. Asked from Stripe: one whose
+  # answer got lost is open there, and nobody here ever heard of it.
+  def close_open_checkouts
+    refuse_while_paying!
+    open = @client.get("/v1/checkout/sessions", customer: @organization.stripe_customer_id, status: "open", limit: 100).fetch("data")
+    open.each { |session| @client.post("/v1/checkout/sessions/#{session.fetch('id')}/expire") }
+  rescue StripeClient::Error
+    refuse_while_paying! # it was paid at this very moment
+    raise
+  end
+
+  # Paid, and the subscription is not in Stripe's list yet.
+  def refuse_while_paying!
     previous = @organization.stripe_checkout_session_id or return
 
-    @client.post("/v1/checkout/sessions/#{previous}/expire")
-  rescue StripeClient::Error => e
-    # Already expired is fine. Already paid is not: that one has a subscription by now.
     session = @client.get("/v1/checkout/sessions/#{previous}")
-    raise Refused, "A payment for this account is being processed. Reload this page in a minute." if session["status"] == "complete" && session["subscription"].present? && @organization.subscription&.stripe_id != session["subscription"]
-    raise e if session["status"] == "open"
+    return if session["status"] != "complete" || session["subscription"].blank? || @organization.subscription&.stripe_id == session["subscription"]
+
+    raise Refused, "A payment for this account is being processed. Reload this page in a minute."
   end
 
   def customer_id(email)

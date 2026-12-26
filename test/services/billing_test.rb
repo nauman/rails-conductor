@@ -183,6 +183,98 @@ class BillingTest < ActiveSupport::TestCase
     assert standing.active?
   end
 
+  test "a paid subscription is taken up when the one we know has ended, whatever we heard of it" do
+    travel_past_trial
+    first = subscribe!
+    first.merge!("status" => "canceled", "ended_at" => Time.current.to_i) # and no event about it arrived
+    second = @stripe.subscribe(@org.stripe_customer_id, @stripe.prices.first)
+    assert_equal "active", sync(second["id"])
+    assert_equal second["id"], @org.reload.subscription.stripe_id
+  end
+
+  test "of two live ones the second is reported, and used as soon as the first has ended" do
+    travel_past_trial
+    first = subscribe!
+    second = @stripe.subscribe(@org.stripe_customer_id, @stripe.prices.first)
+    assert_match(/second live subscription/, sync(second["id"]))
+    first.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    sync(first["id"])
+    assert standing.active?
+    assert_equal second["id"], @org.subscription.stripe_id
+  end
+
+  test "the daily sweep finds a subscription nobody told us about" do
+    travel_past_trial
+    @org.update!(stripe_customer_id: "cus_mine")
+    @stripe.subscribe("cus_mine", @stripe.prices.first)
+    FakeStripe.during(@stripe) { BillingSweepJob.perform_now }
+    assert standing.active?
+
+    @org.subscription.update!(status: "canceled", stripe_id: "sub_gone")
+    @stripe.subscriptions["sub_gone"] = @stripe.subscriptions["sub_1"].merge("id" => "sub_gone", "status" => "canceled")
+    FakeStripe.during(@stripe) { BillingSweepJob.perform_now }
+    assert_equal [ true, "sub_1" ], [ standing.active?, @org.subscription.stripe_id ]
+  end
+
+  # Somebody else's hands: a session of their own, as every process has.
+  def while_locked
+    session = PG.connect(Organization.connection.raw_connection.conninfo_hash.compact)
+    session.exec("SELECT pg_advisory_lock(#{EdgeLock::BILLING_NAMESPACE}, #{@org.id})")
+    yield
+  ensure
+    session&.close
+  end
+
+  test "Stripe is asked, and a checkout is opened, by one at a time" do
+    found = subscribe!
+    wait = Billing::LOCK_WAIT
+    silence_warnings { Billing.const_set(:LOCK_WAIT, 0) }
+    while_locked do
+      @stripe.calls.clear
+      assert_raises(EdgeLock::Busy) { sync(found["id"]) }
+      assert_match(/Another change/, assert_raises(BillingCheckout::Refused) { subscribe! }.message)
+      assert_empty @stripe.calls, "an answer from before the lock could be older than what is written"
+    end
+  ensure
+    silence_warnings { Billing.const_set(:LOCK_WAIT, wait) }
+  end
+
+  test "a checkout whose answer was lost is closed too" do
+    checkout.subscribe(Plan.find("starter"), "month", email: "o@example.com", success_url: "a", cancel_url: "b")
+    @org.reload.update!(stripe_checkout_session_id: nil)
+    checkout.subscribe(Plan.find("growth"), "month", email: "o@example.com", success_url: "a", cancel_url: "b")
+    assert_equal %w[expired open], @stripe.sessions.values.pluck("status")
+  end
+
+  test "a plan must cover the people too, and a locked organization invites nobody" do
+    3.times { |number| @org.add_member(User.create!(email: "p#{number}@example.com")) }
+    assert_match(/Starter covers 3 people and you have 4/, assert_raises(BillingCheckout::Refused) { subscribe! }.message)
+    subscribe!("growth")
+    assert_match(/you have 4/, assert_raises(BillingCheckout::Refused) { checkout.change(Plan.find("starter"), "month", return_url: "x") }.message)
+
+    @org.subscription.destroy!
+    travel_past_trial
+    assert_match(/no active plan/, @org.reload.invitations.create(email: "c@example.com", invited_by: @owner).errors.full_messages.to_sentence)
+  end
+
+  test "two at once do not both get the last place" do
+    add_server(1)
+    counted = []
+    seen = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| counted << payload[:sql] }
+    add_server(2)
+    ActiveSupport::Notifications.unsubscribe(seen)
+    lock = counted.index { |sql| sql.include?("FOR NO KEY UPDATE") }
+    count = counted.index { |sql| sql.match?(/COUNT\(\*\) FROM "servers"/) }
+    assert lock && count && lock < count, "the count comes after the lock, in the same transaction"
+  end
+
+  test "a payment the bank has not confirmed is no subscription" do
+    @org.update!(stripe_customer_id: "cus_mine")
+    found = @stripe.subscribe("cus_mine", @stripe.prices.first, status: "incomplete")
+    sync(found["id"])
+    assert standing.trial?
+  end
+
   test "a subscription of another customer is never taken over" do
     found = @stripe.subscribe("cus_other", @stripe.prices.first)
     @org.update!(stripe_customer_id: "cus_mine")

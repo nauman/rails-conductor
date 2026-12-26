@@ -82,6 +82,12 @@ class EdgeOperationsTest < ActiveSupport::TestCase
     EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh.new("127.0.0.1:20011\n", true)).live!
     assert_equal [ :live, "app.example.com", "127.0.0.1:20011" ], caddy.calls.last
 
+    # After a rollback the port is bound on every address.
+    [ "0.0.0.0:3001\n[::]:3001\n", ":::3001\n" ].each do |bound|
+      EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh.new(bound, true)).live!
+      assert_equal "127.0.0.1:3001", caddy.calls.pop.last, bound
+    end
+
     dark = EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh.new("No such container", false))
     assert_raises(EdgeOperations::UnsupportedOperation) { dark.live! }
     assert_equal 1, caddy.calls.size

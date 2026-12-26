@@ -59,8 +59,9 @@ class BackupBucketNameTest < ActiveSupport::TestCase
     b = @org.backups.create!(provider: "cloudflare_r2", bucket_name: "pavelabs-backups",
                              credential: @cred, status: "pending")
     svc = DatabaseBackup.new(b)
-    cmd = svc.send(:s3_upload_command, BackupVendors["cloudflare_r2"], "/tmp/f.gz", "f.gz")
+    b.bucket_name = "x; id"
+    cmd = StorageCommand.new(nil, BackupVendors["cloudflare_r2"], @cred).line("s3", "cp", "/tmp/f.gz", svc.send(:object_url, "f.gz"))
 
-    assert_includes cmd, Shellwords.escape("s3://pavelabs-backups/f.gz").delete("\\").presence || "s3://"
+    assert_includes cmd, " s3://x\\;\\ id/f.gz "
   end
 end

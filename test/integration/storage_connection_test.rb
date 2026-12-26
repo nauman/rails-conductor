@@ -103,6 +103,31 @@ class StorageConnectionTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "another organization's connection is refused, and its bucket is not shown" do
+    stranger = Organization.create_for(User.create!(email: "stranger@example.com"), name: "Other")
+    theirs = stranger.credentials.create!(name: "Theirs", provider: "object_storage", storage_vendor: "wasabi", api_key: "AK",
+                                          api_secret: "SK", region: "eu-west-2", bucket_name: "their-secret-bucket", verified_at: Time.current)
+    assert_no_difference("Backup.count") do
+      post backups_path, params: { backup: { credential_id: theirs.id, provider: "wasabi", bucket_name: "mine-mine", schedule: "daily" } }
+    end
+    assert_response :unprocessable_entity
+    assert_no_match(/their-secret-bucket/, response.body)
+  end
+
+  test "a backup takes a connection only after its test, and keeps one that failed later" do
+    app = @org.apps.create!(name: "Shop", slug: "shop")
+    connection = @org.credentials.create!(name: "New", provider: "object_storage", storage_vendor: "wasabi", api_key: "AK", api_secret: "SK",
+                                          region: "eu-west-2", bucket_name: "acme-new")
+    backup = @org.backups.new(app: app, credential: connection, schedule: "daily")
+    assert_not backup.valid?
+    assert_match(/has not passed its test/, backup.errors.full_messages.to_sentence)
+
+    connection.update!(verified_at: Time.current)
+    backup.save!
+    connection.update!(verified_at: nil)
+    assert backup.reload.update(retention_days: 30)
+  end
+
   test "a backup made by hand picks a connection and is asked nothing more" do
     tested(true) { post storage_connections_path, params: { credential: WASABI } }
     get new_backup_path

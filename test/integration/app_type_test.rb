@@ -38,6 +38,20 @@ class AppTypeRequestTest < ActionDispatch::IntegrationTest
     assert_select "input[name='app[deploy_method]'][value=kamal][checked]", 1
   end
 
+  test "an emptied Dockerfile field means the usual place" do
+    app = @outside.apps.create!(name: "web", dockerfile_path: "docker/Dockerfile")
+    sign_in(@customer)
+    patch app_path(app), params: { app: { dockerfile_path: " " } }
+    assert_nil app.reload.dockerfile_path
+  end
+
+  test "the migrations box is not one of those that a type hides whatever they say" do
+    sign_in(@customer)
+    get edit_app_path(@outside.apps.create!(name: "web"))
+    assert_select "[data-app-type-target=migrations] input[type=checkbox][name='app[migrates]']", 1
+    assert_select "[data-app-type-target=rails] input[name='app[migrates]']", 0
+  end
+
   test "a customer creates a Node app in the form" do
     sign_in(@customer)
     post apps_path, params: { app: { name: "next", app_type: "node", deploy_method: "docker", repository_url: "https://github.com/x/y.git" } }

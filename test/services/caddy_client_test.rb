@@ -1,4 +1,5 @@
 require "test_helper"
+require_relative "../support/fake_caddy_host"
 
 class CaddyClientTest < ActiveSupport::TestCase
   FakeSsh = Struct.new(:responses, :error) do
@@ -127,7 +128,7 @@ class CaddyClientTest < ActiveSupport::TestCase
     refute_includes loaded, "reverse_proxy"
   end
 
-  def test_managed_domains_for_upstream_finds_apex_alias_and_wildcard_routes
+  def test_domains_on_finds_apex_alias_and_wildcard_routes
     config = {
       "apps" => { "http" => { "servers" => { "srv0" => { "routes" => [
         { "@id" => "conductor-route-example-com", "match" => [ { "host" => [ "example.com" ] } ],
@@ -144,7 +145,7 @@ class CaddyClientTest < ActiveSupport::TestCase
     client = CaddyClient.new(build_server, ssh_connection: FakeSsh.new([ { stdout: JSON.generate(config) } ]))
 
     assert_equal [ "example.com", "www.example.com", "*.example.com" ],
-                 client.managed_domains_for_upstream("127.0.0.1:3000")
+                 client.domains_on("127.0.0.1:3000")
   end
 
   # An apex and its wildcard are different routes to the same app; their ids must
@@ -157,6 +158,37 @@ class CaddyClientTest < ActiveSupport::TestCase
     assert_equal "conductor-route-zone-a-example", apex
     refute_equal apex, wild, "apex and wildcard must not collide into one route id"
     assert_includes wild, "wildcard"
+  end
+
+  def client_for(routes)
+    host = FakeCaddyHost.new
+    host.config.dig("apps", "http", "servers", "srv0", "routes").concat(routes)
+    [ CaddyClient.new(build_server, ssh_connection: host), -> { host.config.dig("apps", "http", "servers", "srv0", "routes") } ]
+  end
+
+  def route_for(id, hosts, dial = "127.0.0.1:3000")
+    { "@id" => id, "match" => [ { "host" => hosts } ], "handle" => [ { "handler" => "reverse_proxy", "upstreams" => [ { "dial" => dial } ] } ] }
+  end
+
+  def test_a_change_to_one_hostname_of_a_route_leaves_the_others
+    client, routes = client_for([ route_for("conductor-route-shop-example-com", %w[shop.example.com www.shop.example.com]) ])
+    client.upsert_route(domain: "shop.example.com", upstream: "127.0.0.1:3001")
+    assert_equal({ "shop.example.com" => "127.0.0.1:3001", "www.shop.example.com" => "127.0.0.1:3000" },
+                 routes.call.to_h { |route| [ route.dig("match", 0, "host").sole, route.dig("handle", 0, "upstreams", 0, "dial") ] })
+    assert_equal 2, routes.call.map { |route| route["@id"] }.uniq.size, "Caddy takes an id once"
+
+    client, routes = client_for([ route_for("conductor-route-shop-example-com", %w[shop.example.com www.shop.example.com]) ])
+    client.remove_route("shop.example.com")
+    assert_equal [ %w[www.shop.example.com] ], routes.call.map { |route| route.dig("match", 0, "host") }
+    client.remove_route("conductor-route-shop-example-com")
+    assert_empty routes.call
+  end
+
+  def test_two_hostnames_that_give_the_same_id_both_keep_their_route
+    client, routes = client_for([])
+    %w[a.b.example.com a-b.example.com a.b.example.com].each { |domain| client.upsert_route(domain: domain, upstream: "127.0.0.1:3000") }
+    assert_equal %w[a-b.example.com a.b.example.com], routes.call.map { |route| route.dig("match", 0, "host").sole }.sort
+    assert_equal 2, routes.call.map { |route| route["@id"] }.uniq.size
   end
 
   def test_remove_route_deletes_a_managed_route_by_domain

@@ -34,14 +34,18 @@ class AppPostgres
 
   # The record at once, the work in a job: the first time, the server fetches Postgres.
   def start!
+    made = nil
     database = @app.with_lock do
       existing = @app.databases.order(:id).last
       next existing if existing&.active? || existing&.being_set_up?
 
-      @provisioner.reserve!(companions: @app.rails? ? Database::RAILS_COMPANIONS : []).tap do |made|
-        AppPostgresJob.perform_later(made.id) if made.previously_new_record?
+      @provisioner.reserve!(companions: @app.rails? ? Database::RAILS_COMPANIONS : []).tap do |record|
+        made = record if record.previously_new_record?
       end
     end
+    # Not inside the lock: its transaction is still open there, and a worker that is
+    # quick enough finds no such record and drops the job.
+    AppPostgresJob.perform_later(made.id) if made
     @app.broadcast_database
     database
   end

@@ -3,7 +3,7 @@ class ProvisionDatabaseTool
 
   DEFINITION = {
     name: 'provision_database',
-    description: 'Provision a Postgres database (role + database + password). With app_id alone the app gets one on its server: on the shared cluster there, or else a Postgres of its own that Conductor starts (call again to see its status). With a cluster, creates it there and returns its connection URL.',
+    description: 'Provision a Postgres database (role + database + password). With app_id alone the app gets one on its server: on the shared cluster there, or else a Postgres of its own that Conductor starts (call again to see its status). With a cluster, creates it there, and returns its connection URL unless an app got it.',
     input_schema: {
       type: 'object',
       properties: {
@@ -72,13 +72,14 @@ class ProvisionDatabaseTool
       name:          database.name,
       username:      database.username,
       status:        database.status,
-      database_url:  database.database_url,
+      # An app that got it needs nobody to carry it, and a conversation keeps what it saw.
+      database_url:  (database.database_url if set.empty?),
       app_id:        database.app_id,
       env_set:       set,
       message:       "Database #{database.name} provisioned on #{cluster.name}." +
                      (set.any? ? " #{app.name} gets #{set.to_sentence} at its next deploy." : ""),
       _organization: org
-    })
+    }.compact)
   rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
     Result.fail("Could not provision database: #{e.message}")
   end

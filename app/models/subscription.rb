@@ -8,6 +8,7 @@ class Subscription < ApplicationRecord
   scope :live, -> { where(status: LIVE) }
 
   def live? = LIVE.include?(status)
+  def never_started? = status.to_s.start_with?("incomplete")
   def paid? = PAID.include?(status)
   def plan_record = Plan.find(plan)
   def price = "#{Plan.format(amount, currency)} a #{interval}"

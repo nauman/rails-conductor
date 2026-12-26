@@ -3,7 +3,7 @@
 class BillingController < ApplicationController
   before_action :require_billing!
   before_action :require_billing_owner!, except: :show
-  rescue_from BillingCheckout::Refused, StripeClient::Error, with: :refused
+  rescue_from BillingCheckout::Refused, StripeClient::Error, EdgeLock::Busy, with: :refused
 
   def show
     @standing = Billing.standing(current_organization)
@@ -59,7 +59,11 @@ class BillingController < ApplicationController
 
   def refused(error)
     Rails.logger.warn("[billing] organization #{current_organization.id}: #{error.message}")
-    message = error.is_a?(BillingCheckout::Refused) ? error.message : "Our payment provider could not do that: #{error.message}"
+    message = case error
+    when BillingCheckout::Refused then error.message
+    when EdgeLock::Busy then "Your plan is being updated. Please try again in a minute."
+    else "Our payment provider could not do that: #{error.message}"
+    end
     redirect_to billing_path, alert: message
   end
 end

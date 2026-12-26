@@ -6,6 +6,10 @@ class BackupJob < ApplicationJob
   # missing, so history is recorded either way.
   def perform(backup_id, run_id = nil)
     backup = Backup.find(backup_id)
+    # It was asked for before the restore began. Later is soon enough: a restore that lost
+    # its process stops counting after a while (BackupRestore.reap_stale).
+    return self.class.set(wait: 2.minutes).perform_later(backup_id, run_id) if backup.being_restored?
+
     run = run_id && BackupRun.find_by(id: run_id)
     DatabaseBackup.new(backup, run: run).run!
   end

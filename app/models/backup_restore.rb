@@ -8,6 +8,9 @@ class BackupRestore < ApplicationRecord
   ACTIVE = %w[queued running].freeze
   # Longer than any one step takes. Past it, the process that ran it is gone.
   STALE_AFTER = 12.hours
+  # These are over in seconds, and hold up the app's backups while they last.
+  QUICK_STEPS = { switching: "switching databases", deleting: "deleting the kept copy" }.freeze
+  QUICK_STALE_AFTER = 15.minutes
 
   belongs_to :organization
   belongs_to :app
@@ -24,7 +27,8 @@ class BackupRestore < ApplicationRecord
   after_commit -> { broadcast_refresh_to backup }, on: [ :create, :update ]
 
   def self.reap_stale
-    active.where(updated_at: ..STALE_AFTER.ago).find_each do |restore|
+    quick = where(step: QUICK_STEPS.values, updated_at: ..QUICK_STALE_AFTER.ago)
+    active.merge(where(updated_at: ..STALE_AFTER.ago).or(quick)).find_each do |restore|
       restore.update!(status: "failed", finished_at: Time.current,
                       detail: "Conductor was interrupted while it was #{restore.step || 'waiting'}. The switch to the restored " \
                               "database happens all at once or not at all, so the app has one of the two. Check its data.")
@@ -41,10 +45,11 @@ class BackupRestore < ApplicationRecord
 
   # What the one in use will be called once it is replaced. Switching back and forth
   # alternates between two names, because the kept copy still has the other.
-  def aside_name
-    before, after = %w[before after].map { |word| "#{database.name.first(40)}_#{word}_#{id}" }
-    previous_database == before ? after : before
-  end
+  #
+  # The name says which of the two is in use: "before" is what the restore replaced.
+  def status_with(kept) = kept == kept_names.first ? "completed" : "undone"
+  def aside_name = (kept_names - [ previous_database ]).first
+  def kept_names = %w[before after].map { |word| "#{database.name.first(40)}_#{word}_#{id}" }
 
   def switchable? = previous_database.present? && !active?
 end
