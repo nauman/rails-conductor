@@ -73,6 +73,20 @@ class EdgeOperationsTest < ActiveSupport::TestCase
     assert_empty caddy.calls
   end
 
+  test "Caddy live goes back to the port the container serves on" do
+    @app.update_columns(deploy_method: "docker", container_id: "abc123abc123")
+    ssh = Struct.new(:output, :ok) do
+      def execute_with_status(_command) = { success: ok, output: output }
+    end
+    caddy = FakeCaddy.new
+    EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh.new("127.0.0.1:20011\n", true)).live!
+    assert_equal [ :live, "app.example.com", "127.0.0.1:20011" ], caddy.calls.last
+
+    dark = EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh.new("No such container", false))
+    assert_raises(EdgeOperations::UnsupportedOperation) { dark.live! }
+    assert_equal 1, caddy.calls.size
+  end
+
   test "Caddy live refuses to invent a host upstream from the runtime port" do
     @app.update_column(:port, nil)
     caddy = FakeCaddy.new

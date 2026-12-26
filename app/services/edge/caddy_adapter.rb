@@ -12,6 +12,13 @@ class Edge
         route_id: route["route_id"], action: route["action"] }
     end
 
+    # Every hostname in one change: they all move, or none does.
+    def publish_all(domains:, upstream:)
+      @client.move_routes(domains: domains, upstream: upstream)
+    end
+
+    def domains_on(upstream) = @client.managed_domains_for_upstream(upstream)
+
     def unpublish(domain:)
       route = @client.remove_route(domain)
       { edge: "caddy", domain: domain, action: (route["action"] if route.respond_to?(:[])) || "removed" }

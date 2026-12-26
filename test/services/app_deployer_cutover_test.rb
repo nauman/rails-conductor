@@ -147,6 +147,18 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     assert_equal "newcid111", @app.reload.container_id
   end
 
+  test "neither container is removed when nobody knows which one has the traffic" do
+    ssh = FakeSsh.new
+    unclear = Object.new
+    unclear.define_singleton_method(:to) { |_| raise EdgeMove::Unclear, "the edge could not be asked" }
+    result = EdgeMove.stub(:new, unclear) { cutover(ssh) }
+
+    assert_equal false, result[:republish_edge_route]
+    started = ssh.commands.index { |c| c.start_with?("docker run -d") }
+    assert_empty ssh.commands[started..].grep(/docker (rm|stop)/)
+    assert_match(/Both containers were left running \(oldcid999 and app-/, @deployment.reload.log)
+  end
+
   test "a failed promotion restores the recorded container to the incumbent" do
     ssh = FakeSsh.new(fail_on: "docker update --restart")
     @app.update_columns(container_id: "newcid111")

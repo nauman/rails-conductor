@@ -175,14 +175,10 @@ class DockerRollback
 
     app.update!(container_id: container)
 
-    if app.server.edge_type == "kamal_proxy"
-      Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}",
-                                              health_check_path: app.health_check_path)
-    else
-      # The rolled-back container binds the app's own port again, so Caddy points
-      # back at the stable loopback address.
-      Edge.for(app.server).publish(domain: app.domain, upstream: "127.0.0.1:#{app.published_port}")
-    end
+    # On Caddy the rolled-back container binds the app's own port again, so every
+    # hostname goes back to that stable loopback address.
+    upstream = app.server.edge_type == "kamal_proxy" ? "#{container}:#{app.runtime_port}" : "127.0.0.1:#{app.published_port}"
+    EdgeMove.new(app, ssh: @ssh).to(upstream)
     true
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")

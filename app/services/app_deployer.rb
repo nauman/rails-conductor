@@ -437,12 +437,8 @@ class AppDeployer
   # availability before use rather than assumed.
   def candidate_host_port
     @candidate_host_port ||= begin
-      # 10-wide, non-overlapping windows. The previous `app.id % 20_000` gave
-      # adjacent ids overlapping ranges (app 1 → 20001..20005, app 2 → 20002..).
-      base = 20_000 + ((app.id % 4_000) * 10)
       found = nil
-      10.times do |i|
-        port = base + i
+      app.candidate_ports.each do |port|
         # Ask docker rather than `ss`: it is certainly present where we are about
         # to run a container, and `ss ... || echo FREE` reported a MISSING ss as
         # "free" — exactly backwards, and it would then fail to bind.
@@ -953,7 +949,7 @@ class AppDeployer
       # unchanged, so there is nothing to repoint.
       return true unless zero_downtime_cutover? && @candidate_host_port
 
-      publish_edge("127.0.0.1:#{@candidate_host_port}", incumbent_upstream: "127.0.0.1:#{app.published_port}")
+      publish_edge("127.0.0.1:#{@candidate_host_port}")
     else
       true
     end
@@ -963,9 +959,15 @@ class AppDeployer
   # so. A cutover that gives up here has moved nothing yet.
   EDGE_WAIT = 120
 
-  def publish_edge(upstream, incumbent_upstream: nil)
-    EdgeLock.hold(app, wait: EDGE_WAIT) { move_edge(upstream, incumbent_upstream) }
+  def publish_edge(upstream)
+    EdgeLock.hold(app, wait: EDGE_WAIT) { move_edge(upstream) }
     true
+  # Nobody knows which container has the traffic, so both stay: a spare container is
+  # cheaper than the one that serves.
+  rescue EdgeMove::Unclear => e
+    fail_step("edge republish failed: #{e.message}. Both containers were left running " \
+              "(#{[ @previous_container, @candidate_name ].compact_blank.join(' and ')}): " \
+              "look at the routes on #{app.server.name}, then deploy again")
   # Any edge failure, not just the two typed ones — reaching the outer rescue
   # would skip compensation and strand both the candidate and a database row
   # pointing at a container that never took traffic.
@@ -974,21 +976,10 @@ class AppDeployer
     fail_step("edge republish failed: #{e.message}")
   end
 
-  def move_edge(upstream, incumbent_upstream)
-    # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
-    # talks to its Admin API. Only pass what the chosen edge accepts.
-    edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
-    # Only kamal-proxy checks a target before it uses it.
-    checks = proxy_targets_container? ? { health_check_path: app.health_check_path } : {}
-    domains = [ app.domain ]
-    if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
-      domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
-    end
-    domains.compact_blank.uniq.each do |domain|
-      log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream, **checks)
-      note "Edge published (#{result[:service] || result[:route_id]})"
-    end
+  def move_edge(upstream)
+    log "Republishing #{app.domain} (#{app.server.edge_type}) -> #{upstream}"
+    moved = EdgeMove.new(app, ssh: ssh).to(upstream)
+    note "Edge published (#{moved.join(', ')})"
     DomainRoute.deployed!(app)
   end
 
