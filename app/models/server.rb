@@ -51,6 +51,8 @@ class Server < ApplicationRecord
   # belong to the same org as the server (skipped for legacy null-org records).
   validate :ssh_key_matches_organization
 
+  def borrowed = (ssh_key && ssh_key.organization_id != organization_id ? [ "SSH key #{ssh_key.name}" ] : [])
+
   def ssh_key_matches_organization
     return if ssh_key.nil? || organization_id.nil?
     # A legacy org-less key is the operator's. An org it did not vet never gets one.

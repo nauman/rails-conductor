@@ -11,6 +11,7 @@ class UsersController < ApplicationController
     @user = User.new(email: email, admin: params[:admin] == "1")
 
     if @user.save
+      @user.ensure_personal_organization!(vouched_for: true)
       redirect_to users_path, notice: "User #{email} added."
     else
       redirect_to users_path, alert: @user.errors.full_messages.join(", ")
