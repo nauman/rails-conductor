@@ -2,7 +2,7 @@ require "test_helper"
 
 # config/deploy.yml as Kamal reads it. Kamal refuses to deploy when a secret it is told
 # about cannot be found, so the optional ones may only be listed when they are set.
-class DeployConfigTest < ActiveSupport::TestCase
+class OptionalDeploySettingsTest < ActiveSupport::TestCase
   OPTIONAL = %w[STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET TURNSTILE_SECRET_KEY].freeze
 
   def rendered(env)
