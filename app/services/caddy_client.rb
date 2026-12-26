@@ -1,3 +1,4 @@
+require "digest"
 require "json"
 require "shellwords"
 
@@ -66,49 +67,59 @@ class CaddyClient
     end
   end
 
-  # Caddy is the source of truth for alternate hostnames: an app may have an
-  # apex, www alias, or wildcard route without a separate App column for each.
-  # During a candidate cutover, find every managed hostname still targeting the
-  # incumbent loopback port so none remains on the superseded release.
-  def managed_domains_for_upstream(upstreams)
-    wanted = Array(upstreams).map { |upstream| normalize_upstream(upstream.to_s.strip) }
-    fetch_managed_routes.filter_map do |route|
-      route["domain"] if wanted.include?(route["upstream"])
-    end.uniq
-  end
+  # Every hostname that is sent to one of these addresses, whoever made the route. Caddy
+  # is the source of truth for alternate hostnames: an app may have an apex, a www alias
+  # or a wildcard route without a separate App column for each, and some of them were
+  # written by hand.
+  def domains_on(upstreams) = hosts_sent_to(dials(upstreams), fetch_config)
 
-  # Point several hostnames at one upstream with a single config load, which Caddy
-  # applies as a whole or refuses as a whole.
-  def move_routes(domains:, upstream:)
-    config = fetch_config
-    domains.each do |domain|
-      server_name, = locate_route(config, domain)
-      normalized = normalize_route_definition(domain: domain, upstream: upstream, server_name: server_name)
-      validate_route!(normalized)
-      config = place_route(config, normalized).first
+  # Sends an app to a new address: its own domain, and every other route that goes to an
+  # address of its own now. It is one config load, which Caddy applies as a whole or
+  # refuses as a whole. The hostnames in `keep` belong to other apps.
+  #
+  # window: where the app may be serving from. An address in it that another app's own
+  # domain goes to is that app's, with everything else on it, unless this app's domain
+  # goes there as well.
+  def move_app(domain:, upstream:, window:, keep: [])
+    moved = nil
+    change do |config|
+      from = (dials(window) & addresses_of([ domain ], config)) | (dials(window) - addresses_of(keep, config))
+
+      config = place_app_route(config, domain, upstream)
+      http_servers(config).each_value do |server_config|
+        server_config["routes"] = Array(server_config["routes"]).flat_map { |route| redirected(route, from, upstream, keep) }
+      end
+      moved = hosts_sent_to(dials(upstream), config) - keep
+      config
     end
-    load_config(config)
+    moved
   end
 
   def upsert_route(route_definition)
     normalized = normalize_route_definition(route_definition)
     validate_route!(normalized)
 
-    config, summary = place_route(fetch_config, normalized)
-    load_config(config)
+    summary = nil
+    change do |config|
+      config, summary = place_route(config, normalized)
+      config
+    end
     summary
   end
 
+  # A route that serves other hostnames as well keeps those.
   def remove_route(route_id_or_domain)
-    config = fetch_config
-    server_name, route, index = locate_route(config, route_id_or_domain)
-    raise Error, "Managed route not found: #{route_id_or_domain}" unless route
+    summary = nil
+    change do |config|
+      server_name, route, index = locate_route(config, route_id_or_domain)
+      raise Error, "Managed route not found: #{route_id_or_domain}" unless route
 
-    routes = config["apps"]["http"]["servers"][server_name]["routes"]
-    routes.delete_at(index)
-    load_config(config)
-
-    summarize_route(route, server_name, index).merge("action" => "removed")
+      summary = summarize_route(route, server_name, index).merge("action" => "removed")
+      rest = without_host(route, route_id_or_domain) unless route["@id"] == route_id_or_domain
+      config["apps"]["http"]["servers"][server_name]["routes"][index, 1] = [ rest ].compact
+      config
+    end
+    summary
   end
 
   def maintenance(domain:, message:)
@@ -179,7 +190,19 @@ class CaddyClient
     raise Error, "Subject contains whitespace" if subject.match?(/\s/)
     raise Error, "ask_url must be an http(s) URL" unless ask_url.match?(%r{\Ahttps?://}i)
 
-    config = fetch_config
+    change { |config| with_on_demand_tls(config, subject, ask_url, repoint_shared_gate) }
+
+    {
+      "subject" => subject,
+      "ask_url" => ask_url,
+      "on_demand" => true,
+      "server_name" => server.name
+    }
+  end
+
+  private
+
+  def with_on_demand_tls(config, subject, ask_url, repoint_shared_gate)
     config = {} unless config.is_a?(Hash)
     config["apps"] ||= {}
     tls = (config["apps"]["tls"] ||= {})
@@ -214,42 +237,116 @@ class CaddyClient
     policies.reject! { |p| Array(p["subjects"]).map { |s| s.to_s.downcase } == [ subject ] }
     policies.unshift({ "subjects" => [ subject ], "on_demand" => true })
     automation["policies"] = policies
-
-    load_config(config)
-
-    {
-      "subject" => subject,
-      "ask_url" => ask_url,
-      "on_demand" => true,
-      "server_name" => server.name
-    }
+    config
   end
 
-  private
+  # Read, change and load the config, one at a time per server: each load replaces all of
+  # it. Two apps deploying at once each used to put the other's routes back to what they
+  # were when it looked, which is a container that is gone.
+  WAIT = 60
+
+  def change
+    EdgeLock.hold_server(server, wait: WAIT) { load_config(yield(fetch_config)) }
+  rescue EdgeLock::Busy => e
+    raise Error, e.message
+  end
+
+  def each_route(config) = http_servers(config).values.flat_map { |server_config| Array(server_config["routes"]) }.select { |route| route.is_a?(Hash) }
+
+  # A route's proxies, however deep: a Caddyfile site puts them in a subroute.
+  def proxies(node)
+    case node
+    when Array then node.flat_map { |entry| proxies(entry) }
+    when Hash then (node["handler"] == "reverse_proxy" ? [ node ] : []) + node.values.flat_map { |entry| proxies(entry) }
+    else []
+    end
+  end
+
+  def addresses(route) = dials(proxies(route).flat_map { |proxy| Array(proxy["upstreams"]).filter_map { |upstream| upstream["dial"] } })
+
+  def addresses_of(hosts, config) = each_route(config).select { |route| (route_hosts(route) & hosts).any? }.flat_map { |route| addresses(route) }
+
+  def hosts_sent_to(wanted, config) = each_route(config).select { |route| (addresses(route) & wanted).any? }.flat_map { |route| route_hosts(route) }.uniq
+
+  def dials(upstreams) = Array(upstreams).map { |upstream| canonical(upstream) }
+
+  # The same port of the server itself, however it was written.
+  def canonical(upstream) = normalize_upstream(upstream.to_s.strip).sub(/\A(tcp\/)?(localhost|\[::1\]|0\.0\.0\.0)?(?=:\d+\z)/, "127.0.0.1")
+
+  def place_app_route(config, domain, upstream)
+    server_name, = locate_route(config, domain)
+    # Or one that somebody made by hand: it is replaced where it is.
+    server_name ||= http_servers(config).find do |_, server_config|
+      Array(server_config["routes"]).any? { |route| route_hosts(route).include?(domain) && proxies(route).any? }
+    end&.first
+    normalized = normalize_route_definition(domain: domain, upstream: upstream, server_name: server_name)
+    validate_route!(normalized)
+    place_route(config, normalized).first
+  end
+
+  # The route with those addresses replaced, and nothing else about it. When it serves
+  # another app's hostname too, that one stays behind in a route of its own.
+  def redirected(route, from, upstream, keep)
+    return [ route ] unless (addresses(route) & from).any?
+
+    staying = route_hosts(route) & keep
+    return [ route ] if staying.any? && staying.sort == route_hosts(route).sort
+
+    moving = staying.reduce(route.deep_dup) { |left, host| without_host(left, host) }
+    proxies(moving).each do |proxy|
+      Array(proxy["upstreams"]).each { |entry| entry["dial"] = upstream if entry["dial"] && from.include?(canonical(entry["dial"])) }
+    end
+    return [ moving ] if staying.empty?
+
+    [ moving, (route_hosts(route) - staying).reduce(without_ids(route)) { |left, host| without_host(left, host) } ]
+  end
 
   # The config with the route in it, and what was done.
   def place_route(config, normalized)
     config = ensure_http_server(config, normalized[:server_name] || DEFAULT_HTTP_SERVER)
     server_name = normalized[:server_name] || resolve_http_server_name(config)
     routes = config.dig("apps", "http", "servers", server_name, "routes") || []
-    route = build_route(normalized)
 
     # Adopt a legacy route by hostname when it has no @id. Appending a new
     # route beside an earlier host match leaves the old route effective because
     # Caddy evaluates routes in order; that creates a false-green postcondition.
-    existing_index = routes.index do |entry|
-      entry["@id"] == route["@id"] || route_hosts(entry).include?(normalized[:domain])
-    end
-    if existing_index
-      routes[existing_index] = route
-      action = "updated"
-    else
-      routes << route
-      action = "created"
-    end
+    index = routes.index { |entry| route_hosts(entry).include?(normalized[:domain]) }
+    existing = routes[index] if index
+    # Its other hostnames keep what they had, in the place it had.
+    rest = without_host(existing, normalized[:domain]) if existing
+    routes[index, 1] = [ rest ].compact if index
+    route = build_route(normalized.merge(route_id: free_route_id(config, normalized)))
+    routes.insert(index || routes.length, route)
 
     config["apps"]["http"]["servers"][server_name]["routes"] = routes
-    [ config, summarize_route(route, server_name, existing_index || routes.length - 1).merge("action" => action) ]
+    [ config, summarize_route(route, server_name, index || routes.length - 1).merge("action" => index ? "updated" : "created") ]
+  end
+
+  # a.b.example.com and a-b.example.com give the same id, and Caddy takes an id once.
+  def free_route_id(config, normalized)
+    id = normalized[:route_id]
+    return id if each_route(config).none? { |route| route["@id"] == id }
+
+    "#{id}-#{Digest::SHA256.hexdigest(normalized[:domain]).first(8)}"
+  end
+
+  # The route for its other hostnames, or nil when it has none.
+  def without_host(route, domain)
+    sets = Array(route["match"]).filter_map do |set|
+      next set unless set.key?("host")
+
+      hosts = Array(set["host"]).reject { |host| host.to_s.casecmp?(domain) }
+      set.merge("host" => hosts) if hosts.any?
+    end
+    route.merge("match" => sets) if sets.any?
+  end
+
+  def without_ids(node)
+    case node
+    when Hash then node.except("@id").transform_values { |value| without_ids(value) }
+    when Array then node.map { |value| without_ids(value) }
+    else node
+    end
   end
 
   def http_servers(config)
@@ -310,24 +407,18 @@ class CaddyClient
   end
 
   def route_hosts(route)
-    host_match = Array(route["match"]).find { |entry| entry.key?("host") } || {}
-    Array(host_match["host"])
+    Array(route["match"]).flat_map { |entry| Array(entry["host"]) }.map { |host| host.to_s.downcase }.uniq
   end
 
   def locate_route(config, route_id_or_domain)
     http_servers(config).each do |server_name, server_config|
       Array(server_config["routes"]).each_with_index do |route, index|
         next unless managed_route?(route)
-        return [server_name, route, index] if route["@id"] == route_id_or_domain || route_domain(route) == route_id_or_domain
+        return [server_name, route, index] if route["@id"] == route_id_or_domain || route_hosts(route).include?(route_id_or_domain.to_s.downcase)
       end
     end
 
     [nil, nil, nil]
-  end
-
-  def route_domain(route)
-    host_match = Array(route["match"]).find { |entry| entry.key?("host") } || {}
-    Array(host_match["host"]).first
   end
 
   def normalize_route_definition(route_definition)

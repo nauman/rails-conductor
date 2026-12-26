@@ -113,7 +113,8 @@ class EdgeOperations
 
     ssh = @ssh || SshConnection.new(@app.server)
     res = ssh.execute_with_status("docker port #{Shellwords.escape(@app.container_id)} #{@app.runtime_port.to_i}/tcp")
-    port = res[:output].to_s[/127\.0\.0\.1:(\d+)\s*$/, 1]
+    # Bound to loopback by a deploy without downtime, to every address by a rollback.
+    port = res[:output].to_s[/^(?:127\.0\.0\.1|0\.0\.0\.0|\[::\]|::):(\d+)\s*$/, 1]
     return port if res[:success] && port
 
     raise UnsupportedOperation, "could not see which port #{@app.name}'s container serves on, so its route was left as it is"

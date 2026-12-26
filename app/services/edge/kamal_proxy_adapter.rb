@@ -14,6 +14,8 @@ class Edge
     # The block given to #publish said that the hostname is not the caller's.
     class NotAllowed < Error; end
 
+    TAKEN = "is already used by something else on this server".freeze
+
     PROXY_CONTAINER = "kamal-proxy".freeze
 
     def initialize(server, ssh: nil, service: nil)
@@ -129,7 +131,7 @@ class Edge
                      "refusing to publish and risk a duplicate route"
       end
       if block_given? && !yield(current.find { |route| route.hosts.include?(wanted) })
-        raise NotAllowed, "#{domain} is already used by something else on this server, so it was left as it is."
+        raise NotAllowed, "#{domain} #{TAKEN}, so it was left as it is."
       end
 
       existing = current.find { |route| route.hosts == [ wanted ] }
