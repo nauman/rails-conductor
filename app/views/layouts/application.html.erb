@@ -21,16 +21,16 @@
     <link rel="apple-touch-icon" href="/icon.png">
 
     <%# SEO + social cards %>
-    <meta name="description" content="<%= content_for?(:description) ? yield(:description) : "Conductor — the control plane for self-hosted Ruby on Rails. Deploy, route, databases, backups, and server maintenance across your own servers (Kamal, Docker, native), driven by UI, CLI, and AI agents over MCP." %>">
+    <meta name="description" content="<%= content_for?(:description) ? yield(:description) : "Conductor runs your Rails, Node and Docker apps on servers you own: deploys, domains, Postgres, backups and server maintenance, from the web, a CLI or an AI agent over MCP." %>">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Conductor">
-    <meta property="og:title" content="<%= content_for?(:title) ? strip_tags(yield(:title)) : "Conductor — control plane for self-hosted Ruby on Rails" %>">
-    <meta property="og:description" content="Deploy, route, databases, backups, and server maintenance for your Ruby on Rails apps across your own servers — Kamal, Docker, native — driven by UI, CLI, and AI agents over MCP.">
+    <meta property="og:title" content="<%= content_for?(:title) ? strip_tags(yield(:title)) : "Conductor — run your apps on your own servers" %>">
+    <meta property="og:description" content="Deploys, domains, Postgres, backups and server maintenance for Rails, Node and Docker apps, from the web, a CLI or an AI agent over MCP.">
     <meta property="og:image" content="<%= request.base_url %>/og.png">
     <meta property="og:url" content="<%= request.original_url %>">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Conductor — control plane for self-hosted Ruby on Rails">
-    <meta name="twitter:description" content="Self-hosted Ruby on Rails ops: deploy, route, databases, backups, maintenance — UI, CLI, and AI agents over MCP.">
+    <meta name="twitter:title" content="Conductor — run your apps on your own servers">
+    <meta name="twitter:description" content="Deploys, domains, Postgres, backups and maintenance for apps on servers you own.">
     <meta name="twitter:image" content="<%= request.base_url %>/og.png">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -112,6 +112,8 @@
               </div>
             <% else %>
               <div class="flex-1"></div>
+              <% if Billing.enabled? %><%= link_to "Pricing", pricing_path, class: "shrink-0 px-3 py-1.5 text-sm font-medium text-body hover:text-ink" %><% end %>
+              <% if SignupMode.open? %><%= link_to "Sign up", signup_path, class: "shrink-0 px-3 py-1.5 text-sm font-medium text-body hover:text-ink" %><% end %>
               <%= link_to "Sign in", user_sign_in_path, class: "shrink-0 px-4 py-1.5 rounded-pill bg-ink text-white text-sm font-medium hover:bg-body" %>
             <% end %>
           </div>
@@ -139,10 +141,14 @@
 
       <footer class="border-t border-border bg-surface">
         <div class="max-w-7xl mx-auto px-4 py-6 text-xs text-muted flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <span>Conductor · control plane for self-hosted Rails</span>
-          <%# Says what it does today. Active Storage introspection is deferred, and the
-              footer shouldn't advertise it (docs/dev/FEATURES.md). %>
-          <span>Servers, deploys, databases, backups</span>
+          <span>Conductor · control plane for apps on your own servers</span>
+          <nav class="flex flex-wrap gap-x-4 gap-y-1" aria-label="Footer">
+            <% if Billing.enabled? %><%= link_to "Pricing", pricing_path, class: "hover:text-ink" %><% end %>
+            <%= link_to "Docs", docs_path, class: "hover:text-ink" %>
+            <% if (terms = Site.terms_url) %><%= link_to "Terms", terms, class: "hover:text-ink" %><% end %>
+            <% if Site.legal_ready? %><%= link_to "Privacy", privacy_path, class: "hover:text-ink" %><% end %>
+            <% if Site.support_email %><%= mail_to Site.support_email, "Support", class: "hover:text-ink" %><% end %>
+          </nav>
         </div>
       </footer>
     </div>

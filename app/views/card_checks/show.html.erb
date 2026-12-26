@@ -4,7 +4,7 @@
   <div class="rounded-large border border-border bg-surface p-8 shadow-soft">
     <h1 class="font-display text-xl text-ink text-center">Add a card</h1>
     <p class="mt-1 text-sm text-muted text-center">
-      Conductor is free while we launch. We check that the card is valid and save it —
+       <%= Billing.enabled? ? "Your trial lasts #{Plan.trial_days.in_days.to_i} days. It ends by itself and never turns into a paid plan unless you choose one." : "Conductor is free while we launch." %> We check that the card is valid and save it —
       <strong>we do not charge it</strong>.
     </p>
 

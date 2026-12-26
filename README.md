@@ -4,7 +4,7 @@
 
 Conductor isn't a hosting platform and it doesn't lock you into one deployment style. It connects to servers you already own over SSH, and turns Caddy, Postgres, backups, and provider APIs into one coherent operational layer.
 
-> **Status:** early and honest. The fleet dashboard, SSH execution, Docker deploys, backups, alerts, recurring jobs, and a baseline Caddy client work today. Routing, provider automation, restore, and drift detection are in progress. See the [product docs](https://kuickr.co/conductor/docs/00-index.md) for the real maturity of each area.
+> **Status:** early access. Deploys of Rails, Node.js and Dockerfile apps, domains with HTTPS, a Postgres per app, backups you can test and bring back, alerts and scheduled jobs work today. Provider automation and wildcard subdomains are in progress. See the [product docs](https://kuickr.co/conductor/docs/00-index.md) for the real maturity of each area.
 
 ---
 
@@ -15,7 +15,7 @@ If you run a handful of apps across a few VPSs, you've probably SSH'd into each 
 - **See the whole fleet in seconds** — health, last deploy, current issues across every server and app.
 - **Deploy your way** — Docker/Kamal *and* native Puma/systemd under one control plane.
 - **Take action, not just observe** — deploy, restart, run scripts, manage routes, and back up databases from the UI, the API, or an AI agent over MCP.
-- **Own your infrastructure** — your servers, your providers, no per-server platform fees.
+- **Own your infrastructure** — your servers, your providers. Running Conductor yourself costs nothing; a hosted service can charge for it (`documents/guides/billing.md`).
 
 ## Features
 

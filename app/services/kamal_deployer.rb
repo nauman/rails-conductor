@@ -317,7 +317,7 @@ class KamalDeployer
 
     # The validations refuse a `..` segment, but they only constrain the STRING.
     # File.directory? follows symlinks, so a repository shipping
-    # `alfaaz-rails -> ../other-app` (or -> /etc) satisfies the check above and
+    # `apps/web -> ../other-app` (or -> /etc) satisfies the check above and
     # would then chdir Kamal outside this app's checkout — reading another app's
     # .kamal/secrets. Containment is therefore asserted on the RESOLVED paths.
     resolved = contained_app_dir(checkout_dir, app.app_root)

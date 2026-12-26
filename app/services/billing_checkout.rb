@@ -48,6 +48,18 @@ class BillingCheckout
     portal("manage", return_url)
   end
 
+  # Before the organization is deleted: nothing may be paid afterwards for something that is
+  # gone, and what Stripe says about a subscription counts, not our copy of it.
+  def settle!
+    return if @organization.stripe_customer_id.blank?
+
+    close_previous_checkout
+    sync = BillingSync.new(client: @client)
+    found = sync.live(@organization).first
+    sync.call(@organization, found["id"]) if found
+    @organization.reload
+  end
+
   private
 
   def tax? = ENV["STRIPE_TAX"] == "1"

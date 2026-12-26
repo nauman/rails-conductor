@@ -1,0 +1,34 @@
+<% content_for :title, "Export or delete · Conductor" %>
+<%= render partial: "shared/page_head", locals: { title: "Take your data, or leave.", lede: "For #{current_organization.name}." } %>
+<section class="mx-auto max-w-3xl space-y-6 px-4 py-8">
+  <%= render layout: "shared/panel", locals: { title: "Export" } do %>
+    <p class="text-sm text-body">Servers, apps, databases, backups, schedules and members, as one JSON file. It lists the names of your secrets and leaves out their values.</p>
+    <div class="mt-4"><%= rui_button("Download the export", url: export_departure_path, variant: :outline, color: :slate, data: { turbo: false }) %></div>
+  <% end %>
+
+  <%= render layout: "shared/panel", locals: { title: "Delete #{current_organization.name}", tone: :danger } do %>
+    <% if @refusal %>
+      <p class="text-sm text-body"><%= @refusal %></p>
+    <% else %>
+      <ul class="list-disc space-y-1.5 pl-5 text-sm text-body">
+        <li>Everything Conductor keeps about it is deleted at once, for all members. This cannot be undone.</li>
+        <li>Your servers are not touched. Apps, databases and the backups in your bucket stay where they are.</li>
+        <li><strong>Scheduled backups and scheduled jobs that Conductor runs stop.</strong></li>
+        <li>Afterwards, remove Conductor's SSH key from <code>~/.ssh/authorized_keys</code> on each server, and delete the access keys you made for it.</li>
+      </ul>
+      <%= form_with url: departure_path, method: :delete, class: "mt-5 space-y-4", data: { turbo: false } do |f| %>
+        <div>
+          <%= f.label :confirm_name, "Type #{current_organization.name} to confirm", class: "block text-sm font-medium text-ink" %>
+          <%= f.text_field :confirm_name, required: true, autocomplete: "off", class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft" %>
+        </div>
+        <% if @only_one %>
+          <label class="flex items-start gap-2 text-sm text-body">
+            <%= check_box_tag :account, "1", false, class: "mt-0.5 rounded border-border-strong" %>
+            <span>Also delete my account (<%= current_user.email %>).</span>
+          </label>
+        <% end %>
+        <%= f.submit "Delete for good", class: "cursor-pointer rounded-control bg-danger px-4 py-2 text-sm font-medium text-white" %>
+      <% end %>
+    <% end %>
+  <% end %>
+</section>
