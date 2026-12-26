@@ -72,6 +72,10 @@ class Edge
       routes.find { |route| route.hosts.include?(wanted) }
     end
 
+    def domains_on(upstream)
+      routes.select { |route| route.targets == [ upstream ] }.flat_map(&:hosts)
+    end
+
     private
 
     # What the proxy serves now. The command is `ls`, NOT `list` — same spelling

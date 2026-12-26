@@ -1,16 +1,20 @@
+require "shellwords"
+
+
 # The command boundary for operations that are commonly mistaken for raw Kamal
 # commands. Kamal-proxy and Caddy have different control planes; dispatch here
 # so Caddy never accidentally starts, stops, or reconfigures kamal-proxy.
 class EdgeOperations
   class UnsupportedOperation < StandardError; end
 
-  def initialize(app, caddy_client: nil, kamal_edge: nil, health_check: nil, user: nil, force: false)
+  def initialize(app, caddy_client: nil, kamal_edge: nil, health_check: nil, user: nil, force: false, ssh: nil)
     @app = app
     @caddy = caddy_client
     @kamal = kamal_edge
     @health_check = health_check
     @user = user
     @force = force
+    @ssh = ssh
   end
 
   def proxy(action)
@@ -99,7 +103,20 @@ class EdgeOperations
     port = @app.published_port
     raise UnsupportedOperation, "#{@app.name} host-published port is not recorded" if port.blank?
 
-    "127.0.0.1:#{port}"
+    "127.0.0.1:#{(serving_port if @app.docker?) || port}"
+  end
+
+  # A Docker app that was deployed without downtime serves from a port in its candidate
+  # window, not from its fixed one.
+  def serving_port
+    return if @app.container_id.blank?
+
+    ssh = @ssh || SshConnection.new(@app.server)
+    res = ssh.execute_with_status("docker port #{Shellwords.escape(@app.container_id)} #{@app.runtime_port.to_i}/tcp")
+    port = res[:output].to_s[/127\.0\.0\.1:(\d+)\s*$/, 1]
+    return port if res[:success] && port
+
+    raise UnsupportedOperation, "could not see which port #{@app.name}'s container serves on, so its route was left as it is"
   end
 
   def healthy_for_edge?

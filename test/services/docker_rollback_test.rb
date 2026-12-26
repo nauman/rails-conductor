@@ -1,4 +1,5 @@
 require "test_helper"
+require_relative "../support/fake_caddy_host"
 
 # Rollback for docker apps — possible only because releases are now SHA-tagged
 # and retained (ADR 0003).
@@ -132,34 +133,32 @@ class DockerRollbackTest < ActiveSupport::TestCase
 
   test "a caddy edge is repointed too — it pointed at the container we removed" do
     @app.server.update!(edge_type: "caddy")
-    published = []
-    fake_edge = Object.new
-    fake_edge.define_singleton_method(:publish) { |**kw| published << kw; { route_id: "r1" } }
+    release = "127.0.0.1:#{@app.candidate_ports.first}"
+    host = FakeCaddyHost.new(@app.domain => release, "www.#{@app.domain}" => release)
+    roll_back_behind(host)
 
-    Edge.stub(:for, ->(*, **) { fake_edge }) do
-      DockerRollback.new(@app, @deployment, ssh: FakeSsh.new).rollback!("abc1234")
-    end
-
-    assert_equal 1, published.size, "a caddy edge must follow the rollback"
-    assert_equal "127.0.0.1:3000", published.first[:upstream]
+    assert_equal [ "127.0.0.1:3000" ], host.upstreams.values.uniq, "every hostname must follow the rollback"
   end
 
   test "a caddy rollback publishes the host port to the Rails runtime port" do
     @app.server.update!(edge_type: "caddy")
     @app.update!(port: 9080)
-    published = []
-    fake_edge = Object.new
-    fake_edge.define_singleton_method(:publish) { |**kw| published << kw; { route_id: "r1" } }
-    ssh = FakeSsh.new
-
-    Edge.stub(:for, ->(*, **) { fake_edge }) do
-      DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
-    end
+    host = FakeCaddyHost.new
+    ssh = roll_back_behind(host)
 
     run = ssh.commands.find { |c| c.start_with?("docker run") }
     assert_includes run, "-p 9080:3000"
     assert_includes run, "-e PORT=3000"
-    assert_equal "127.0.0.1:9080", published.first[:upstream]
+    assert_equal({ @app.domain => "127.0.0.1:9080" }, host.upstreams)
+  end
+
+  def roll_back_behind(host)
+    ssh = FakeSsh.new
+    @app.server.stub(:ssh_configured?, true) do
+      edge = Edge::CaddyAdapter.new(@app.server, client: CaddyClient.new(@app.server, ssh_connection: host))
+      Edge.stub(:for, ->(*, **) { edge }) { DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234") }
+    end
+    ssh
   end
 
   test "a container that exits immediately fails the rollback" do

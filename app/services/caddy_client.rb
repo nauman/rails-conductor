@@ -70,40 +70,33 @@ class CaddyClient
   # apex, www alias, or wildcard route without a separate App column for each.
   # During a candidate cutover, find every managed hostname still targeting the
   # incumbent loopback port so none remains on the superseded release.
-  def managed_domains_for_upstream(upstream)
-    normalized = normalize_upstream(upstream.to_s.strip)
+  def managed_domains_for_upstream(upstreams)
+    wanted = Array(upstreams).map { |upstream| normalize_upstream(upstream.to_s.strip) }
     fetch_managed_routes.filter_map do |route|
-      route["domain"] if route["upstream"] == normalized
+      route["domain"] if wanted.include?(route["upstream"])
     end.uniq
+  end
+
+  # Point several hostnames at one upstream with a single config load, which Caddy
+  # applies as a whole or refuses as a whole.
+  def move_routes(domains:, upstream:)
+    config = fetch_config
+    domains.each do |domain|
+      server_name, = locate_route(config, domain)
+      normalized = normalize_route_definition(domain: domain, upstream: upstream, server_name: server_name)
+      validate_route!(normalized)
+      config = place_route(config, normalized).first
+    end
+    load_config(config)
   end
 
   def upsert_route(route_definition)
     normalized = normalize_route_definition(route_definition)
     validate_route!(normalized)
 
-    config = ensure_http_server(fetch_config, normalized[:server_name] || DEFAULT_HTTP_SERVER)
-    server_name = normalized[:server_name] || resolve_http_server_name(config)
-    routes = config.dig("apps", "http", "servers", server_name, "routes") || []
-    route = build_route(normalized)
-
-    # Adopt a legacy route by hostname when it has no @id. Appending a new
-    # route beside an earlier host match leaves the old route effective because
-    # Caddy evaluates routes in order; that creates a false-green postcondition.
-    existing_index = routes.index do |entry|
-      entry["@id"] == route["@id"] || route_hosts(entry).include?(normalized[:domain])
-    end
-    if existing_index
-      routes[existing_index] = route
-      action = "updated"
-    else
-      routes << route
-      action = "created"
-    end
-
-    config["apps"]["http"]["servers"][server_name]["routes"] = routes
+    config, summary = place_route(fetch_config, normalized)
     load_config(config)
-
-    summarize_route(route, server_name, existing_index || routes.length - 1).merge("action" => action)
+    summary
   end
 
   def remove_route(route_id_or_domain)
@@ -233,6 +226,31 @@ class CaddyClient
   end
 
   private
+
+  # The config with the route in it, and what was done.
+  def place_route(config, normalized)
+    config = ensure_http_server(config, normalized[:server_name] || DEFAULT_HTTP_SERVER)
+    server_name = normalized[:server_name] || resolve_http_server_name(config)
+    routes = config.dig("apps", "http", "servers", server_name, "routes") || []
+    route = build_route(normalized)
+
+    # Adopt a legacy route by hostname when it has no @id. Appending a new
+    # route beside an earlier host match leaves the old route effective because
+    # Caddy evaluates routes in order; that creates a false-green postcondition.
+    existing_index = routes.index do |entry|
+      entry["@id"] == route["@id"] || route_hosts(entry).include?(normalized[:domain])
+    end
+    if existing_index
+      routes[existing_index] = route
+      action = "updated"
+    else
+      routes << route
+      action = "created"
+    end
+
+    config["apps"]["http"]["servers"][server_name]["routes"] = routes
+    [ config, summarize_route(route, server_name, existing_index || routes.length - 1).merge("action" => action) ]
+  end
 
   def http_servers(config)
     config.dig("apps", "http", "servers") || {}

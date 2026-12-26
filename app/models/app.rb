@@ -421,6 +421,18 @@ class App < ApplicationRecord
   # unused host port.
   def published_port = port.presence
 
+  # The loopback ports that only this app's zero-downtime candidates use. 10-wide,
+  # non-overlapping: `id % 20_000` gave neighbouring ids overlapping ranges.
+  def candidate_ports
+    base = 20_000 + ((id % 4_000) * 10)
+    (base...(base + 10)).to_a
+  end
+
+  # Everywhere on the server's loopback this app may be serving from now.
+  def loopback_upstreams
+    [ published_port, *candidate_ports ].compact.map { |port| "127.0.0.1:#{port}" }
+  end
+
   # Where a docker release publishes its port on the host.
   #
   # An app WITH a domain is served through its edge, and the published port is
