@@ -34,6 +34,8 @@ Needs: a Stripe account, and its **test** keys (`sk_test_…`, `pk_test_…`).
 4. Walk through it as a customer: choose a plan and pay with the test card `4242 4242 4242 4242`,
    change plan, cancel. For a failed payment use Stripe's test clocks with the card
    `4000 0000 0000 0341`.
+5. Do all of this with an organization made for it, and delete that one **before** you switch to live
+   keys. Stripe's live mode does not know a customer from test mode, so it could not pay any more.
 
 **Before you turn it on where customers already are:** their trial starts that day. Give the ones you
 invoice yourself a plan under **Admin** on the same day.
