@@ -1,3 +1,5 @@
+require "securerandom"
+
 # The server's own way back from a change to its firewall and SSH.
 #
 # Hardening checks the deploy user BEFORE it changes either, and nothing it can check
@@ -6,20 +8,24 @@
 # when the time is up, unless a NEW login has said that it got in. It needs nothing
 # from Conductor for that, and a reboot does not make it forget.
 #
-#   ARM      keeps a copy of what is there and starts the clock (a systemd unit).
-#   guard    wraps every change: no running clock, no change. The change runs as a unit
-#            of its own and looks at the clock from inside it. So whatever got past the
-#            look is in that unit, and the restore ends the unit before it restores: a
-#            change that stalled halfway cannot go on afterwards.
-#   REACHED  run over a new login, which is the proof. It stops the clock.
+#   arm      keeps a copy of what is there and starts the clock (a systemd unit).
+#   guard    wraps every change: no running clock of this run, no change.
+#   reached  run over a new login, which is the proof. It stops the clock.
+#
+# ONE RUN AT A TIME, and the server sees to it. The state belongs to the run whose token
+# is in `armed`, and a second run is refused until that one was reached or undone. So
+# the copies are always those from before the first change, and a step of an older run
+# that arrives late finds a token that is not its own.
+#
+# The lock is the kernel's, on an open file: it ends with whoever held it, so nothing
+# that is cut off leaves it behind. arm, reached and the end of a restore hold it, and so
+# does a change for as long as it runs.
 #
 # Exactly one of "restore" and "reached" wins: both rename the same file.
-#
-# A second run before the first one's time is up keeps the FIRST run's copies. By then
-# the server is no longer as it was, and going back means to before all of it.
 class SshWayBack
   MINUTES = 10
   DIR = "/var/lib/conductor-prepare".freeze
+  LOCK = "#{DIR}.lock".freeze
   UNIT = "conductor-prepare-undo.service".freeze
   UNIT_FILE = "/etc/systemd/system/#{UNIT}".freeze
   CHANGE_UNIT = "conductor-prepare-change.service".freeze
@@ -30,11 +36,15 @@ class SshWayBack
 
   # n sleeps at most, so a clock that is set back cannot put it off for ever.
   #
+  # A change looks for `armed` from inside its unit. So one that got past the look is
+  # killed here with the unit, and one that starts later finds it gone. systemd may fail to
+  # end one: that must not keep the server from going back, so the wait for the lock is
+  # short, and a second pass undoes what it still did.
+  #
   # A step that fails ends the script with `firing` and the copies still there, and
-  # systemd runs it again. The second pass is for the case that systemd could not end
-  # the change: that must not keep the server from going back. The state goes before the
-  # unit, in one step: cut off between the two, a unit is left that does nothing, and not
-  # a `firing` that no unit would ever end and every later run would wait for.
+  # systemd runs it again. The tidying up is under the lock: an arm that came in between
+  # would lose its unit to it. The state goes before the unit: cut off between the two, a
+  # unit is left that does nothing.
   RESTORE = <<~SH.freeze
     PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
     cd #{DIR} || exit 0
@@ -43,6 +53,8 @@ class SshWayBack
     mv armed firing 2>/dev/null || [ -e firing ] || exit 0
     systemctl kill --signal=KILL #{CHANGE_UNIT} 2>/dev/null
     systemctl stop #{CHANGE_UNIT} 2>/dev/null
+    exec 9>#{LOCK}
+    flock -w 20 9
     for pass in 1 2; do
       for file in #{FILES.join(" ")}; do
         copy=saved/$(echo "$file" | tr / _)
@@ -54,6 +66,7 @@ class SshWayBack
       systemctl try-reload-or-restart ssh || systemctl try-reload-or-restart sshd || exit 1
       [ "$pass" = 2 ] || sleep 15
     done
+    flock -w 20 9 || exit 1
     rm -rf #{DIR}.done
     mv #{DIR} #{DIR}.done || exit 1
     systemctl disable #{UNIT}
@@ -61,84 +74,103 @@ class SshWayBack
     rm -rf #{DIR}.done
   SH
 
-  # Copies are kept only while a clock is still running on them (`again`). Those of an
-  # attempt that never started one are old news.
+  AS_ROOT = 'as_root=""; [ "$(id -u)" = 0 ] || as_root="sudo -n"'.freeze
+
+  def initialize(token: SecureRandom.hex(8))
+    @token = token
+  end
+
+  # A state without `armed` and `firing` is what an attempt left that was cut off before
+  # its clock started, or after it was stopped. With the lock held it is nobody's.
   #
-  # `armed` is looked at before `firing`, because the clock goes from the one to the
-  # other: the other way round, one that runs out between the two looks is seen as
-  # neither, and the hardened files would become the copies to go back to.
-  ARM = <<~SH.freeze
-    as_root=""; [ "$(id -u)" = 0 ] || as_root="sudo -n"
-    $as_root sh <<'ROOT'
-    set -e
-    umask 077
-    tries=0
-    while [ -e #{DIR}/firing ] && [ "$tries" -lt 30 ]; do sleep 2; tries=$((tries + 1)); done
-    mkdir -p #{DIR}
-    cd #{DIR}
-    again=no
-    [ ! -e armed ] || again=yes
-    [ ! -e firing ] || { echo "the server is still undoing an earlier run; try again in a minute" >&2; exit 4; }
-    # KILL: a change ended by a plain stop would be reported as one that succeeded.
-    systemctl kill --signal=KILL #{CHANGE_UNIT} 2>/dev/null || true
-    systemctl stop #{CHANGE_UNIT} 2>/dev/null || true
-    if [ "$again" = no ]; then
-      rm -rf saved; mkdir saved
+  # `armed` comes last of the files, so whoever finds it finds a unit that can end it. That
+  # unit is started again here, for a run that was cut off before it did so itself.
+  def arm
+    <<~SH
+      #{AS_ROOT}
+      $as_root sh <<'ROOT'
+      set -e
+      umask 077
+      exec 9>#{LOCK}
+      flock -w 30 9 || { echo "another preparation of this server is still at work; try again in a minute" >&2; exit 4; }
+      if [ -e #{DIR}/armed ] || [ -e #{DIR}/firing ]; then
+        systemctl enable #{UNIT} >/dev/null 2>&1 || true
+        systemctl start --no-block #{UNIT} >/dev/null 2>&1 || true
+        echo "another preparation of this server is under way or did not finish. The server ends it by itself within #{MINUTES} minutes; try again then" >&2
+        exit 4
+      fi
+      rm -rf #{DIR}
+      mkdir #{DIR}
+      cd #{DIR}
+      mkdir saved
       for file in #{FILES.join(" ")}; do
         [ ! -e "$file" ] || cp -p "$file" "saved/$(echo "$file" | tr / _)"
       done
       status=$(ufw status) || { echo "could not read the firewall's state" >&2; exit 4; }
       case "$status" in *"Status: active"*) touch saved/firewall-was-on ;; esac
-    fi
-    cat > undo.new <<'UNDO'
-    #{RESTORE.gsub("\n", "\n    ").strip}
-    UNDO
-    mv undo.new undo.sh
-    cat > #{UNIT_FILE} <<'UNIT'
-    [Unit]
-    Description=Undo a server preparation that nobody could log in after
-    ConditionPathExists=#{DIR}/undo.sh
-    [Service]
-    ExecStart=/bin/sh #{DIR}/undo.sh
-    Restart=on-failure
-    RestartSec=30
-    [Install]
-    WantedBy=multi-user.target
-    UNIT
-    chmod 644 #{UNIT_FILE}
-    echo $(( $(date +%s) + #{MINUTES * 60} )) > deadline.new
-    mv deadline.new deadline
-    [ "$again" = yes ] || touch armed
-    systemctl daemon-reload || true
-    systemctl enable #{UNIT} >/dev/null 2>&1 || true
-    systemctl restart #{UNIT} || true
-    sleep 1
-    { systemctl is-active --quiet #{UNIT} && systemctl is-enabled --quiet #{UNIT} && [ -e armed ]; } || {
-      [ "$again" = yes ] || rm -f armed
-      echo "the server could not start its own way back" >&2; exit 4; }
-    echo GUARD_OK
-    ROOT
-  SH
-
-  GATE = <<~SH.freeze
-    test -e #{DIR}/armed || { echo "the time for this run is over, so nothing more was changed" >&2; exit 4; }
-  SH
+      cat > undo.sh <<'UNDO'
+      #{RESTORE.strip}
+      UNDO
+      cat > unit <<'UNIT'
+      [Unit]
+      Description=Undo a server preparation that nobody could log in after
+      ConditionPathExists=#{DIR}/undo.sh
+      [Service]
+      ExecStart=/bin/sh #{DIR}/undo.sh
+      Restart=on-failure
+      RestartSec=30
+      [Install]
+      WantedBy=multi-user.target
+      UNIT
+      chmod 644 unit
+      mv unit #{UNIT_FILE}
+      echo $(( $(date +%s) + #{MINUTES * 60} )) > deadline
+      echo #{@token} > armed.new
+      sync
+      mv armed.new armed
+      systemctl daemon-reload || true
+      systemctl enable #{UNIT} >/dev/null 2>&1 || true
+      systemctl restart #{UNIT} || true
+      sleep 1
+      { systemctl is-active --quiet #{UNIT} && systemctl is-enabled --quiet #{UNIT} && [ -e armed ]; } || {
+        rm -f armed
+        echo "the server could not start its own way back" >&2; exit 4; }
+      echo GUARD_OK
+      ROOT
+    SH
+  end
 
   # The change as root in its own unit. `sudo` in it does nothing: the real one can
   # start a session, which would take the command out of the unit. It is encoded because
-  # systemd fills in ${...} in the arguments it is given.
-  def self.guard(change)
-    inside = "sudo() { \"$@\"; }\n#{GATE}#{change}"
+  # systemd fills in ${...} in the arguments it is given. What the change starts does not
+  # get the lock's file, or a service that stays would keep it.
+  def guard(change)
+    inside = <<~SH
+      sudo() { "$@"; }
+      exec 9>#{LOCK}
+      flock -w 5 9 && [ "$(cat #{DIR}/armed 2>/dev/null)" = #{@token} ] || {
+        echo "the time for this run is over, so nothing more was changed" >&2; exit 4; }
+      (
+      #{change.rstrip}
+      ) 9>&-
+    SH
     <<~SH
-      as_root=""; [ "$(id -u)" = 0 ] || as_root="sudo -n"
+      #{AS_ROOT}
       $as_root systemd-run --quiet --collect --wait --pipe --unit=#{CHANGE_UNIT} --setenv=SSH_CLIENT="$SSH_CLIENT" /bin/sh -c 'change=$(echo #{[ inside ].pack("m0")} | base64 -d) && eval "$change"'
     SH
   end
 
-  REACHED = <<~SH.freeze
-    sudo -n mv #{DIR}/armed #{DIR}/reached || { echo "the time ran out and the server undid the changes" >&2; exit 4; }
-    sudo -n systemctl disable --now #{UNIT} >/dev/null 2>&1
-    sudo -n rm -rf #{DIR} #{UNIT_FILE}
-    echo REACHED_OK
-  SH
+  def reached
+    <<~SH
+      #{AS_ROOT}
+      $as_root sh <<'ROOT'
+      exec 9>#{LOCK}
+      flock -w 30 9 && [ "$(cat #{DIR}/armed 2>/dev/null)" = #{@token} ] && mv #{DIR}/armed #{DIR}/reached || {
+        echo "the time ran out and the server undid the changes" >&2; exit 4; }
+      systemctl disable --now #{UNIT} >/dev/null 2>&1
+      rm -rf #{DIR} #{UNIT_FILE}
+      echo REACHED_OK
+      ROOT
+    SH
+  end
 end
