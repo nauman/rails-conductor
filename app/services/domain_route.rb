@@ -32,7 +32,7 @@ class DomainRoute
   # its route still has to go, and that is this class's work.
   def self.deployed!(app)
     return unless handles?(app) && app.domain.present?
-    if (app.routed_domains - [ app.domain ]).any?
+    if (app.routed_domains - [ app.domain.downcase ]).any?
       # The new one is written down at once: its route exists, whatever happens next.
       app.update_columns(routed_domain: App.routed_domain_list([ app.domain ], app.routed_domains))
       return app.route_domain!
@@ -62,7 +62,7 @@ class DomainRoute
     return unless hint&.include?("has no DNS record")
 
     # Only onto the answer it belongs to: another one may have come in meanwhile.
-    noted = App.where(id: app.id, domain: domain, route_status: "live", route_detail: nil).update_all(route_detail: hint)
+    noted = app.while_domain_is(domain).where(route_status: "live", route_detail: nil).update_all(route_detail: hint)
     app.reload.broadcast_route if noted == 1
   end
 
@@ -74,7 +74,7 @@ class DomainRoute
 
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
-    return false if @app.route_status == "failed" && @app.route_detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
+    return false if refused?
 
     others = others_containers
     route.targets.none? do |target|
@@ -87,13 +87,9 @@ class DomainRoute
     return record(nil) unless self.class.handles?(@app)
     return Result.new(:busy) if deploying?
 
-    EdgeLock.hold(@app) { route }
+    EdgeLock.hold(@app) { route_and_record }
   rescue EdgeLock::Busy
     Result.new(:busy)
-  rescue Edge::KamalProxyAdapter::NotAllowed => e
-    record(:failed, e.message)
-  rescue Edge::KamalProxyAdapter::Error, SshConnection::Refused => e
-    record(:failed, explain(e.message))
   end
 
   # Where the domain points now, in words a person can act on. nil: nothing to say.
@@ -115,11 +111,28 @@ class DomainRoute
 
   private
 
+  # Holding the lock. What went wrong is written down before it ends: a deploy that waited
+  # for it asks whether the domain was refused.
+  def route_and_record
+    route
+  rescue Edge::KamalProxyAdapter::NotAllowed => e
+    record(:failed, e.message)
+  rescue Edge::KamalProxyAdapter::Error, SshConnection::Refused => e
+    record(:failed, explain(e.message))
+  end
+
+  # Asked anew: the deploy may have loaded the app before the answer was there.
+  def refused?
+    status, detail = App.where(id: @app.id).pick(:route_status, :route_detail)
+    status == "failed" && detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
+  end
+
   # Holding the lock. A deploy that exists by the time the container was looked at may
   # have been replacing it, so what was seen then says nothing: that look comes last.
   def route
     @app.reload
-    domain = @app.domain.presence
+    saved = @app.domain # an older record may have capitals in it; the proxy has none
+    domain = saved.presence&.downcase
     previous = @app.routed_domains
     container = @app.container_id
     serving = domain && serving?
@@ -138,10 +151,10 @@ class DomainRoute
     # One that nobody wrote down is one that nobody ever takes away.
     @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous))
     now = App.where(id: @app.id).pick(:domain, :container_id)
-    if now != [ domain, container ] || deploying?
+    if now != [ saved, container ] || deploying?
       # A deploy or another save came in meanwhile, so this is not the last word.
       # Running again is, and until then no route may be left that nobody recorded.
-      if now.first != domain && previous.exclude?(domain)
+      if now.first&.downcase != domain && previous.exclude?(domain)
         withdraw(domain)
         @app.update_columns(routed_domain: App.routed_domain_list(previous))
       end
@@ -168,19 +181,23 @@ class DomainRoute
   # The containers are listed after the routes were read: one that started in between,
   # with a route of its own, must not look like one that is gone.
   def dead?(route)
-    ids = container_ids
+    ids, names = containers
     route.targets.any? && route.targets.all? do |target|
       host = target.split(":").first.to_s
-      host.match?(/\A\h{12,64}\z/) && ids.none? { |id| id.start_with?(host) }
+      host.match?(/\A\h{12,64}\z/) && names.exclude?(host) && ids.none? { |id| id.start_with?(host) }
     end
   end
 
-  def container_ids
-    res = ssh.execute_with_status("docker ps -a -q --no-trunc")
+  # Ids and names: a container may be called something that looks like an id.
+  def containers
+    res = ssh.execute_with_status("docker ps -a --no-trunc --format '{{.ID}} {{.Names}}'")
     raise Edge::KamalProxyAdapter::Error, "could not list the server's containers" unless res[:success]
 
     # The proxy itself runs in one, so none at all is an answer that got lost.
-    res[:output].to_s.split.presence || raise(Edge::KamalProxyAdapter::Error, "the server's list of containers came back empty")
+    listed = res[:output].to_s.lines.map(&:split).reject(&:empty?)
+    raise Edge::KamalProxyAdapter::Error, "the server's list of containers came back empty" if listed.empty?
+
+    [ listed.map(&:first), listed.flat_map { |_, names| names.to_s.split(",") } ]
   end
 
   # A route that serves other hostnames as well is left alone: a change to it, or its
