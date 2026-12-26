@@ -81,7 +81,6 @@ class OrganizationDeletion
     Doorkeeper::AccessToken.where(resource_owner_id: user.id).delete_all
     Passwordless::Session.where(authenticatable: user).delete_all
     SignupIntent.where(email_digest: SignupIntent.email_digest(user.email)).delete_all
-    Invitation.where(invited_by_id: user.id).update_all(invited_by_id: nil)
     [ Deployment, DatabasePull, InfraRevision, McpCall, TrustEvent, ScriptRun, SiteCheck, SeedApplication ].each do |model|
       model.where(user_id: user.id).update_all(user_id: nil) if model.column_names.include?("user_id")
     end
