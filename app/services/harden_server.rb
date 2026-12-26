@@ -61,8 +61,9 @@ class HardenServer
     # `|| true` would swallow a real I/O error and let provisioning continue to
     # disabling root having silently copied nothing. grep exits 0 (lines emitted),
     # 1 (none missing — the ordinary idempotent case) and 2 (an actual failure), so
-    # only 0 and 1 are success here.
-    sudo sh -c 'grep -Fxv -f /home/#{DEPLOY_USER}/.ssh/authorized_keys /root/.ssh/authorized_keys >> /home/#{DEPLOY_USER}/.ssh/authorized_keys; [ $? -le 1 ]'
+    # only 0 and 1 are success here. No file at all is a root nobody can log in to with
+    # a key: there is nothing to carry over.
+    sudo sh -c '[ ! -e /root/.ssh/authorized_keys ] || { grep -Fxv -f /home/#{DEPLOY_USER}/.ssh/authorized_keys /root/.ssh/authorized_keys >> /home/#{DEPLOY_USER}/.ssh/authorized_keys; [ $? -le 1 ]; }'
     sudo chown #{DEPLOY_USER}:#{DEPLOY_USER} /home/#{DEPLOY_USER}/.ssh/authorized_keys
     sudo chmod 600 /home/#{DEPLOY_USER}/.ssh/authorized_keys
     echo 'deploy ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/90-deploy >/dev/null
@@ -83,6 +84,10 @@ class HardenServer
   def self.operator_allowlist
     ENV["CONDUCTOR_FAIL2BAN_ALLOWLIST"].to_s.split(/[\s,]+/).grep(IP_TOKEN).join(" ")
   end
+
+  # The file is on the server, where its owner reads it. The operator's own addresses are
+  # no business of a customer.
+  def trusted_ips = @server.organization&.untrusted_network_origin? ? "" : self.class.operator_allowlist
 
   # The packages stay outside the guard, which may end what it wraps at any moment.
   def firewall_script
@@ -128,7 +133,7 @@ class HardenServer
       # CONDUCTOR_FAIL2BAN_ALLOWLIST, which is written here and persists.
       # CIDRs are accepted, not just bare addresses.
       sudo mkdir -p /etc/fail2ban/jail.d
-      printf '[DEFAULT]\\nignoreip = 127.0.0.1/8 ::1 %s #{self.class.operator_allowlist}\\n\\n[sshd]\\nbantime = 1h\\n' "$client_ip" | sudo tee /etc/fail2ban/jail.d/00-conductor-allowlist.local >/dev/null
+      printf '[DEFAULT]\\nignoreip = 127.0.0.1/8 ::1 %s #{trusted_ips}\\n\\n[sshd]\\nbantime = 1h\\n' "$client_ip" | sudo tee /etc/fail2ban/jail.d/00-conductor-allowlist.local >/dev/null
       sudo ufw --force enable >/dev/null
       sudo systemctl enable fail2ban >/dev/null 2>&1 || true
       sudo systemctl restart fail2ban >/dev/null 2>&1 || sudo systemctl start fail2ban >/dev/null 2>&1 || true
@@ -172,13 +177,16 @@ class HardenServer
 
   # on_step: called with each step as it finishes, for a caller that shows progress.
   # guard: wraps the shell of the two changes that can shut a login out (SshWayBack).
-  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, guard: nil)
+  # proof: asked after the last change, whether a new login got in. Until it says so nothing
+  # is written down, because the server may go back to what it was.
+  def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, on_step: nil, guard: nil, proof: nil)
     @server        = server
     @provided_root = root_ssh                                                # tests inject the privileged seam
     @deploy_ssh    = deploy_ssh || SshConnection.new(server, user: DEPLOY_USER) # freshly-provisioned identity
     @auditor       = auditor
     @on_step       = on_step
     @guard         = guard
+    @proof         = proof
     @steps         = []
   end
 
@@ -223,8 +231,11 @@ class HardenServer
     # is a design change rather than a step. See the session log.
     run_root("ssh_harden", guarded(SSH_HARDEN)) or return failed_result
 
-    @server.update!(ssh_user: DEPLOY_USER)
+    if @proof && (doubt = @proof.call)
+      return fail!(doubt)
+    end
 
+    @server.update!(ssh_user: DEPLOY_USER)
 
     audit = (@auditor || ServerAudit.new(@server)).audit
     @server.record_audit!(audit.status, findings: audit.checks) if audit.ok?
