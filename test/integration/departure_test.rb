@@ -89,6 +89,7 @@ class DepartureTest < ActionDispatch::IntegrationTest
       assert_equal [ user.email, "customer", false ], [ user.email, fresh.signup_source, fresh.control_plane_execution_allowed? ]
     end
     assert_nil ours.reload.outside_source
+    assert Organization.create_for(ours, name: "side").control_plane_execution_allowed?
   end
 
   test "the account goes with everything that points at it" do

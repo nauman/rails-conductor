@@ -27,7 +27,6 @@ class OrganizationDeletion
       problem = self.class.refusal(@organization)
       raise Refused, problem if problem
 
-      remember_its_people
       delete_rows
       delete_account(by) if account && !by.admin? && by.memberships.none?
     end
@@ -35,15 +34,6 @@ class OrganizationDeletion
   end
 
   private
-
-  # Also those it only invited, or removed again. Without it, a customer who deletes their
-  # organization and signs in again would look like one of the operator's own people.
-  def remember_its_people
-    return unless @organization.outside_tenant?
-
-    invited = Invitation.where(organization_id: @organization.id).pluck(:email).map(&:downcase)
-    User.where(id: @organization.memberships.select(:user_id)).or(User.where(email: invited)).find_each(&:remember_origin!)
-  end
 
   # Children before parents. The foreign keys check this list: a table it forgets, or a row
   # of another organization that points here, stops the whole thing. A test covers every

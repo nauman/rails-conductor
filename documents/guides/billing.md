@@ -70,6 +70,9 @@ paying.
 - Conductor asks Stripe about every subscription once a day, so a lost webhook corrects itself.
 - Two live subscriptions for one customer are logged as `[billing] … two live subscriptions`. Refund
   and cancel one in Stripe.
+- Somebody asks for their money back within `refund_days` (14) of their **first** payment: the terms
+  promise it in full. Refund the payment in Stripe and cancel the subscription there. Conductor hears
+  of the cancellation by itself.
 - Suspending an organization in Conductor does not stop Stripe from charging it. Cancel there too.
 
 ## The public pages

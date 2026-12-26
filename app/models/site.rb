@@ -9,6 +9,8 @@ module Site
   def support_email = ENV["SUPPORT_EMAIL"].presence
   def legal(name) = ENV[name].presence || "[#{name}: #{LEGAL.fetch(name)}]"
 
+  def tax? = ENV["STRIPE_TAX"] == "1"
+
   # The terms and the privacy policy go public once all four are filled in.
   def legal_ready? = LEGAL.keys.all? { |name| ENV[name].present? }
 

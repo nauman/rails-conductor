@@ -163,10 +163,11 @@ class Organization < ApplicationRecord
   # The instance GitHub App grant (see GithubApp.serves?) comes with the org only
   # when a platform admin creates it — never from the sign-up mode or from params,
   # so no tenant can mint a granted org for itself, in any mode.
-  def self.create_for(user, name:)
+  # stranger: nothing says who this is, so an outsider unless we know better.
+  def self.create_for(user, name:, stranger: false)
     transaction do
       org = create!(name: name, github_app_granted_at: (Time.current if user.admin?),
-                    **trust_for_new_org(user))
+                    **trust_for_new_org(user, stranger: stranger))
       org.add_member(user, role: :owner)
       org
     end
@@ -180,11 +181,11 @@ class Organization < ApplicationRecord
   #
   # Closing sign-up does not vet anyone, and an invitation is only as good as who
   # sent it: a person known here only through outside orgs gets an outside org.
-  def self.trust_for_new_org(user)
+  def self.trust_for_new_org(user, stranger: false)
     return {} if user.admin?
     return { trust_level: "new", signup_source: OPEN_SIGNUP } if SignupMode.open?
 
-    case user.outside_source
+    case user.outside_source || (CUSTOMER if stranger)
     when OPEN_SIGNUP then { trust_level: "new", signup_source: OPEN_SIGNUP }
     when CUSTOMER    then { signup_source: CUSTOMER }
     else {}
@@ -220,8 +221,24 @@ class Organization < ApplicationRecord
       if Deployment.in_progress.where(app: apps).exists?
         raise SourceChangeRefused, "#{name} has a deploy in progress. Try again when it has finished."
       end
+      if (borrowed = borrowed_records).any?
+        raise SourceChangeRefused, "#{name} uses things that are not its own: #{borrowed.first(5).to_sentence}" \
+                                   "#{" and #{borrowed.size - 5} more" if borrowed.size > 5}. Give it its own first."
+      end
 
+      # An admin does not join an organization we do not vouch for (Invitation).
+      invitations.pending.where(email: User.admins.select(:email)).destroy_all
       change_source!(CUSTOMER, reason: "marked as a customer", by: by)
+    end
+  end
+
+  # What its records use of the operator's, or of another organization. An outside
+  # organization may not: with the operator's SSH key it would reach the operator's servers.
+  def borrowed_records
+    [ Server, App, Backup, DatabaseCluster, Database, CronJob ].flat_map do |model|
+      model.where(organization_id: id).flat_map do |record|
+        record.borrowed.map { |used| "#{model.model_name.human.downcase} #{record.try(:name) || record.id} (#{used})" }
+      end
     end
   end
 

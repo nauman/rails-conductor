@@ -24,10 +24,10 @@
   <% if Billing.enabled? %>
     <h2>Paying</h2>
     <ul>
-      <li>Prices and what each plan covers are on the <%= link_to "pricing page", pricing_path, class: "underline" %>. Tax may be added.</li>
+      <li>Prices and what each plan covers are on the <%= link_to "pricing page", pricing_path, class: "underline" %>.<%= " Tax may be added." if Site.tax? %></li>
       <li>The trial lasts <%= Plan.trial_days.in_days.to_i %> days and does not turn into a paid plan by itself.</li>
       <li>A plan is paid in advance and renews each month or year until you cancel. You can cancel at any time on the billing page, and it then runs until the end of what you paid for.</li>
-      <li>Except where the law gives you a right to it, we do not refund time already paid for.</li>
+      <li>If you ask within <%= Plan.refund_days.in_days.to_i %> days of your first payment, we refund it in full. After that, except where the law gives you a right to it, we do not refund time already paid for.</li>
       <li>If a payment fails, everything works for <%= Plan.grace_days.in_days.to_i %> more days. After that, or when a plan or trial ends, you can no longer deploy or add servers and apps. Scheduled backups stop <%= Plan.backup_days_after.in_days.to_i %> days later. We do not touch the apps on your servers.</li>
       <li>If we raise a price, we tell you by email at least 30 days before it applies to you.</li>
     </ul>

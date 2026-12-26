@@ -836,7 +836,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
     t.string "email", null: false
     t.datetime "email_verified_at"
     t.string "name"
-    t.string "outside_origin"
     t.datetime "updated_at", null: false
     t.index ["email"], name: "index_users_on_email", unique: true
   end

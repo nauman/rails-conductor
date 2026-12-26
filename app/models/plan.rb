@@ -11,6 +11,7 @@ class Plan
     def currency = config.fetch("currency")
     def trial_days = config.fetch("trial_days").days
     def grace_days = config.fetch("grace_days").days
+    def refund_days = config.fetch("refund_days").days
     def backup_days_after = config.fetch("backup_days_after").days
   end
 
