@@ -472,7 +472,7 @@ class App < ApplicationRecord
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
     derived = derived_database_urls(server: server)
     pairs.concat(derived.to_a)
-    if derived.key?("QUEUE_DATABASE_URL") && docker?
+    if docker? && queue_from_conductor?(derived)
       pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
       # config/puma.rb asks only whether it is set, so "false" has to mean absent.
       pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
@@ -566,6 +566,15 @@ class App < ApplicationRecord
   # Rails app accepts jobs and never runs one. Its stock config/puma.rb reads it, and
   # Rails' own single-server deploy.yml sets it.
   RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
+
+  # Conductor made the queue's database: next to the app's own, or on a shared cluster,
+  # where its URL is one of the app's variables until somebody puts another one there.
+  def queue_from_conductor?(derived)
+    return true if derived.key?("QUEUE_DATABASE_URL")
+
+    url = env_variables.find { |v| v.key == "QUEUE_DATABASE_URL" }&.value.to_s
+    databases.any? { |db| db.companions.include?("queue") && url.end_with?("/#{db.companion_name("queue")}") }
+  end
 
   def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
 
@@ -728,9 +737,19 @@ class App < ApplicationRecord
   # Not through a save: what a server answered must be recorded even for an app whose
   # other settings no longer validate.
   def record_route(status:, detail: nil, **values)
-    update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
+    now = Time.current
+    # An answer about one domain is not written onto another that was saved meanwhile.
+    values = { route_status: status, route_detail: detail, route_checked_at: now, **values }
+    return unless while_domain_is(domain).update_all(values) == 1
+
+    values.each { |name, value| self[name] = value }
+    clear_attribute_changes(values.keys)
     broadcast_route
   end
+
+  # As it is stored: a condition on the attribute itself would be tidied up first, and not
+  # find an older record.
+  def while_domain_is(name) = App.where(id: id).where("domain IS NOT DISTINCT FROM ?", name)
 
   def broadcast_route
     broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
@@ -745,8 +764,8 @@ class App < ApplicationRecord
 
   # Every hostname that has, or may have, a route to this app. It is more than one while
   # an older one waits to be taken away. A comma cannot be part of a hostname.
-  def routed_domains = routed_domain.to_s.split(",")
-  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.uniq.join(",").presence
+  def routed_domains = routed_domain.to_s.downcase.split(",")
+  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.map(&:downcase).uniq.join(",").presence
 
   def remember_routed_domain
     self.routed_domain = self.class.routed_domain_list(routed_domains, domain_in_database)

@@ -59,9 +59,6 @@ class Database < ApplicationRecord
 
     added = urls.reject { |key, _| app.env_variables.exists?(key: key) }
     added.each { |key, value| app.env_variables.create!(key: key, value: value, secret: true) }
-    if added.key?("QUEUE_DATABASE_URL") && app.runs_its_own_jobs?
-      app.env_variables.create!(key: App::RUN_JOBS_KEY, value: "true")
-    end
     added.keys
   end
 
