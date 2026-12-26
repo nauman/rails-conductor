@@ -126,9 +126,18 @@ class BillingCheckout
     previous = @organization.stripe_checkout_session_id or return
 
     session = @client.get("/v1/checkout/sessions/#{previous}")
-    return if session["status"] != "complete" || session["subscription"].blank? || @organization.subscription&.stripe_id == session["subscription"]
+    paid_for = session["subscription"]
+    return if session["status"] != "complete" || paid_for.blank? || @organization.subscription&.stripe_id == paid_for || over?(paid_for)
 
     raise Refused, "A payment for this account is being processed. Reload this page in a minute."
+  end
+
+  # One that ended before another took its place on our record.
+  def over?(stripe_id)
+    %w[canceled incomplete_expired].include?(@client.get("/v1/subscriptions/#{stripe_id}")["status"])
+  rescue StripeClient::Error => e
+    raise unless e.code == "resource_missing"
+    false
   end
 
   def customer_id(email)
