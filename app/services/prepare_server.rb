@@ -14,7 +14,8 @@
 # an install that fails leaves the way in exactly as it was. The proxy comes after,
 # as deploy, which is also the proof that deploy can use Docker.
 #
-# Every step can be repeated, so a run that stopped is simply run again.
+# Every step can be repeated, so a run that stopped is simply run again. One that stopped
+# after `guard` first has to be undone by the server, which refuses a new one until then.
 class PrepareServer
   # The run Kamal 2 does itself, so `kamal proxy` commands find what they expect.
   PROXY_VERSION = "v0.10.5".freeze
@@ -171,8 +172,9 @@ class PrepareServer
   # progress: called with the steps so far, after each one.
   def initialize(server, root_ssh: nil, deploy_ssh: nil, auditor: nil, progress: nil, after: nil)
     @server = server
+    @way_back = SshWayBack.new
     @harden = HardenServer.new(server, root_ssh: root_ssh, deploy_ssh: deploy_ssh, auditor: auditor,
-                               on_step: ->(step) { record(step) }, guard: SshWayBack.method(:guard))
+                               on_step: ->(step) { record(step) }, guard: @way_back.method(:guard))
     @deploy_ssh = deploy_ssh
     @progress = progress
     @after = after || -> { refresh_what_conductor_knows }
@@ -188,7 +190,7 @@ class PrepareServer
     run("packages", PACKAGES, @privileged) or return failed
     run("docker", DOCKER, @privileged) or return failed
 
-    run("guard", SshWayBack::ARM, @privileged) or return failed
+    run("guard", @way_back.arm, @privileged) or return failed
 
     hardened = @harden.call
     return failed("#{hardened.error.to_s.strip.delete_suffix(":")}. #{SshWayBack::PROMISE}") unless hardened.ok?
@@ -196,7 +198,7 @@ class PrepareServer
     # New connections from here: that is what proves the way in, and group membership
     # is decided when a session starts.
     deploy = @deploy_ssh || SshConnection.new(@server, user: HardenServer::DEPLOY_USER)
-    run("reached", SshWayBack::REACHED, deploy) or return failed(
+    run("reached", @way_back.reached, deploy) or return failed(
       "Conductor could not confirm its login after changing the firewall and SSH. #{SshWayBack::PROMISE} (#{@error})"
     )
     run("proxy", PROXY, deploy) or return failed
