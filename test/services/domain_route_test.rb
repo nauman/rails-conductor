@@ -29,9 +29,9 @@ class DomainRouteTest < ActiveSupport::TestCase
         return bad("no such container") if list_fails
         on_list&.call
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
-      when /docker ps -a -q/ then ok(all_ids || "#{FULL_ID}\n#{"f" * 64}\n")
       when /docker ps -a .*label=conductor.infra_revision.*Label "service"/ then ok(others.to_s)
       when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
+      when /docker ps -a --no-trunc --format/ then ok(all_ids || "#{FULL_ID} app-1-r1-abc\n#{"f" * 64} abcdef123456\n")
       when /docker inspect/
         on_inspect&.call
         return inspect_answer if inspect_answer
@@ -134,7 +134,7 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert route(box).ok?
     assert_equal [ "new.example.com" ], box.routes.keys
 
-    [ "ffffffffffff:80", "blog-web:80" ].each do |target|
+    [ "ffffffffffff:80", "blog-web:80", "abcdef123456:80" ].each do |target|
       @app.update_columns(routed_domain: "old.example.com")
       others = Box.new("old.example.com" => [ "blog", target ])
       route(others)
@@ -326,6 +326,63 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_no_match(/health-check-path/, box.commands.grep(/proxy deploy/).last)
   end
 
+  test "hostnames that would share a service name get their own, also when neither sees the other" do
+    names = [ "a.b.example.com", "a-b.example.com", "a.b-example.com", "*.a.b.example.com" ].map do |domain|
+      @app.update_columns(domain: domain, routed_domain: nil)
+      box = Box.new
+      assert route(box).ok?
+      box.routes.values.sole.first
+    end
+    assert_equal names.uniq, names
+
+    foreign = { "other.example.com" => [ names[1], "ffffffffffff:80" ], "service.target" => [ "service-target", "ffffffffffff:80" ] }
+    @app.update_columns(domain: "a-b.example.com", routed_domain: nil)
+    box = Box.new(foreign.dup)
+    assert_equal :failed, route(box).status
+    assert_equal foreign, box.routes
+  end
+
+  test "a service whose name reads like the listing's header is a route" do
+    foreign = { "shop.example.com" => [ "service-target-host", "ffffffffffff:80" ] }
+    @app.update_columns(domain: "shop.example.com")
+    box = Box.new(foreign.dup)
+    assert_equal :failed, route(box).status
+    assert_equal foreign, box.routes
+  end
+
+  test "a domain stored with capitals comes back without them and keeps its route" do
+    App.where(id: @app.id).update_all([ "domain = ?, routed_domain = 'Shop.Example.com'", "Shop.Example.com" ])
+    box = Box.new
+    assert route(box).ok?
+    assert_equal [ "live", [ "shop.example.com" ] ], [ App.find(@app.id).route_status, box.routes.keys ]
+
+    App.find(@app.id).update!(domain: "Shop.Example.com", notes: "changed")
+    assert_equal "shop.example.com", App.find(@app.id).domain
+    assert route(box).ok?
+    assert_equal [ "shop.example.com" ], box.routes.keys
+  end
+
+  test "an answer about one domain does not land on another that was saved meanwhile" do
+    @app.update!(domain: "a.example.com")
+    box = Box.new
+    route(box, dns: ->(_) { App.find(@app.id).update!(domain: "b.example.com"); nil })
+    assert_equal [ "b.example.com", "pending", [ "a.example.com" ] ], App.find(@app.id).then { |a| [ a.domain, a.route_status, a.routed_domains ] }
+    assert route(box).ok?
+    assert_equal [ "b.example.com" ], box.routes.keys
+  end
+
+  test "a refusal is written down before the lock is given back, and a deploy that waited sees it" do
+    waiting = App.find(@app.id)
+    @app.update!(domain: "shop.example.com")
+    box = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
+    seen = nil
+    held = ->(*, **, &work) { work.call.tap { seen = App.find(@app.id).route_status } }
+    EdgeLock.stub(:hold, held) { route(box) }
+    assert_equal "failed", seen
+    at = Edge::KamalProxyAdapter::Route.new(service: "x", hosts: [ "shop.example.com" ], targets: [ "ffffffffffff:80" ])
+    refute DomainRoute.may_take?(waiting, at, ssh: box)
+  end
+
   test "a DNS hint never lands on a newer answer" do
     @app.update_columns(domain: "shop.example.com", route_status: "live")
     late = ->(_) { App.find(@app.id).update_columns(route_status: "failed", route_detail: "taken"); "shop.example.com has no DNS record yet." }
@@ -348,8 +405,12 @@ class DomainRouteTest < ActiveSupport::TestCase
   end
 
   test "the job looks again while a deploy runs, and gives up in the end" do
-    @app.update_columns(domain: "shop.example.com")
+    @app.update_columns(domain: "shop.example.com", route_status: "live")
     @app.deployments.create!(status: "building")
+    DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES)
+    assert_equal "live", @app.reload.route_status, "a deploy routed it meanwhile"
+
+    @app.update_columns(route_status: "pending")
     assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, 1 ]) { DomainRouteJob.perform_now(@app.id) }
     assert_no_enqueued_jobs(only: DomainRouteJob) { DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES) }
     assert_equal "failed", @app.reload.route_status
