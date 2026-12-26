@@ -79,16 +79,9 @@ class BackupRestoreVerifier
     vendor = BackupVendors[backup.provider]
     return false if vendor.nil?
 
-    cred = backup.credential
-    env = [
-      "AWS_ACCESS_KEY_ID=#{esc(cred.api_key)}",
-      "AWS_SECRET_ACCESS_KEY=#{esc(cred.api_secret)}",
-      "AWS_DEFAULT_REGION=#{esc(vendor.region(cred))}"
-    ].join(" ")
-    cmd = [ "aws", "s3", "cp", esc("s3://#{backup.bucket_name}/#{run.object_key}"), esc(dump_path) ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-
-    ok?("#{env} #{cmd.join(' ')}")
+    res = StorageCommand.new(@ssh, vendor, backup.credential)
+                        .run("s3", "cp", "s3://#{backup.bucket_name}/#{run.object_key}", dump_path, private_files: true)
+    check(res)
   end
 
   # A postgres at least as new as the one that produced the dump. Restoring a
@@ -105,9 +98,11 @@ class BackupRestoreVerifier
     @container_started = started
     return false unless started
 
+    # Over TCP: the server that initialises the data directory answers on the socket only,
+    # and stops again.
     ok?(
       "for i in $(seq 1 #{READY_ATTEMPTS}); do " \
-      "docker exec #{esc(token)} pg_isready -U postgres >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+      "docker exec #{esc(token)} pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
     )
   end
 
@@ -217,8 +212,9 @@ class BackupRestoreVerifier
 
   def dump_path = "/tmp/#{token}.sql.gz"
 
-  def ok?(command)
-    res = @ssh.execute_with_status(command)
+  def ok?(command) = check(@ssh.execute_with_status(command))
+
+  def check(res)
     @last_error = (res[:stderr].presence || res[:output]).to_s.strip[0, 160] unless res[:success]
     res[:success]
   end

@@ -384,17 +384,6 @@ class DatabaseBackup
 
   def esc(value) = Shellwords.escape(value.to_s)
 
-  # Credential material is operator-supplied and reaches the shell as env
-  # assignments; an unescaped key containing a space or a quote breaks the
-  # command apart. Escaped for the same reason as the bucket name.
-  def credential_env(vendor, cred)
-    [
-      "AWS_ACCESS_KEY_ID=#{esc(cred.api_key)}",
-      "AWS_SECRET_ACCESS_KEY=#{esc(cred.api_secret)}",
-      "AWS_DEFAULT_REGION=#{esc(vendor.region(cred))}"
-    ]
-  end
-
   # `ssh.execute` returns the command OUTPUT, not its exit status, so
   # `execute(cmd) ? true : fail` only ever caught an unreachable box. A failed
   # upload returns its error text — a non-empty String, therefore truthy — and
@@ -411,7 +400,7 @@ class DatabaseBackup
     vendor = BackupVendors[backup.provider]
     return fail_upload("Unsupported provider: #{backup.provider}") unless vendor
 
-    res = ssh.execute_with_status(s3_upload_command(vendor, local_path, filename))
+    res = storage(ssh, vendor).run("s3", "cp", local_path, object_url(filename))
     unless res[:success]
       return fail_upload((res[:stderr].presence || res[:output]).to_s.strip[0, 200])
     end
@@ -424,7 +413,7 @@ class DatabaseBackup
   # guard applies one step earlier — an upload that "succeeded" and stored
   # nothing is not a backup.
   def confirm_uploaded(ssh, vendor, filename)
-    res = ssh.execute_with_status(s3_head_command(vendor, filename))
+    res = storage(ssh, vendor).run("s3", "ls", object_url(filename))
     return fail_upload("uploaded object not found in bucket: #{filename}") unless res[:success]
 
     size = res[:output].to_s.split(/\s+/).find { |t| t.match?(/\A\d+\z/) }.to_i
@@ -433,24 +422,10 @@ class DatabaseBackup
     true
   end
 
-  def s3_head_command(vendor, filename)
-    cred = backup.credential
-    env = credential_env(vendor, cred)
-    cmd = [ "aws", "s3", "ls", esc("s3://#{backup.bucket_name}/#{filename}") ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-    "#{env.join(' ')} #{cmd.join(' ')}"
-  end
-
-  # One uniform `aws s3 cp` for every S3-compatible vendor. The vendor registry
-  # supplies the endpoint + region; the credential supplies the keys. A custom
-  # endpoint is added only when the vendor needs one (AWS S3 uses the default).
-  def s3_upload_command(vendor, local_path, filename)
-    cred = backup.credential
-    env = credential_env(vendor, cred)
-    cmd = [ "aws", "s3", "cp", local_path, esc("s3://#{backup.bucket_name}/#{filename}") ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-    "#{env.join(' ')} #{cmd.join(' ')}"
-  end
+  # One uniform `aws` for every S3-compatible vendor. The vendor registry supplies the
+  # endpoint + region; the credential supplies the keys.
+  def storage(ssh, vendor) = StorageCommand.new(ssh, vendor, backup.credential)
+  def object_url(filename) = "s3://#{backup.bucket_name}/#{filename}"
 
   def fail_upload(message)
     @error = message

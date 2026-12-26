@@ -19,14 +19,18 @@ class Backup < ApplicationRecord
   has_many :runs, class_name: "BackupRun", dependent: :destroy
 
   # A storage connection is one bucket at one vendor, so it answers both questions.
+  # Only for one of the organization's own: this runs before the check that says so, and the
+  # form shows what is filled in here.
   before_validation do
-    if credential&.object_storage?
+    if credential&.object_storage? && credential.organization_id == organization_id
       self.provider = credential.storage_vendor
       self.bucket_name = credential.bucket_name
     end
   end
 
   validates :provider, presence: true, inclusion: { in: PROVIDERS }
+  # When it is chosen. One that failed a later test stays: its next backup is worth trying.
+  validate :storage_connection_was_tested, if: -> { new_record? || will_save_change_to_credential_id? }
   # bucket_name reaches a SHELL on the managed box — the dump path, stat, rm -f,
   # the S3 URI, and the upload confirmation — and it is editable by owners AND
   # editors. It carried only a presence check while six other operator-editable
@@ -79,6 +83,12 @@ class Backup < ApplicationRecord
   scope :recent, -> { order(created_at: :desc) }
   scope :for_provider, ->(provider) { where(provider: provider) }
   scope :enabled, -> { where(enabled: true) }
+
+  def storage_connection_was_tested
+    return unless credential&.object_storage? && credential.organization_id == organization_id
+
+    errors.add(:credential, "has not passed its test yet; test the storage connection first") unless credential.verified?
+  end
 
   # True when the credential can sign an S3 upload: an access key and a secret.
   # A Cloudflare API token has a key and no secret.
