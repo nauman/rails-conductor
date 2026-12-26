@@ -53,9 +53,9 @@ unless you add `LIVE=yes`.
 | --- | --- |
 | Trial | Starts after the card check, or when an invited customer joins. It never charges by itself |
 | Payment fails | An email and a banner. Everything works for the grace days |
-| Grace, trial or subscription ends | No deploys, new servers or new apps. Running apps are not touched |
+| Grace, trial or subscription ends | No deploys, new servers, new apps or invitations. Running apps are not touched |
 | 30 days after that | Scheduled backups stop, with an email a week before |
-| Smaller plan | Starts when the paid period ends. Refused if more servers are in use |
+| Smaller plan | Starts when the paid period ends. Refused if more servers are in use, or more people are in it |
 
 Restoring a backup, reading logs and paying always work. In Stripe, set failed payments to retry for
 about two weeks and then cancel, so that both clocks agree.
