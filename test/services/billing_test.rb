@@ -203,6 +203,17 @@ class BillingTest < ActiveSupport::TestCase
     assert_equal second["id"], @org.subscription.stripe_id
   end
 
+  test "a checkout paid long ago, for a subscription that is over, stands in nobody's way" do
+    first = subscribe!
+    first.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    second = @stripe.subscribe(@org.stripe_customer_id, @stripe.prices.first) # made by hand, in Stripe
+    sync(second["id"])
+    second.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    sync(second["id"])
+    subscribe!("growth")
+    assert_equal [ true, "growth" ], [ standing.active?, @org.subscription.plan ]
+  end
+
   test "the daily sweep finds a subscription nobody told us about" do
     travel_past_trial
     @org.update!(stripe_customer_id: "cus_mine")
