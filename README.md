@@ -80,12 +80,15 @@ Rails 8 · Turbo · Importmaps · Tailwind · Solid Queue · ActionCable · SSH-
 
 ## License & Usage
 
-Conductor is **source-available** under the [Elastic License 2.0](LICENSE).
+Conductor is **open source** under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
 
 In plain terms:
 
-- ✅ **You may** use, run, and self-host Conductor — including for your own commercial business and your own infrastructure.
-- ✅ **You may** modify it, fork it, and redistribute it (with notices intact).
-- ❌ **You may not** provide Conductor to third parties as a hosted or managed service — i.e. you can't take this code and run a competing Conductor cloud.
+- ✅ **You may** use, run and self-host Conductor for anything, including your own business.
+- ✅ **You may** run it for your clients, give them access to it, and charge for that.
+- ✅ **You may** change it, fork it and redistribute it under the same license.
+- ⚠️ **If you change it** and let other people use it, over a network or as a copy, you must offer those people the source code of your version.
 
-If you want to offer Conductor as a managed service, talk to us about a commercial license.
+The apps you deploy with Conductor are not affected by its license. Versions released before this change stay under the license they were released with.
+
+Copyright (c) 2026 Nauman Tariq (pavelabs)

@@ -43,7 +43,7 @@
       <%= link_to "Read the docs ↗", "https://kuickr.co/conductor/docs/00-index.md", target: "_blank", rel: "noopener", class: "rounded-md border border-border-strong px-5 py-2.5 text-sm font-medium text-body hover:bg-fill" %>
       <%= link_to "View on GitHub ↗", "https://github.com/nauman/rails-conductor", class: "rounded-md border border-border-strong px-5 py-2.5 text-sm font-medium text-body hover:bg-fill" %>
     </div>
-    <p class="mt-4 text-xs text-faint">Source-available · runs on your own infrastructure · no vendor lock-in</p>
+    <p class="mt-4 text-xs text-faint">Open source · runs on your own infrastructure · no vendor lock-in</p>
 
     <!-- count-up stats (product facts, not fleet numbers) -->
     <div class="mx-auto mt-12 grid max-w-2xl grid-cols-3 gap-6">
@@ -170,7 +170,7 @@ codex mcp login conductor</pre>
       <% [
         [:primary, :command, "Agent-native & resumable", "The whole surface is over MCP — connect an agent by signing in, no pasted tokens — and it survives disconnects: an agent reads the fleet situation, picks up in-flight work, and follows each app's own runbook. Idempotent by design.", "codex mcp login · conductor_read · situation"],
         [:accent, :lock, "Secretless deploys", "Config in your repo carries every non-secret coordinate; real secrets stay in your vault behind a pointer. Clone the repo and bin/kamal just works.", "config/deploy.production.yml · .kamal/secrets"],
-        [:info, :server, "Yours to run", "Source-available and self-hosted on servers you already own. A production-grade control plane with no per-app pricing and no lock-in.", "your servers · your cloud · bare metal"]
+        [:info, :server, "Yours to run", "Open source and self-hosted on servers you already own. A production-grade control plane with no per-app pricing and no lock-in.", "your servers · your cloud · bare metal"]
       ].each_with_index do |(accent, icon, title, body, mono), i| %>
         <div class="rounded-large border border-border bg-surface p-6 shadow-soft"
              data-controller="reveal" data-reveal-delay-value="<%= i * 90 %>">
@@ -258,6 +258,6 @@ codex mcp login conductor</pre>
       <%= link_to "Sign in", user_sign_in_path, class: "rounded-md bg-primary px-6 py-2.5 text-sm font-medium text-white hover:bg-primary-strong" %>
       <%= link_to "View on GitHub ↗", "https://github.com/nauman/rails-conductor", class: "rounded-md border border-border-strong bg-surface px-6 py-2.5 text-sm font-medium text-body hover:bg-fill" %>
     </div>
-    <p class="mt-5 font-mono text-2xs uppercase tracking-label text-faint">Source-available · self-hosted · agent-native</p>
+    <p class="mt-5 font-mono text-2xs uppercase tracking-label text-faint">Open source · self-hosted · agent-native</p>
   </div>
 </section>
