@@ -55,6 +55,82 @@ class EdgeMoveTest < ActiveSupport::TestCase
     assert_raises(EdgeMove::Unclear) { move(host) }
   end
 
+  # As Caddy stores a site from a Caddyfile: the proxy is in a subroute.
+  def by_hand(hosts, dial, more = {})
+    { "match" => [ { "host" => hosts }.merge(more) ], "terminal" => true,
+      "handle" => [ { "handler" => "subroute", "routes" => [ { "handle" => [ { "handler" => "encode" }, { "handler" => "reverse_proxy", "upstreams" => [ { "dial" => dial } ] } ] } ] } ] }
+  end
+
+  def add(host, *routes) = host.config.dig("apps", "http", "servers", "srv0", "routes").concat(routes)
+
+  # [hosts, matcher path, address] of every route, in order.
+  def table(host)
+    host.config.dig("apps", "http", "servers", "srv0", "routes").map do |route|
+      [ route.dig("match", 0, "host"), route.dig("match", 0, "path"), route.to_json[/"dial":"([^"]+)"/, 1] ].compact
+    end
+  end
+
+  test "a route made by hand moves too, and keeps everything else about it" do
+    host = FakeCaddyHost.new("shop.example.com" => @first)
+    add(host, by_hand([ "shop.example.org", "www.example.org" ], "localhost:#{@first[/\d+\z/]}"),
+        by_hand([ "shop.example.com" ], @first, "path" => [ "/ws/*" ]), by_hand([ "manual.example.com" ], "localhost:9000"))
+    assert_equal %w[shop.example.com shop.example.org www.example.org], move(host).sort
+    assert_equal [ [ [ "shop.example.com" ], @second ], [ [ "shop.example.org", "www.example.org" ], @second ],
+                   [ [ "shop.example.com" ], [ "/ws/*" ], @second ], [ [ "manual.example.com" ], "localhost:9000" ] ], table(host)
+    assert_equal 3, host.config.to_json.scan('"encode"').size
+  end
+
+  test "an app's own route made by hand becomes Conductor's, and its other hostnames move with it" do
+    host = FakeCaddyHost.new
+    add(host, by_hand([ "shop.example.com", "www.shop.example.com" ], "127.0.0.1:3000"))
+    move(host)
+    assert_equal [ [ [ "shop.example.com" ], @second ], [ [ "www.shop.example.com" ], @second ] ], table(host)
+  end
+
+  # Ids 4,000 apart have the same candidate ports.
+  test "what is on another app's address stays, its aliases too" do
+    @org.apps.create!(name: "Blog", slug: "blog", server: @server, deploy_method: "docker", port: 4000,
+                      domain: "blog.example.com", repository_url: "https://github.com/x/z.git")
+    third = "127.0.0.1:#{@app.candidate_ports[2]}"
+    theirs = { "blog.example.com" => third, "www.blog.example.com" => third }
+    host = FakeCaddyHost.new({ "shop.example.com" => @first, "www.shop.example.com" => @first }.merge(theirs))
+    assert_equal %w[shop.example.com www.shop.example.com], move(host)
+    assert_equal theirs, host.upstreams.slice(*theirs.keys)
+
+    shared = FakeCaddyHost.new
+    add(shared, by_hand([ "shop.example.com", "blog.example.com", "www.shop.example.com" ], @first))
+    move(shared)
+    assert_equal [ [ [ "shop.example.com" ], @second ], [ [ "www.shop.example.com" ], @second ], [ [ "blog.example.com" ], @first ] ], table(shared)
+  end
+
+  # Each load replaces the whole config.
+  test "two apps on one server do not undo each other's change" do
+    other = @org.apps.create!(name: "Blog", slug: "blog", server: @server, deploy_method: "docker", port: 4000,
+                              domain: "blog.example.com", repository_url: "https://github.com/x/z.git")
+    host = FakeCaddyHost.new("shop.example.com" => @first, "blog.example.com" => "127.0.0.1:4000")
+    held = []
+    EdgeLock.stub(:hold_server, ->(server, wait:, &work) { held << [ server, host.commands.size ]; work.call.tap { held << host.commands.size } }) do
+      move(host)
+      @server.stub(:ssh_configured?, true) do
+        client = CaddyClient.new(@server, ssh_connection: host)
+        client.upsert_route(domain: "new.example.com", upstream: "127.0.0.1:5000")
+        client.remove_route("new.example.com")
+        client.enable_on_demand_tls(subject: "*.example.com", ask_url: "http://127.0.0.1:9080/ask")
+      end
+    end
+    assert_equal [ [ @server, 0 ], 2, [ @server, 2 ], 4, [ @server, 4 ], 6, [ @server, 6 ], 8 ], held, "every read and its load are inside the lock"
+    assert other
+  end
+
+  test "a server whose routes somebody else is changing is left as it is" do
+    host = FakeCaddyHost.new("shop.example.com" => @first)
+    EdgeLock.stub(:hold_server, ->(*, **) { raise EdgeLock::Busy, "another change to the routes of box is still running" }) do
+      error = assert_raises(CaddyClient::Error) { move(host) }
+      assert_match(/still running/, error.message)
+    end
+    assert_equal 0, host.loads
+  end
+
   test "an alias keeps the http server it is on" do
     host = FakeCaddyHost.new("shop.example.com" => @first)
     servers = host.config.dig("apps", "http", "servers")
@@ -72,6 +148,8 @@ class EdgeMoveTest < ActiveSupport::TestCase
     ssh.define_singleton_method(:execute_with_status) do |command|
       if command.include?("kamal-proxy ls")
         { success: true, output: "Service Host Target State TLS\nshop shop.example.com #{target} running yes\n" }
+      elsif command.include?("docker ps")
+        { success: true, output: "" }
       else
         target = "bbbbbbbbbbbb:3000" if command.include?("bbbbbbbbbbbb")
         { success: false, output: "", stderr: "connection lost" }

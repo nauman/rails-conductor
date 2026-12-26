@@ -32,7 +32,11 @@ class DomainRoute
   # its route still has to go, and that is this class's work.
   def self.deployed!(app)
     return unless handles?(app) && app.domain.present?
-    return app.route_domain! if app.routed_domain.present? && app.routed_domain != app.domain
+    if (app.routed_domains - [ app.domain ]).any?
+      # The new one is written down at once: its route exists, whatever happens next.
+      app.update_columns(routed_domain: App.routed_domain_list([ app.domain ], app.routed_domains))
+      return app.route_domain!
+    end
 
     app.record_route(status: "live", routed_domain: app.domain)
     DomainRouteJob.perform_later(app.id, dns_only: true)
@@ -41,6 +45,12 @@ class DomainRoute
     # the deploy undo a release that is serving.
     Rails.logger.warn("[DomainRoute] could not record the route of app #{app.id}: #{e.class}: #{e.message}")
   end
+
+  # May a deploy or a rollback point this route at the app? Unlike a saved domain, those
+  # have always taken a hostname over from whatever served it, and an app that moves from
+  # Kamal to Docker needs that. What they may not take is a route to a container that is
+  # known to be another app's, or one that was refused when the domain was saved.
+  def self.may_take?(app, route, ssh:) = new(app, ssh: ssh).may_take?(route)
 
   # After a deploy: does the domain exist at all? One that points somewhere else is not
   # mentioned here. Behind a proxy that is right, and it would be said on every deploy.
@@ -60,6 +70,17 @@ class DomainRoute
     @app = app
     @ssh = ssh
     @dns = dns || self.class.method(:dns_hint)
+  end
+
+  def may_take?(route)
+    return true if route.nil? || only_mine?(route)
+    return false if @app.route_status == "failed" && @app.route_detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
+
+    others = others_containers
+    route.targets.none? do |target|
+      host = target.split(":").first.to_s
+      others.any? { |other| same_container?(host, other) }
+    end
   end
 
   def call
@@ -99,29 +120,35 @@ class DomainRoute
   def route
     @app.reload
     domain = @app.domain.presence
-    previous = @app.routed_domain.presence
+    previous = @app.routed_domains
     container = @app.container_id
     serving = domain && serving?
     return Result.new(:busy) if deploying?
 
     unless serving
-      withdraw(previous) if previous != domain
+      (previous - [ domain ]).each { |old| withdraw(old) }
       return record(nil, routed_domain: nil) unless domain
 
       return record(:waiting, "The app is not running. Its domain starts to work with the next deploy.",
-                    routed_domain: (previous if previous == domain))
+                    routed_domain: (domain if previous.include?(domain)))
     end
 
     publish(domain, container)
+    # Before anything else can fail: this route exists now, and so do the older ones.
+    # One that nobody wrote down is one that nobody ever takes away.
+    @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous))
     now = App.where(id: @app.id).pick(:domain, :container_id)
     if now != [ domain, container ] || deploying?
       # A deploy or another save came in meanwhile, so this is not the last word.
       # Running again is, and until then no route may be left that nobody recorded.
-      withdraw(domain) if now.first != domain && domain != previous
+      if now.first != domain && previous.exclude?(domain)
+        withdraw(domain)
+        @app.update_columns(routed_domain: App.routed_domain_list(previous))
+      end
       return Result.new(:busy)
     end
 
-    withdraw(previous) if previous && previous != domain
+    (previous - [ domain ]).each { |old| withdraw(old) }
     record(:live, @dns.call(@app), routed_domain: domain)
   end
 
@@ -134,8 +161,6 @@ class DomainRoute
   # One whose container is gone altogether serves nobody. It was this app's domain, and a
   # deploy that came first has removed the container it was for.
   def withdraw(domain)
-    return if domain.nil?
-
     own_containers
     edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route)) }
   end
@@ -163,10 +188,24 @@ class DomainRoute
   def only_mine?(route)
     route.hosts.one? && route.targets.any? && route.targets.all? do |target|
       host = target.split(":").first.to_s
-      # Docker's short form of an id. A name is never shortened, so half of one is
-      # somebody else's.
-      own_containers.any? { |own| own == host || (host.match?(/\A\h{12,}\z/) && own.match?(/\A\h{64}\z/) && own.start_with?(host)) }
+      own_containers.any? { |own| same_container?(host, own) }
     end
+  end
+
+  # Docker's short form of an id counts. A name is never shortened, so half of one is
+  # somebody else's.
+  def same_container?(host, known)
+    known == host || (host.match?(/\A\h{12,}\z/) && known.match?(/\A\h{64}\z/) && known.start_with?(host))
+  end
+
+  # Ids and names of the containers Conductor runs here for other apps.
+  def others_containers
+    res = ssh.execute_with_status("docker ps -a --no-trunc --filter label=conductor.infra_revision --format '{{.Label \"service\"}} {{.ID}} {{.Names}}'")
+    raise Edge::KamalProxyAdapter::Error, "could not list the server's containers" unless res[:success]
+
+    labelled = res[:output].to_s.lines.map(&:split).reject { |service, *| service == @app.resource_key }.flat_map { |_, *names| names }
+    recorded = App.where(server_id: @app.server_id).where.not(id: @app.id).where.not(container_id: [ nil, "" ]).pluck(:container_id)
+    labelled.flat_map { |names| names.split(",") } + recorded
   end
 
   # Ids and names of this app's containers, stopped ones too. The app's own label
@@ -182,11 +221,17 @@ class DomainRoute
     end
   end
 
+  # Not running, and not there, are answers. A server that did not answer is not one, and
+  # must not cost the app the route it has.
   def serving?
     return false if @app.container_id.blank?
 
     res = ssh.execute_with_status("docker inspect -f '{{.State.Running}}' #{Shellwords.escape(@app.container_id)}")
-    res[:success] && res[:output].to_s.strip == "true"
+    answer = res[:output].to_s.strip
+    return answer == "true" if res[:success] && %w[true false].include?(answer)
+    return false if [ res[:stderr], res[:output] ].any? { |said| said.to_s.match?(/no such (object|container)/i) }
+
+    raise Edge::KamalProxyAdapter::Error, "could not ask the server whether the app is running, so nothing was changed"
   end
 
   def deploying? = @app.deployments.in_progress.exists?

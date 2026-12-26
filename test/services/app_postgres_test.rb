@@ -83,6 +83,19 @@ class AppPostgresTest < ActiveSupport::TestCase
     assert_equal 1, @app.databases.count
   end
 
+  test "the job is queued when a worker can already see the record" do
+    open_before = ActiveRecord::Base.connection.open_transactions
+    AppPostgresJob.stub(:perform_later, ->(_) { assert_equal open_before, ActiveRecord::Base.connection.open_transactions }) { own.start! }
+    assert_equal "pending", @app.databases.sole.status
+  end
+
+  test "an app with a long name still gets four databases" do
+    long = Database.new(name: "#{"a" * 50}_production", companions: Database::RAILS_COMPANIONS)
+    assert_equal 3, long.companion_names.map { |name| name.byteslice(0, 63) }.uniq.size
+    assert_equal long.companion_names, long.companion_names.map { |name| name.byteslice(0, 63) }
+    assert_equal %w[shop_cache], Database.new(name: "shop", companions: %w[cache]).companion_names
+  end
+
   test "a failure says why, and trying again finishes what was half done" do
     set_up(FakeSsh.new(fail_on: /CREATE DATABASE shop_production_queue/, message: "no space left on device"))
     failed = @app.databases.sole

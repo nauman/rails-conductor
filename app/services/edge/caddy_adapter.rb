@@ -12,12 +12,11 @@ class Edge
         route_id: route["route_id"], action: route["action"] }
     end
 
-    # Every hostname in one change: they all move, or none does.
-    def publish_all(domains:, upstream:)
-      @client.move_routes(domains: domains, upstream: upstream)
-    end
+    # An app's domain and every other hostname it serves, in one change: they all move,
+    # or none does. Answers with the hostnames.
+    def move_app(**where) = @client.move_app(**where)
 
-    def domains_on(upstream) = @client.managed_domains_for_upstream(upstream)
+    def domains_on(upstream) = @client.domains_on(upstream)
 
     def unpublish(domain:)
       route = @client.remove_route(domain)
@@ -32,10 +31,6 @@ class Edge
       arguments = { domain: domain, upstream: upstream }
       arguments[:server_name] = server_name if server_name.present?
       @client.live(**arguments)
-    end
-
-    def managed_domains_for_upstream(upstream)
-      @client.managed_domains_for_upstream(upstream)
     end
   end
 end

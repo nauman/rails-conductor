@@ -24,7 +24,12 @@ class Database < ApplicationRecord
 
   def active? = status == "active"
   def being_set_up? = status == "pending" && updated_at > SETUP_STALE.ago
-  def companion_names = companions.map { |suffix| "#{name}_#{suffix}" }
+  def companion_names = companions.map { |suffix| companion_name(suffix) }
+
+  # Postgres cuts a name off at 63 bytes without an error, and then the cache and the
+  # cable of an app with a long name are one database.
+  def companion_name(suffix) = "#{name.byteslice(0, MAX_NAME - suffix.bytesize - 1)}_#{suffix}"
+  MAX_NAME = 63
 
   # Connection URL for the app's deploy config. Host is the cluster's container
   # name (reachable on the shared docker network).
@@ -43,7 +48,7 @@ class Database < ApplicationRecord
   # Every address the app needs, by the name of its environment variable.
   def urls(network: app&.deploy_network)
     companions.each_with_object("DATABASE_URL" => database_url(network: network)) do |suffix, all|
-      all["#{suffix.upcase}_DATABASE_URL"] = database_url(network: network, name: "#{name}_#{suffix}")
+      all["#{suffix.upcase}_DATABASE_URL"] = database_url(network: network, name: companion_name(suffix))
     end
   end
 
