@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -191,13 +191,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_160000) do
     t.boolean "active", default: true
     t.text "api_key"
     t.text "api_secret"
+    t.string "bucket_name"
     t.integer "consecutive_empty_zone_reads", default: 0, null: false
     t.datetime "created_at", null: false
     t.string "endpoint"
+    t.string "jurisdiction"
     t.string "name", null: false
     t.bigint "organization_id"
     t.string "provider", null: false
     t.string "region"
+    t.string "storage_vendor"
     t.datetime "updated_at", null: false
     t.datetime "verified_at"
     t.text "zones"

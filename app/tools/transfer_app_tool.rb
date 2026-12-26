@@ -87,6 +87,8 @@ class TransferAppTool
 
     if input["credential_id"].present?
       cred = app.organization.credentials.find_by(id: input["credential_id"])
+      return [ cred, cred.bucket_name, cred.storage_vendor ] if cred&.object_storage?
+
       return [ cred, input["bucket"].presence, provider ]
     end
 

@@ -1,0 +1,116 @@
+require "test_helper"
+
+class StorageConnectionTest < ActionDispatch::IntegrationTest
+  setup do
+    @user = User.create!(email: "storage@example.com")
+    @org = Organization.create_for(@user, name: "Acme")
+    @org.update!(onboarded_at: Time.current)
+    sign_in(@user)
+  end
+
+  def sign_in(user)
+    session_record = Passwordless::Session.create!(authenticatable: user)
+    get "/users/sign_in/#{session_record.to_param}/#{session_record.token}"
+  end
+
+  def tested(ok, message = "no")
+    check = Object.new
+    check.define_singleton_method(:call) { StorageCheck::Result.new(ok: ok, message: message) }
+    StorageCheck.stub(:new, ->(_credential) { check }) { yield }
+  end
+
+  WASABI = { storage_vendor: "wasabi", name: "Backups", bucket_name: "acme-backups", region: "eu-central-1",
+             api_key: "KEYID123", api_secret: "sekret456" }.freeze
+
+  test "the three main services come first, the others are one click away" do
+    get new_storage_connection_path
+    assert_response :success
+    assert_equal [ "Wasabi", "Cloudflare R2", "Amazon S3" ], css_select("section a.shadow-soft span.font-display").map(&:text)
+    assert_select "a", text: "Backblaze B2"
+  end
+
+  test "each form asks for what its service needs and nothing else" do
+    BackupVendors.s3_compatible.each do |vendor|
+      get new_storage_connection_path(vendor: vendor.key)
+      assert_response :success
+      assert_select "[name='credential[region]']", vendor.needs?(:region) ? 1 : 0
+      assert_select "[name='credential[account_id]']", vendor.needs?(:account_id) ? 1 : 0
+      assert_select "[name='credential[endpoint]']", vendor.needs?(:endpoint) ? 1 : 0
+    end
+  end
+
+  test "a connection that works protects an app with one click, in its own bucket" do
+    app = @org.apps.create!(name: "Shop", slug: "shop")
+    tested(true) { post storage_connections_path, params: { credential: WASABI } }
+    assert_redirected_to backups_path
+    assert @org.credentials.last.verified?
+
+    post protect_all_backups_path
+    backup = app.reload.backups.first
+    assert_equal [ "wasabi", "acme-backups" ], [ backup.provider, backup.bucket_name ]
+  end
+
+  test "one that fails is kept, says why, never shows its keys, and is not used" do
+    @org.apps.create!(name: "Shop", slug: "shop")
+    tested(false, "There is no bucket named acme-backups here.") { post storage_connections_path, params: { credential: WASABI } }
+    connection = @org.credentials.last
+    assert_redirected_to edit_storage_connection_path(connection)
+    follow_redirect!
+    assert_match "There is no bucket named acme-backups here.", response.body
+    refute_match(/KEYID123|sekret456/, response.body)
+
+    post protect_all_backups_path
+    assert_redirected_to new_storage_connection_path
+    assert_equal 0, Backup.count
+
+    tested(true) { patch storage_connection_path(connection), params: { credential: { region: "eu-central-2", api_key: "", api_secret: "" } } }
+    assert connection.reload.verified?
+    assert_equal "sekret456", connection.api_secret, "a blank field keeps the stored key"
+  end
+
+  test "a change to a working connection has to pass again" do
+    tested(true) { post storage_connections_path, params: { credential: WASABI } }
+    connection = @org.credentials.last
+    tested(false) { patch storage_connection_path(connection), params: { credential: { api_secret: "other" } } }
+    refute connection.reload.verified?
+  end
+
+  test "what would end up in a host name is checked" do
+    [ { region: "evil.example.com/#" }, { region: "eu-nowhere-1" }, { bucket_name: "../other" }, { api_key: "a b" },
+      { storage_vendor: "cloudflare_r2", account_id: "evil.example.com/" },
+      { storage_vendor: "minio", endpoint: "ftp://x" }, { storage_vendor: "minio", endpoint: "https://user:pw@x.example.com" } ].each do |bad|
+      assert_no_difference("Credential.count") { post storage_connections_path, params: { credential: WASABI.merge(bad) } }
+      assert_response :unprocessable_entity, bad.inspect
+    end
+  end
+
+  test "only an owner connects storage, and only in their own organization" do
+    tested(true) { post storage_connections_path, params: { credential: WASABI } }
+    connection = @org.credentials.last
+
+    editor = User.create!(email: "editor@example.com")
+    @org.memberships.create!(user: editor, role: "editor")
+    reset!
+    sign_in(editor)
+    get new_storage_connection_path
+    assert_redirected_to root_path
+
+    stranger = User.create!(email: "stranger@example.com")
+    Organization.create_for(stranger, name: "Other").update!(onboarded_at: Time.current)
+    reset!
+    sign_in(stranger)
+    get edit_storage_connection_path(connection)
+    assert_response :not_found
+  end
+
+  test "a backup made by hand picks a connection and is asked nothing more" do
+    tested(true) { post storage_connections_path, params: { credential: WASABI } }
+    get new_backup_path
+    assert_select "select[name='backup[credential_id]'] option", text: "Backups (Wasabi, acme-backups)"
+    assert_select "[name='backup[bucket_name]']", 0
+
+    app = @org.apps.create!(name: "Shop", slug: "shop")
+    post backups_path, params: { backup: { app_id: app.id, credential_id: @org.credentials.last.id, schedule: "daily", retention_days: 14 } }
+    assert_equal "acme-backups", app.backups.first.bucket_name
+  end
+end

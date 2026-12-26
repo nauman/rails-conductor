@@ -1,0 +1,84 @@
+<% label = "block font-mono text-2xs uppercase tracking-label text-muted" %>
+<% input = "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
+<%= form_with model: connection, scope: :credential, class: "space-y-6",
+      url: connection.persisted? ? storage_connection_path(connection) : storage_connections_path do |f| %>
+  <% if connection.errors.any? %>
+    <div class="rounded-card border border-danger/30 bg-danger-tint p-4" role="alert">
+      <ul class="list-disc list-inside text-sm text-danger-deep">
+        <% connection.errors.full_messages.each do |message| %><li><%= message %></li><% end %>
+      </ul>
+    </div>
+  <% end %>
+
+  <div class="rounded-large border border-border bg-surface p-6 shadow-soft space-y-6">
+    <% unless connection.persisted? %>
+      <%= f.hidden_field :storage_vendor %>
+      <div>
+        <%= f.label :bucket_name, "Bucket", class: label %>
+        <%= f.text_field :bucket_name, required: true, autocomplete: "off", class: "#{input} font-mono", placeholder: "my-app-backups" %>
+        <p class="mt-1 text-2xs text-muted">A private bucket that already exists at <%= vendor.label %>.</p>
+      </div>
+    <% end %>
+
+    <% if vendor.regions %>
+      <div>
+        <%= f.label :region, class: label %>
+        <%= f.select :region, vendor.regions.map { |code, place| [ [ place, code ].compact.join(" · "), code ] }, {}, class: input %>
+        <p class="mt-1 text-2xs text-muted">The region the bucket was created in.</p>
+      </div>
+    <% elsif vendor.needs?(:region) %>
+      <div>
+        <%= f.label :region, class: label %>
+        <%= f.text_field :region, class: "#{input} font-mono", placeholder: vendor.default_region %>
+      </div>
+    <% end %>
+
+    <% if vendor.needs?(:account_id) %>
+      <div class="grid gap-6 sm:grid-cols-2">
+        <div>
+          <%= f.label :account_id, "Account ID", class: label %>
+          <%= f.text_field :account_id, required: true, autocomplete: "off", class: "#{input} font-mono" %>
+          <p class="mt-1 text-2xs text-muted">32 characters, on the R2 overview page.</p>
+        </div>
+        <div>
+          <%= f.label :jurisdiction, class: label %>
+          <%= f.select :jurisdiction, BackupVendors::R2_JURISDICTIONS.map { |code, place| [ place, code ] }, { include_blank: "None (most buckets)" }, class: input %>
+          <p class="mt-1 text-2xs text-muted">Only if you chose one when you created the bucket.</p>
+        </div>
+      </div>
+    <% end %>
+
+    <% if vendor.needs?(:endpoint) %>
+      <div>
+        <%= f.label :endpoint, "Address", class: label %>
+        <%= f.url_field :endpoint, required: true, class: "#{input} font-mono", placeholder: "https://storage.example.com" %>
+      </div>
+    <% end %>
+
+    <div class="grid gap-6 sm:grid-cols-2">
+      <%# Never put a stored key back into the page. Blank on edit keeps it. %>
+      <% kept = connection.persisted? ? "unchanged, type to replace" : nil %>
+      <div>
+        <%= f.label :api_key, "Access key ID", class: label %>
+        <%= f.password_field :api_key, value: nil, required: !connection.persisted?, autocomplete: "new-password", placeholder: kept, class: "#{input} font-mono" %>
+      </div>
+      <div>
+        <%= f.label :api_secret, "Secret access key", class: label %>
+        <%= f.password_field :api_secret, value: nil, required: !connection.persisted?, autocomplete: "new-password", placeholder: kept, class: "#{input} font-mono" %>
+      </div>
+      <p class="text-2xs text-muted sm:col-span-2 sm:-mt-4"><%= vendor.keys_hint %> Stored encrypted, and used on your server to upload.</p>
+    </div>
+
+    <div>
+      <%= f.label :name, "Name in Conductor", class: label %>
+      <%= f.text_field :name, required: true, class: input %>
+    </div>
+
+    <% vendor.notes.each do |note| %><p class="text-xs text-muted"><%= note %></p><% end %>
+  </div>
+
+  <div class="flex items-center justify-between">
+    <%= link_to "Cancel", credentials_path, class: "text-sm font-medium text-body hover:text-ink" %>
+    <%= f.submit "Save and test", data: { turbo_submits_with: "Testing…" }, class: "inline-flex items-center rounded-control bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-body cursor-pointer" %>
+  </div>
+<% end %>

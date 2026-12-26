@@ -1,5 +1,5 @@
 class Credential < ApplicationRecord
-  PROVIDERS = %w[cloudflare amazon_ses aws hetzner digitalocean stripe sendgrid github github_app container_registry].freeze
+  PROVIDERS = %w[cloudflare amazon_ses aws hetzner digitalocean stripe sendgrid github github_app container_registry object_storage].freeze
 
   # A container-registry login shared by an organization's kamal apps (see
   # App#inherited_registry_pairs): endpoint = registry server, api_key = username,
@@ -7,6 +7,10 @@ class Credential < ApplicationRecord
   REGISTRY_PROVIDER = "container_registry"
   DEFAULT_REGISTRY = "docker.io" # Kamal's own default; KamalConfig#registry_server agrees.
   DOCKER_HUB_ALIASES = %w[docker.io index.docker.io registry-1.docker.io registry.hub.docker.com].freeze
+
+  # A place backups go: one bucket at one vendor, with keys that reach it (BackupVendors).
+  # `cloudflare` and `aws` credentials with S3 keys, from before this, still work.
+  STORAGE_PROVIDER = "object_storage"
 
   # One spelling per registry, so "index.docker.io" and "https://docker.io/" find
   # the same credential. Docker Hub answers to several names; Kamal logs in to
@@ -68,6 +72,22 @@ class Credential < ApplicationRecord
                                "(put a custom SMTP host in Endpoint instead)" },
             if: -> { ses? && region.present? }
 
+  # Region, account and jurisdiction become part of a hostname, so they may not carry one.
+  with_options if: :object_storage? do
+    validates :storage_vendor, inclusion: { in: BackupVendors.s3_compatible.map(&:key) }
+    validates :bucket_name, format: { with: /\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z/,
+                                      message: "must be 3-63 characters: lowercase letters, numbers, dots or hyphens" }
+    validates :api_key, :api_secret, presence: true, format: { with: /\A[[:graph:]]+\z/, message: "has a space or a line break in it" }
+    validates :region, format: { with: /\A[a-z0-9]+(-[a-z0-9]+)*\z/, message: "is not a region name" }, allow_blank: true
+    validates :region, inclusion: { in: ->(c) { c.vendor.regions.keys }, message: "is not one of this service's regions" },
+                       if: -> { vendor&.regions }
+    validates :account_id, format: { with: /\A\h{32}\z/, message: "is the 32-character ID on the R2 overview page" },
+                           if: -> { vendor&.needs?(:account_id) }
+    validates :jurisdiction, inclusion: { in: BackupVendors::R2_JURISDICTIONS.keys }, allow_blank: true
+    validate :endpoint_is_a_web_address, if: -> { vendor&.needs?(:endpoint) }
+  end
+  normalizes :account_id, :region, :endpoint, :bucket_name, with: ->(value) { value.strip }
+
   scope :active, -> { where(active: true) }
   scope :inactive, -> { where(active: false) }
   scope :for_provider, ->(provider) { where(provider: provider) }
@@ -109,7 +129,8 @@ class Credential < ApplicationRecord
 
   def cloudflare? = provider == "cloudflare"
   def ses? = provider == "amazon_ses"
-  def verifiable? = cloudflare? || ses?
+  def object_storage? = provider == STORAGE_PROVIDER
+  def verifiable? = cloudflare? || ses? || object_storage?
   def verified? = verified_at.present?
 
   # The fields that make a credential a different credential — i.e. what an
@@ -117,10 +138,12 @@ class Credential < ApplicationRecord
   # so the same key/secret against a new region is an unproven combination.
   # `account_id` and `zones` are deliberately NOT here: Verify derives them, and
   # including them would make this callback erase the verification it just wrote.
+  # For storage the account is typed, not derived.
   IDENTITY_FIELDS = %w[api_key api_secret region endpoint].freeze
+  STORAGE_IDENTITY_FIELDS = (IDENTITY_FIELDS + %w[account_id jurisdiction bucket_name storage_vendor]).freeze
 
   def identity_changed?
-    persisted? && (changed & IDENTITY_FIELDS).any?
+    persisted? && (changed & (object_storage? ? STORAGE_IDENTITY_FIELDS : IDENTITY_FIELDS)).any?
   end
 
   def invalidate_verification
@@ -128,6 +151,22 @@ class Credential < ApplicationRecord
     # the timestamp and the cached zone list.
     self.verified_at = nil
     self.zones = nil
+  end
+
+  def vendor = BackupVendors[storage_vendor]
+
+  # Which kind of backup destination this can be, or nil.
+  def backup_provider = object_storage? ? storage_vendor : BackupDefaults::PROVIDER_BY_CREDENTIAL[provider]
+
+  def storage_keys? = api_key.present? && api_secret.present?
+
+  # Returns nil on success, else what is wrong.
+  def verify_storage!(check: nil)
+    return errors.full_messages.to_sentence unless valid?
+
+    result = (check || StorageCheck.new(self)).call
+    update!(verified_at: result.ok? ? Time.current : nil)
+    result.ok? ? nil : result.message
   end
 
   # Amazon SES (SMTP): api_key = SMTP username, api_secret = SMTP password, region →
@@ -218,5 +257,18 @@ class Credential < ApplicationRecord
   # Backwards-compatible single string (all attach commands, newline-joined).
   def cloudflare_mcp_command
     cloudflare_mcp_commands.join("\n")
+  end
+
+  private
+
+  # Database dumps travel to it, so outside the operator's own network it has to be https.
+  def endpoint_is_a_web_address
+    uri = URI.parse(endpoint.to_s)
+    schemes = organization&.untrusted_network_origin? ? %w[https] : %w[https http]
+    return if schemes.include?(uri.scheme) && uri.host.present? && uri.userinfo.nil? && uri.query.nil? && [ "", "/" ].include?(uri.path)
+
+    errors.add(:endpoint, "must be an address like https://storage.example.com")
+  rescue URI::InvalidURIError
+    errors.add(:endpoint, "must be an address like https://storage.example.com")
   end
 end

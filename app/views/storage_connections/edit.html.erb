@@ -1,0 +1,6 @@
+<% content_for :title, "#{@connection.name_was} · Conductor" %>
+<%= render partial: "shared/page_head", locals: { title: "#{@vendor.label}: #{@connection.bucket_name}",
+      lede: @connection.verified? ? "This connection works. Saving tests it again." : "This connection has not passed its test, so no backup uses it. Fix it and save to test again." } %>
+<section class="max-w-3xl mx-auto px-4 py-8">
+  <%= render "form", connection: @connection, vendor: @vendor %>
+</section>
