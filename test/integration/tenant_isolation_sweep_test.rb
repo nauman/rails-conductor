@@ -33,6 +33,10 @@ module TenantIsolationFixtures
                          zones: [ { "id" => "platform-zone-id", "name" => "platform-zone.test" } ].to_json)
     @p_gh_app = Credential.create!(name: "GitHub App", provider: "github_app", api_key: "123", api_secret: "pem", active: true)
     @p_backup = @operator.backups.create!(provider: "aws_s3", bucket_name: "platform-backups", enabled: true, server: @p_server)
+    @p_restore = BackupRestore.new(organization: @operator, app: @p_app, backup: @p_backup, database: @p_db, status: "completed",
+                                   backup_run: @p_backup.runs.create!(trigger: "manual", status: "completed", dispatched_at: Time.current),
+                                   previous_database: "platform_db_before_1")
+    @p_restore.save!
     @p_cron = CronJob.new(organization: @operator, server: @p_server, name: "platform-cron", command: "true",
                           cron_expression: "0 * * * *", schedule: "hourly")
     @p_cron.save!(validate: false)
@@ -53,7 +57,7 @@ module TenantIsolationFixtures
   end
 
   def victim_snapshot
-    [ @p_server, @p_app, @p_cluster, @p_db, @p_cf, @p_gh_app, @p_backup, @p_cron, @p_script, @p_pull, @p_key,
+    [ @p_server, @p_app, @p_cluster, @p_db, @p_cf, @p_gh_app, @p_backup, @p_restore, @p_cron, @p_script, @p_pull, @p_key,
       @p_membership, @p_token_row ].map { |r| r.class.unscoped.find_by(id: r.id)&.attributes }
   end
 
@@ -88,6 +92,8 @@ class TenantIsolationSweepTest < ActionDispatch::IntegrationTest
                          [ :patch, app_path(@p_app), { app: { name: "pwned" } } ], [ :delete, app_path(@p_app) ] ],
       Backup        => [ [ :get, backup_path(@p_backup) ], [ :get, edit_backup_path(@p_backup) ],
                          [ :patch, backup_path(@p_backup), { backup: { bucket_name: "pwned" } } ], [ :delete, backup_path(@p_backup) ] ],
+      BackupRestore => [ [ :get, new_backup_restore_path(@p_backup) ], [ :post, backup_restores_path(@p_backup), { confirm_name: "platform-app" } ],
+                         [ :post, switch_backup_restore_path(@p_backup, @p_restore) ], [ :delete, copy_backup_restore_path(@p_backup, @p_restore) ] ],
       Credential    => [ [ :get, edit_credential_path(@p_cf) ],
                          [ :patch, credential_path(@p_cf), { credential: { name: "pwned" } } ], [ :delete, credential_path(@p_cf) ] ],
       SshKey        => [ [ :get, ssh_key_path(@p_key) ], [ :get, edit_ssh_key_path(@p_key) ],

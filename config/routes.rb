@@ -212,6 +212,12 @@ Rails.application.routes.draw do
     member { post :rollback }
   end
   resources :backups do
+    resources :restores, only: [ :new, :create ], controller: "backup_restores" do
+      member do
+        post :switch
+        delete :copy
+      end
+    end
     member do
       post :run
       post :verify

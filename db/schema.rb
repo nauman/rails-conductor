@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -127,8 +127,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
     t.index ["status"], name: "index_apps_on_status"
   end
 
+  create_table "backup_restores", force: :cascade do |t|
+    t.bigint "app_id", null: false
+    t.bigint "backup_id", null: false
+    t.bigint "backup_run_id", null: false
+    t.datetime "created_at", null: false
+    t.bigint "database_id", null: false
+    t.text "detail"
+    t.datetime "finished_at"
+    t.bigint "organization_id", null: false
+    t.string "previous_database"
+    t.string "status", default: "queued", null: false
+    t.string "step"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id"
+    t.index ["app_id"], name: "index_backup_restores_on_app_id"
+    t.index ["app_id"], name: "index_one_active_restore_per_app", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
+    t.index ["backup_id"], name: "index_backup_restores_on_backup_id"
+    t.index ["backup_run_id"], name: "index_backup_restores_on_backup_run_id"
+    t.index ["database_id"], name: "index_backup_restores_on_database_id"
+    t.index ["organization_id"], name: "index_backup_restores_on_organization_id"
+    t.index ["user_id"], name: "index_backup_restores_on_user_id"
+  end
+
   create_table "backup_runs", force: :cascade do |t|
     t.bigint "backup_id", null: false
+    t.string "bucket_name"
     t.datetime "created_at", null: false
     t.datetime "dispatched_at", null: false
     t.string "error_message"
@@ -789,6 +813,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
   add_foreign_key "app_transfers", "servers", column: "target_server_id"
   add_foreign_key "apps", "organizations"
   add_foreign_key "apps", "servers"
+  add_foreign_key "backup_restores", "apps"
+  add_foreign_key "backup_restores", "backup_runs"
+  add_foreign_key "backup_restores", "backups"
+  add_foreign_key "backup_restores", "databases"
+  add_foreign_key "backup_restores", "organizations"
+  add_foreign_key "backup_restores", "users", on_delete: :nullify
   add_foreign_key "backup_runs", "backups"
   add_foreign_key "backups", "apps"
   add_foreign_key "backups", "credentials"

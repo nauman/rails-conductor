@@ -15,10 +15,12 @@ class DatabasesController < ApplicationController
   def destroy
     database = current_organization.databases.find(params[:id])
     cluster = database.database_cluster
+    # And the copies a restore kept: they belong to the same role, which could not go.
+    beside = database.companion_names + database.backup_restores.where.not(previous_database: nil).pluck(:previous_database)
     begin
       PostgresClusterClient.new(cluster).drop_database(
         name: database.name, username: database.username,
-        **(database.companions.any? ? { companions: database.companion_names } : {})
+        **(beside.any? ? { companions: beside } : {})
       )
     rescue PostgresClusterClient::Error => e
       # KEEP THE RECORD. Destroying it after a failed drop leaves a live database

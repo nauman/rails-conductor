@@ -23,6 +23,7 @@ class App < ApplicationRecord
 
   belongs_to :organization, optional: true
   belongs_to :server, optional: true
+  has_many :backup_restores, dependent: :delete_all
   has_many :backups, dependent: :nullify
   # Runtime env: what the app's containers are given. Scoped, so every reader
   # that walks `env_variables` — config generation, .kamal/secrets, the docker

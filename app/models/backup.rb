@@ -16,6 +16,7 @@ class Backup < ApplicationRecord
   belongs_to :credential, optional: true
   # Per-attempt history. The columns on this row only ever describe the LATEST
   # run, which is why a skipped night used to leave no evidence at all.
+  has_many :restores, class_name: "BackupRestore", dependent: :destroy
   has_many :runs, class_name: "BackupRun", dependent: :destroy
 
   # A storage connection is one bucket at one vendor, so it answers both questions.
@@ -99,6 +100,13 @@ class Backup < ApplicationRecord
   }
 
   after_save :calculate_next_run, if: -> { saved_change_to_enabled? || saved_change_to_schedule? }
+
+  # The dumps that should still be in the bucket this backup points at now: those within
+  # the retention window, and the newest however old it is (BackupRetention).
+  def restorable_runs
+    kept = runs.verifiable.where(bucket_name: [ nil, bucket_name ]).recent.to_a
+    kept.select.with_index { |run, i| i.zero? || run.dispatched_at > retention_days.to_i.days.ago }
+  end
 
   # One word for "how safe is this really". Ordered by what an operator needs to hear
   # first — a schedule that has stopped running beats a verification from last week,

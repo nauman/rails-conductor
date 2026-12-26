@@ -117,6 +117,8 @@
     <% end %>
   </div>
 
+  <%= render "backup_restores/panel", backup: @backup %>
+
   <div class="rounded-large border border-border bg-surface px-5 py-4 shadow-soft">
     <%= rui_button_to("Delete backup", backup_path(@backup), method: :delete, variant: :link, color: :danger, size: :sm,
           data: { turbo_confirm: "Delete this backup configuration? Dumps already in the bucket are left alone." }) %>

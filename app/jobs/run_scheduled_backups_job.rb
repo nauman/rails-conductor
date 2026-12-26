@@ -8,6 +8,7 @@ class RunScheduledBackupsJob < ApplicationJob
   # backup took down all of them.
   def perform
     reap_stuck_runs
+    BackupRestore.reap_stale
     dispatch_due
   end
 
@@ -25,7 +26,8 @@ class RunScheduledBackupsJob < ApplicationJob
   end
 
   def dispatch_due
-    Backup.due.find_each do |backup|
+    # Not while a restore is switching the same databases: it stays due, and runs after it.
+    Backup.due.where.not(id: Backup.where(app_id: BackupRestore.active.select(:app_id)).select(:id)).find_each do |backup|
       # Claim it BEFORE enqueueing. If the job dies, the schedule has already
       # moved on, so the worst case is one missed run — not a re-run every
       # minute until someone notices.

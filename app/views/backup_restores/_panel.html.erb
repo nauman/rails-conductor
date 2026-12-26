@@ -1,0 +1,59 @@
+<%# The dumps of this backup, and what bringing one back did. %>
+<%= turbo_stream_from backup %>
+<% owner = current_can?(:destroy) %>
+<% refusal = BackupRestorer.refusal(backup.app) %>
+<% runs = refusal ? [] : BackupRestorer.restorable(backup).first(30) %>
+<% restores = backup.restores.recent.includes(:user, :backup_run).first(10) %>
+
+<% if restores.any? %>
+  <%= render layout: "shared/panel", locals: { title: "Restores", flush: true } do %>
+    <ul class="divide-y divide-border">
+      <% restores.each do |restore| %>
+        <li class="flex flex-wrap items-start justify-between gap-3 px-5 py-3 text-sm" data-restore-status="<%= restore.status %>">
+          <div class="min-w-0">
+            <p class="text-ink">
+              Backup of <%= time_tag restore.backup_run.dispatched_at, restore.backup_run.dispatched_at.strftime("%Y-%m-%d %H:%M UTC") %>
+              <span class="ml-1 font-mono text-2xs font-semibold <%= { "completed" => "text-primary", "failed" => "text-danger" }.fetch(restore.status, "text-muted") %>">
+                <%= { "queued" => "waiting to start", "running" => restore.step, "completed" => "restored", "failed" => "failed", "undone" => "switched back" }[restore.status] %></span>
+            </p>
+            <% if restore.detail.present? %><p class="mt-0.5 text-xs text-muted"><%= restore.detail %></p><% end %>
+            <p class="mt-0.5 font-mono text-2xs text-faint"><%= time_ago_in_words(restore.created_at) %> ago<%= " by #{restore.user.email}" if restore.user %></p>
+          </div>
+          <% if owner && restore.switchable? %>
+            <div class="flex gap-2">
+              <%= rui_button_to(restore.status == "undone" ? "Switch to the restored data" : "Switch back", switch_backup_restore_path(backup, restore),
+                    method: :post, variant: :outline, size: :sm, color: :slate,
+                    data: { turbo_confirm: "Switch #{backup.app.name} to the kept copy? What is in use now is kept in its place, and the app restarts." }) %>
+              <%= rui_button_to("Delete the copy", copy_backup_restore_path(backup, restore), method: :delete, variant: :ghost, size: :sm, color: :danger,
+                    data: { turbo_confirm: "Delete #{restore.previous_database} for good? This cannot be undone." }) %>
+            </div>
+          <% end %>
+        </li>
+      <% end %>
+    </ul>
+  <% end %>
+<% end %>
+
+<% if refusal %>
+  <% if backup.app && backup.runs.verifiable.any? %>
+    <p class="text-sm text-muted"><%= refusal %> <%= link_to "How to restore it by hand", "/docs/backup-credentials", class: "underline hover:no-underline" %>.</p>
+  <% end %>
+<% elsif runs.any? %>
+  <%= render layout: "shared/panel", locals: { title: "Bring a backup back", flush: true, meta: "into #{backup.app.name}'s own database; what is there now is kept" } do %>
+    <div class="max-h-80 overflow-y-auto">
+      <table class="min-w-full text-sm">
+        <tbody>
+          <% runs.each do |run| %>
+            <tr class="border-b border-border last:border-0">
+              <td class="px-5 py-2.5 text-ink"><%= time_tag run.dispatched_at, run.dispatched_at.strftime("%Y-%m-%d %H:%M UTC") %></td>
+              <td class="px-5 py-2.5 font-mono text-2xs text-muted"><%= number_to_human_size(run.size_bytes) %></td>
+              <td class="px-5 py-2.5 text-right">
+                <% if owner %><%= link_to "Restore", new_backup_restore_path(backup, run_id: run.id), class: "font-medium text-primary hover:text-primary-strong" %><% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+<% end %>
