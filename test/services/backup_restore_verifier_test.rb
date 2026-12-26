@@ -250,6 +250,13 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d earlier ") }
   end
 
+  test "a dump from before that with only the cache in it is no backup" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, = verify(healthy_responses.merge("pg_database" => "shop_production_cache", "psql -U postgres -d postgres -tAc" => "0"))
+
+    assert_equal "failed", result.status
+  end
+
   test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do
     give_the_app_its_own_postgres
     @app.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/main", secret: true)

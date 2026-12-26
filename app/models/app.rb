@@ -460,7 +460,7 @@ class App < ApplicationRecord
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
     derived = derived_database_urls(server: server)
     pairs.concat(derived.to_a)
-    if derived.key?("QUEUE_DATABASE_URL") && docker?
+    if docker? && queue_from_conductor?(derived)
       pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
       # config/puma.rb asks only whether it is set, so "false" has to mean absent.
       pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
@@ -554,6 +554,15 @@ class App < ApplicationRecord
   # Rails app accepts jobs and never runs one. Its stock config/puma.rb reads it, and
   # Rails' own single-server deploy.yml sets it.
   RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
+
+  # Conductor made the queue's database: next to the app's own, or on a shared cluster,
+  # where its URL is one of the app's variables until somebody puts another one there.
+  def queue_from_conductor?(derived)
+    return true if derived.key?("QUEUE_DATABASE_URL")
+
+    url = env_variables.find { |v| v.key == "QUEUE_DATABASE_URL" }&.value.to_s
+    databases.any? { |db| db.companions.include?("queue") && url.end_with?("/#{db.companion_name("queue")}") }
+  end
 
   def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
 
