@@ -268,7 +268,7 @@ class AppDeployer
     record_target_build
     deployment.mark_deploying!
 
-    dockerfile = app.dockerfile_path || "Dockerfile"
+    dockerfile = app.dockerfile_path.presence || "Dockerfile"
     tags = [ "-t #{esc(image_ref(release_tag))}" ]
     tags << "-t #{esc("#{app.image_name}:latest")}"
     unless run("cd #{esc(app_dir)} && test -f #{esc(dockerfile)}")
@@ -986,7 +986,7 @@ class AppDeployer
     end
     domains.compact_blank.uniq.each do |domain|
       log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream, **checks)
+      result = edge.publish(domain: domain, upstream: upstream, **checks) { |route| DomainRoute.may_take?(app, route, ssh: ssh) }
       note "Edge published (#{result[:service] || result[:route_id]})"
     end
     DomainRoute.deployed!(app)
