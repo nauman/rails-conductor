@@ -27,6 +27,7 @@ class OrganizationDeletion
       problem = self.class.refusal(@organization)
       raise Refused, problem if problem
 
+      remember_its_people
       delete_rows
       delete_account(by) if account && !by.admin? && by.memberships.none?
     end
@@ -34,6 +35,15 @@ class OrganizationDeletion
   end
 
   private
+
+  # Also those it only invited, or removed again. Without it, a customer who deletes their
+  # organization and signs in again would look like one of the operator's own people.
+  def remember_its_people
+    return unless @organization.outside_tenant?
+
+    invited = Invitation.where(organization_id: @organization.id).pluck(:email).map(&:downcase)
+    User.where(id: @organization.memberships.select(:user_id)).or(User.where(email: invited)).find_each(&:remember_origin!)
+  end
 
   # Children before parents. The foreign keys check this list: a table it forgets, or a row
   # of another organization that points here, stops the whole thing. A test covers every
@@ -70,7 +80,8 @@ class OrganizationDeletion
     Doorkeeper::AccessGrant.where(resource_owner_id: user.id).delete_all
     Doorkeeper::AccessToken.where(resource_owner_id: user.id).delete_all
     Passwordless::Session.where(authenticatable: user).delete_all
-    SignupIntent.where(email: user.email).delete_all
+    SignupIntent.where(email_digest: SignupIntent.email_digest(user.email)).delete_all
+    Invitation.where(invited_by_id: user.id).update_all(invited_by_id: nil)
     [ Deployment, DatabasePull, InfraRevision, McpCall, TrustEvent, ScriptRun, SiteCheck, SeedApplication ].each do |model|
       model.where(user_id: user.id).update_all(user_id: nil) if model.column_names.include?("user_id")
     end

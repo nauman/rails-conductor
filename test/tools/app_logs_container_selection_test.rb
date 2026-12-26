@@ -148,6 +148,9 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
       assert_equal name, out.lines.first.strip
       assert_includes out, "hello from node"
 
+      out, = run_shell("PATH=#{dir}/bin:$PATH sh -c #{Shellwords.escape(render(role: "web"))}")
+      assert_equal name, out.lines.first.strip, "it is the web container, and says so in its label"
+
       out, = run_shell("PATH=#{dir}/bin:$PATH sh -c #{Shellwords.escape(render(role: "queue"))}")
       assert_match(/NO_MATCH/, out, "a role that was asked for is never answered with another container")
     end
@@ -173,6 +176,9 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
     assert_nil chosen_for(@app, [ [ "acme-admin.v2-web", {} ] ])
     assert_equal "acme-web", chosen_for(@app, [ [ "acme-admin.v2-web", {} ], [ "acme-web", {} ] ])
     assert_equal "acme-adminxv2-web", chosen_for(@app, [ [ "acme-adminxv2-web", {} ] ])
+
+    @app.update_columns(slug: "acme.co")
+    assert_nil chosen_for(@app, [ [ "acmexco-web", {} ] ]), "a dot in a slug is a dot"
 
     [ "app", "app-12" ].each do |slug|
       @app.update_columns(slug: slug)

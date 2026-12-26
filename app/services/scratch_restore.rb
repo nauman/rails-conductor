@@ -25,16 +25,9 @@ class ScratchRestore
     cred = @backup.credential
     return false if vendor.nil? || cred.nil?
 
-    env = [
-      "AWS_ACCESS_KEY_ID=#{esc(cred.api_key)}",
-      "AWS_SECRET_ACCESS_KEY=#{esc(cred.api_secret)}",
-      "AWS_DEFAULT_REGION=#{esc(vendor.region(cred))}"
-    ].join(" ")
-    cmd = [ "aws", "s3", "cp", esc("s3://#{@backup.bucket_name}/#{@run.object_key}"), esc(dump_path) ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-
     # It is a whole database, in a folder every user of the server can read.
-    ok?("umask 077; #{env} #{cmd.join(' ')}")
+    check(StorageCommand.new(@ssh, vendor, cred)
+                        .run("s3", "cp", "s3://#{@backup.bucket_name}/#{@run.object_key}", dump_path, private_files: true))
   end
 
   # Read the archive end-to-end before restoring: a truncated gzip is not a
@@ -45,9 +38,11 @@ class ScratchRestore
     @started = ok?("docker run -d --name #{esc(token)} -e POSTGRES_PASSWORD=verify #{esc(image)} >/dev/null")
     return false unless @started
 
+    # Over TCP: the server that initialises the data directory answers on the socket only,
+    # and stops again.
     ok?(
       "for i in $(seq 1 #{READY_ATTEMPTS}); do " \
-      "docker exec #{esc(token)} pg_isready -U postgres >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+      "docker exec #{esc(token)} pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
     )
   end
 
@@ -59,26 +54,42 @@ class ScratchRestore
   # previous `|| true` threw away the one signal that matters: gunzip failing on
   # a TRUNCATED archive. That let a half-downloaded dump restore a schema with
   # no data and still be recorded `verified`.
-  def load
-    ok?("bash -o pipefail -c " +
-        esc("gunzip -c #{dump_path} | docker exec -i #{esc(token)} psql -U postgres -q >/dev/null 2>&1"))
+  #
+  # strict: for a dump that is about to replace live data. psql goes on after an error, and
+  # one in a table's data leaves that table empty. So any error is a failure then, but the
+  # one that this Postgres and the dump both have a superuser of the same name.
+  def load(strict: false)
+    res = @ssh.execute_with_status("bash -o pipefail -c " + esc(<<~SH.squish))
+      gunzip -c #{dump_path} | docker exec -i #{esc(token)} psql -U postgres -q 2>&1 >/dev/null |
+      { grep -E '(ERROR|FATAL|PANIC): ' || true; } | { grep -Ev '#{SAME_ROLE}' || true; } | sed -n 1,3p
+    SH
+    return false unless check(res)
+
+    @last_error = res[:stdout].to_s.strip.truncate(300).presence if strict
+    !strict || @last_error.nil?
   end
+
+  SAME_ROLE = 'ERROR: +role "[^"]+" already exists$'.freeze
 
   # Memoised: it is asked for every count, and a second SSH round-trip to
   # re-answer the same question is pure cost.
   def database
     return @database if defined?(@database)
 
-    names = query("postgres", "select datname from pg_database " \
+    names = query(nil, "select datname from pg_database " \
                               "where datname not in ('postgres','template0','template1') order by oid").split
 
     # A dump of the whole server can hold several. The app's own is the one that has to
     # be there: its cache coming back proves nothing about its data. A dump of one
     # database names none, and lands in `postgres`. One from before this database was
-    # made is of an earlier one, and is judged by what it holds.
+    # made is of an earlier one, and is judged by what it holds: also without the cache
+    # and the queue that this one's name gives away.
     app = @backup.app
     expected = app&.dedicated_database(server: @server) if app&.derived_database_url(server: @server)
-    expected = nil if expected && @run.created_at < expected.created_at && names.exclude?(expected.name)
+    if expected && @run.created_at < expected.created_at && names.exclude?(expected.name)
+      names -= expected.companion_names
+      expected = nil
+    end
     @database = (names.any? && expected&.name) || names.first || "postgres"
   end
 
@@ -118,12 +129,13 @@ class ScratchRestore
   end
 
   def query(database, sql)
-    into = database == "postgres" ? "" : "-d #{esc(database)} "
+    into = "-d #{esc(database)} " if database
     capture("docker exec #{esc(token)} psql -U postgres #{into}-tAc #{esc(sql)}").strip
   end
 
-  def ok?(command)
-    res = @ssh.execute_with_status(command)
+  def ok?(command) = check(@ssh.execute_with_status(command))
+
+  def check(res)
     @last_error = (res[:stderr].presence || res[:output]).to_s.strip[0, 160] unless res[:success]
     res[:success]
   end

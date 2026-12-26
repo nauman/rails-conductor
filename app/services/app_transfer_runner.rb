@@ -31,6 +31,11 @@ class AppTransferRunner
     # can be moved between orgs in that window. Cheap, and the failure lands in the
     # normal failed-phase path below rather than mutating anything.
     AppTransferOrgBoundary.enforce!(app: @transfer.app, target_server: @transfer.target_server)
+    # The record moves last, and is refused then if the target has an app with the same
+    # domain. That has to be known before the traffic moves.
+    if (reason = @transfer.app.domain_taken_on(@transfer.target_server_id))
+      raise "the domain #{reason}"
+    end
 
     @transfer.update!(status: "running", started_at: Time.current, error: nil)
 

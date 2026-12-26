@@ -20,6 +20,7 @@ class StripeClient
   ALLOWED = [
     [ "POST", %r{\A/v1/customers\z} ],
     [ "POST", %r{\A/v1/checkout/sessions\z} ],
+    [ "GET",  %r{\A/v1/checkout/sessions\z} ],
     [ "GET",  %r{\A/v1/checkout/sessions/cs_#{ID}\z} ],
     [ "POST", %r{\A/v1/checkout/sessions/cs_#{ID}/expire\z} ],
     [ "POST", %r{\A/v1/billing_portal/sessions\z} ],

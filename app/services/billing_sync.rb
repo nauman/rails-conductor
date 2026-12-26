@@ -7,13 +7,26 @@ class BillingSync
   end
 
   # Returns the outcome in a few words, for the event log.
+  #
+  # Stripe is asked with the lock held. Asked before it, an answer could wait while a newer
+  # one is written, and then overwrite that.
   def call(organization, stripe_id)
-    found = @client.get("/v1/subscriptions/#{stripe_id}")
-    return "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
+    under_lock(organization) do
+      found = @client.get("/v1/subscriptions/#{stripe_id}")
+      next "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
 
-    outcome = organization.with_lock { store(organization, found) }
-    BillingNotices.new(organization.reload).deliver_due
-    outcome
+      outcome = store(organization, found)
+      organization.subscription.live? ? outcome : [ outcome, take_up_another(organization) ].compact.join(", ")
+    end
+  end
+
+  # What the daily sweep does: the subscription we know of, and one we may not know of. An
+  # organization must not stay locked while Stripe charges it.
+  def refresh(organization)
+    known = organization.subscription&.stripe_id
+    return call(organization, known) if known
+
+    under_lock(organization) { take_up_another(organization) || "no subscription" }
   end
 
   # Subscriptions Stripe has for this organization that it would charge for.
@@ -26,13 +39,25 @@ class BillingSync
 
   private
 
+  def under_lock(organization, &work)
+    outcome = Billing.lock(organization) { organization.reload && work.call }
+    BillingNotices.new(organization.reload).deliver_due
+    outcome
+  end
+
+  def take_up_another(organization)
+    known = organization.subscription&.stripe_id
+    other = live(organization).find { |found| found["id"] != known } or return
+    "now #{other['id']}: #{store(organization, other)}"
+  end
+
   def store(organization, found)
     subscription = organization.subscription || organization.build_subscription
     if subscription.stripe_id.present? && subscription.stripe_id != found["id"]
       # An old subscription's last events must not overwrite the one in use.
       return "older subscription, ignored" unless Subscription::LIVE.include?(found["status"])
 
-      if subscription.live?
+      if subscription.live? && still_live?(subscription.stripe_id)
         Rails.logger.error("[billing] organization #{organization.id} has two live subscriptions: #{subscription.stripe_id}, #{found['id']}")
         return "second live subscription: refund and cancel one in Stripe"
       end
@@ -41,6 +66,14 @@ class BillingSync
 
     subscription.update!(attributes(subscription, found))
     subscription.status
+  end
+
+  # Our copy says so. The event that it ended may still be on its way, or lost.
+  def still_live?(stripe_id)
+    Subscription::LIVE.include?(@client.get("/v1/subscriptions/#{stripe_id}")["status"])
+  rescue StripeClient::Error => e
+    raise unless e.code == "resource_missing"
+    false
   end
 
   def attributes(subscription, found)

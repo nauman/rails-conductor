@@ -20,6 +20,7 @@ class Membership < ApplicationRecord
   # an owner row.
   validate :organization_keeps_an_owner, on: :update
   before_destroy :ensure_not_the_last_owner
+  before_destroy -> { user.remember_origin! if organization.outside_tenant? }
 
   # Owner or editor — the two roles that may run infrastructure operations.
   def operator? = owner? || editor?

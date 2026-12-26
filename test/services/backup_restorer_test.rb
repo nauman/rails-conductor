@@ -111,6 +111,23 @@ class BackupRestorerTest < ActiveSupport::TestCase
     assert_match(/damaged.*live database was not changed/, restore.detail)
   end
 
+  # psql goes on after it and ends well, with an empty table.
+  test "a dump with an error in a table's data changes nothing" do
+    start_shop
+    text = Zlib.gunzip(File.binread(dump))
+    assert text.sub!(/^1\tit's one$/, "one\tit's one")
+    File.binwrite(dump, Zlib.gzip(text))
+    restore = restore!
+    assert_untouched restore
+    assert_match(/invalid input syntax for type integer/, restore.detail)
+  end
+
+  test "a superuser that both servers have is no error" do
+    start_shop
+    File.binwrite(dump, Zlib.gzip("CREATE ROLE postgres;\n#{Zlib.gunzip(File.binread(dump))}"))
+    assert_equal "completed", restore!.status
+  end
+
   test "a dump that does not hold this database changes nothing" do
     start_shop
     sql "postgres", "CREATE DATABASE elsewhere"
@@ -137,6 +154,78 @@ class BackupRestorerTest < ActiveSupport::TestCase
     restore = BackupRestorer.start!(@run, user: nil)
     BackupRestorer.new(restore, ssh: @host, client: client).run!
     assert_equal [ "completed", 1 ], [ restore.reload.status, orders ]
+  end
+
+  # A restore, whose kept copy holds the three orders.
+  def restored
+    start_shop
+    restore!.tap { |restore| assert_equal "completed", restore.status, restore.detail }
+  end
+
+  def client_whose(method, &answer)
+    PostgresClusterClient.new(@db.database_cluster, ssh_connection: @host).tap do |client|
+      real = client.method(method)
+      client.define_singleton_method(method) { |*args, **names| answer.call(-> { names.any? ? real.call(**names) : real.call(*args) }) }
+    end
+  end
+
+  test "switching to the copy finds it again after an answer that was lost" do
+    restore = restored
+    lost = client_whose(:swap_databases) { |real| real.call; raise PostgresClusterClient::Error, "connection lost" }
+    BackupRestorer.new(restore, ssh: @host, client: lost).switch_to_copy!
+    assert_equal [ "undone", 3, "shop_production_after_#{restore.id}" ], [ restore.reload.status, orders, restore.previous_database ]
+
+    # Nor could Postgres be asked: the record has the old name, and the next click finds the new one.
+    def lost.database_names = @asked ? raise(PostgresClusterClient::Error, "no answer") : (@asked = true; super)
+    assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host, client: lost).switch_to_copy! }
+    assert_equal [ "undone", 1, "shop_production_after_#{restore.id}" ], [ restore.reload.status, orders, restore.previous_database ]
+    BackupRestorer.new(restore, ssh: @host).switch_to_copy!
+    assert_equal [ "undone", 3 ], [ restore.reload.status, orders ]
+  end
+
+  test "a switch or a deletion holds off everything else, and one that fails gives way again" do
+    restore = restored
+    meanwhile = []
+    busy = client_whose(:drop_copy) do |real|
+      again = BackupRestorer.new(BackupRestore.find(restore.id), ssh: @host)
+      meanwhile << assert_raises(BackupRestorer::Failed) { again.switch_to_copy! }.message
+      meanwhile << assert_raises(BackupRestorer::Failed) { BackupRestorer.start!(@run, user: nil) }.message
+      meanwhile << Backup.find(@backup.id).begin_run!
+      raise PostgresClusterClient::Error, "refused"
+    end
+    assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host, client: busy).delete_copy! }
+    assert_match(/no kept copy/, meanwhile[0])
+    assert_match(/already running/, meanwhile[1])
+    assert_equal false, meanwhile[2]
+    assert_equal [ "completed", "shop_production_before_#{restore.id}" ], [ restore.reload.status, restore.previous_database ]
+
+    BackupRestorer.new(restore, ssh: @host).delete_copy!
+    assert_nil restore.reload.previous_database
+    assert_equal "completed", restore.status
+  end
+
+  test "a switch whose process died stops blocking in minutes, and the copy is found" do
+    restore = restored
+    restore.update_columns(status: "running", step: "switching databases", updated_at: 16.minutes.ago,
+                           previous_database: "shop_production_after_#{restore.id}")
+    BackupRestore.reap_stale
+    BackupRestorer.new(restore.reload, ssh: @host).sweep!
+    assert_equal [ "failed", "shop_production_before_#{restore.id}" ], [ restore.reload.status, restore.previous_database ]
+    BackupRestorer.new(restore, ssh: @host).switch_to_copy!
+    assert_equal [ "undone", 3 ], [ restore.reload.status, orders ]
+  end
+
+  test "a backup that was asked for before a restore waits for it" do
+    BackupRestorer.start!(@run, user: nil)
+    waiting = @backup.record_dispatch!(trigger: "scheduled")
+    assert_enqueued_with(job: BackupJob, args: [ @backup.id, waiting.id ]) { BackupJob.perform_now(@backup.id, waiting.id) }
+    assert_equal "dispatched", waiting.reload.status
+
+    backup = DatabaseBackup.new(@backup, run: waiting, ssh: @host)
+    assert_not backup.run!
+    assert_match(/restore .* is running/i, waiting.reload.error_message)
+    assert_equal "pending", @backup.reload.status, "nothing is said about the backups it has"
+    assert_empty @host.commands
   end
 
   test "a switch that was refused leaves the live database in place" do

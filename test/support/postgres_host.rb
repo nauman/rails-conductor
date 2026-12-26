@@ -27,6 +27,7 @@ class PostgresHost
       exec)
         while :; do case "$1" in -i) shift ;; -e) export "$2"; shift 2 ;; *) break ;; esac; done
         dir="$HOST_DIR/$1"; shift
+        [ "$1" != pg_isready ] || set -- pg_isready -U postgres # these servers have a socket only
         [ -d "$dir" ] || { echo "No such container" >&2; exit 1; }
         PGHOST="$dir/sock" PGDATA="$dir/data" PATH="$PG_BIN:$PATH" exec "$@" ;;
       rm) dir="$HOST_DIR/$2"; [ -d "$dir" ] && "$PG_BIN/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1; rm -rf "$dir" ;;
@@ -61,16 +62,16 @@ class PostgresHost
     end
   end
 
-  def execute_with_status(command)
+  def execute_with_status(command, input: nil)
     before&.call(command)
     commands << command
-    sh(command)
+    sh(command, input: input)
   end
 
-  def sh(command, **env)
+  def sh(command, input: nil, **env)
     out, err, status = Open3.capture3(
       { "PATH" => "#{dir}:#{ENV['PATH']}", "HOST_DIR" => dir, "PG_BIN" => BIN, "BUCKET" => "#{dir}/bucket", "FRESH" => self.class.fresh, "PGHOST" => nil,
-        "PGPORT" => nil, "PGUSER" => nil, "PGDATABASE" => nil }.merge(env.transform_keys(&:to_s)), "/bin/sh", "-c", command
+        "PGPORT" => nil, "PGUSER" => nil, "PGDATABASE" => nil }.merge(env.transform_keys(&:to_s)), "/bin/sh", "-c", command, stdin_data: input.to_s
     )
     @error = status.success? ? nil : err
     { success: status.success?, stdout: out, stderr: err, output: out.presence || err }

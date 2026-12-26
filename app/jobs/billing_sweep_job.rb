@@ -1,5 +1,5 @@
 # Once a day: start trials that have not started, ask Stripe about every subscription (a
-# webhook may have been lost), and send the emails that are due.
+# webhook may have been lost, also the first one), and send the emails that are due.
 class BillingSweepJob < ApplicationJob
   queue_as :default
 
@@ -8,8 +8,8 @@ class BillingSweepJob < ApplicationJob
 
     Organization.where(signup_source: Organization::OUTSIDE_SOURCES).includes(:subscription).find_each do |organization|
       Billing.start_trial!(organization)
-      if organization.subscription&.live?
-        BillingSync.new.call(organization, organization.subscription.stripe_id)
+      if organization.stripe_customer_id.present?
+        BillingSync.new.refresh(organization)
       else
         BillingNotices.new(organization).deliver_due
       end

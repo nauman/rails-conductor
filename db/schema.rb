@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -425,7 +425,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.datetime "accepted_at"
     t.datetime "created_at", null: false
     t.string "email", null: false
-    t.bigint "invited_by_id", null: false
+    t.bigint "invited_by_id"
     t.bigint "organization_id", null: false
     t.integer "role", default: 0, null: false
     t.string "token", null: false
@@ -836,6 +836,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.string "email", null: false
     t.datetime "email_verified_at"
     t.string "name"
+    t.string "outside_origin"
     t.datetime "updated_at", null: false
     t.index ["email"], name: "index_users_on_email", unique: true
   end

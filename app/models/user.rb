@@ -87,16 +87,23 @@ class User < ApplicationRecord
 
   # Which kind of outside org this person is known here through — nil for the
   # operator's own people. Invitations count as well as memberships: being removed
-  # from a customer's org does not make someone one of ours.
+  # from a customer's org does not make someone one of ours, and neither does deleting it.
   def outside_source
     return nil if admin? || organizations.operator_vetted.exists?
 
     known_through = organizations.pluck(:signup_source) +
-                    Organization.joins(:invitations).where(invitations: { email: email.to_s.downcase }).pluck(:signup_source)
+                    Organization.joins(:invitations).where(invitations: { email: email.to_s.downcase }).pluck(:signup_source) +
+                    [ outside_origin ]
     return Organization::CUSTOMER if known_through.include?(Organization::CUSTOMER)
 
     # Only the open sign-up path verifies an address for someone who is not an admin.
     Organization::OPEN_SIGNUP if known_through.include?(Organization::OPEN_SIGNUP) || email_verified_at?
+  end
+
+  # Asked for right before what tells is removed: a membership, or a whole organization.
+  def remember_origin!
+    source = outside_source
+    update_columns(outside_origin: source) if source && source != outside_origin
   end
 
   has_many :memberships, dependent: :destroy

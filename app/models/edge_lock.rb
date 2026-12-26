@@ -9,15 +9,23 @@ module EdgeLock
   class Busy < StandardError; end
 
   NAMESPACE = 7_301
+  # For what one change replaces on a whole server: Caddy's config. An app's lock may be
+  # held while this one is asked for, never the other way round.
+  SERVER_NAMESPACE = 7_302
+  # For what an organization pays (Billing.lock): held over the calls to Stripe.
+  BILLING_NAMESPACE = 7_303
   POLL = 0.5
 
   # wait: how long to try, in seconds. Raises Busy when it is still taken then.
-  def self.hold(app, wait: 0)
+  def self.hold(app, wait: 0, &) = take("#{NAMESPACE}, #{Integer(app.id)}", "the route of #{app.name}", wait, &)
+  def self.hold_server(server, wait: 0, &) = take("#{SERVER_NAMESPACE}, #{server.id.to_i}", "the routes of #{server.name}", wait, &)
+  def self.hold_billing(organization, wait: 0, &) = take("#{BILLING_NAMESPACE}, #{Integer(organization.id)}", "the plan of #{organization.name}", wait, &)
+
+  def self.take(key, what, wait)
     App.with_connection do |db|
-      key = "#{NAMESPACE}, #{Integer(app.id)}"
       deadline = now + wait
       until ask(db, "pg_try_advisory_lock(#{key})")
-        raise Busy, "another change to the route of #{app.name} is still running" if now >= deadline
+        raise Busy, "another change to #{what} is still running" if now >= deadline
         sleep POLL
       end
       begin
@@ -39,5 +47,5 @@ module EdgeLock
   # Jobs run with the query cache on, and it would answer the second time itself.
   def self.ask(db, call) = db.uncached { db.select_value("SELECT #{call}") }
   def self.now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  private_class_method :release, :ask, :now
+  private_class_method :take, :release, :ask, :now
 end

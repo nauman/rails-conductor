@@ -16,18 +16,15 @@ class EdgeMove
 
   def initialize(app, ssh:, edge: nil)
     @app = app
+    @ssh = ssh
     @edge = edge || (container_edge? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server))
   end
 
   # The hostnames that were moved.
   def to(upstream)
-    hosts = domains
-    begin
-      publish(hosts, upstream)
-    rescue StandardError => e
-      settle(hosts, upstream, e)
-    end
-    hosts
+    publish(upstream)
+  rescue StandardError => e
+    settle(upstream, e)
   end
 
   private
@@ -35,34 +32,30 @@ class EdgeMove
   attr_reader :app, :edge
 
   def container_edge? = app.server&.edge_type == "kamal_proxy"
+  def domain = app.domain.downcase
 
-  def domains
-    own = app.domain.downcase
-    return [ own ] if container_edge?
-
-    # A window is shared by ids 4,000 apart, and a fixed port by whoever took it last.
-    others = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:domain).compact_blank.map(&:downcase)
-    ([ own ] + (edge.managed_domains_for_upstream(app.loopback_upstreams) - others)).uniq
-  end
-
-  def publish(hosts, upstream)
-    if container_edge?
-      # Only kamal-proxy checks a target before it uses it.
-      edge.publish(domain: hosts.first, upstream: upstream, health_check_path: app.health_check_path)
-    else
-      edge.publish_all(domains: hosts, upstream: upstream)
+  def publish(upstream)
+    unless container_edge?
+      others = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:domain).compact_blank.map(&:downcase)
+      return edge.move_app(domain: domain, upstream: upstream, window: app.loopback_upstreams, keep: others - [ domain ])
     end
+
+    # Only kamal-proxy checks a target before it uses it.
+    edge.publish(domain: domain, upstream: upstream, health_check_path: app.health_check_path) do |route|
+      DomainRoute.may_take?(app, route, ssh: @ssh)
+    end
+    [ domain ]
   end
 
-  def settle(hosts, upstream, error)
+  # On Caddy the app's own domain speaks for all of them: they are one change.
+  def settle(upstream, error)
     there = begin
-      hosts & edge.domains_on(upstream)
+      edge.domains_on(upstream)
     rescue StandardError => e
       raise Unclear, "#{error.message}, and the edge could not be asked where traffic goes now (#{e.message})"
     end
-    return if there.sort == hosts.sort
-    raise error if there.empty?
+    raise error unless there.include?(domain)
 
-    raise Unclear, "#{error.message}, and #{there.to_sentence} already moved while #{(hosts - there).to_sentence} did not"
+    container_edge? ? [ domain ] : there
   end
 end

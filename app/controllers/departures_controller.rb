@@ -19,9 +19,12 @@ class DeparturesController < ApplicationController
       return redirect_to departure_path, alert: "Type the organization's name to confirm."
     end
 
-    BillingCheckout.new(organization).settle! if Billing.enabled?
     user = current_user
-    OrganizationDeletion.new(organization).call(by: user, account: params[:account] == "1")
+    # One lock over both, or a checkout could open in between and be paid for nothing.
+    Billing.lock(organization) do
+      BillingCheckout.new(organization).settle! if Billing.enabled?
+      OrganizationDeletion.new(organization).call(by: user, account: params[:account] == "1")
+    end
     session.delete(:organization_id)
     if User.exists?(user.id)
       redirect_to root_path, notice: "#{organization.name} is deleted from Conductor."
@@ -31,6 +34,8 @@ class DeparturesController < ApplicationController
     end
   rescue OrganizationDeletion::Refused, BillingCheckout::Refused => e
     redirect_to departure_path, alert: e.message
+  rescue EdgeLock::Busy
+    redirect_to departure_path, alert: "A change to its plan is still being made, so nothing was deleted. Please try again in a minute."
   rescue StripeClient::Error => e
     Rails.logger.error("[billing] could not settle organization #{organization.id}: #{e.message}")
     redirect_to departure_path, alert: "The payment system could not be reached, so nothing was deleted. Please try again in a few minutes."

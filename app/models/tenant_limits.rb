@@ -37,7 +37,8 @@ module TenantLimits
     standing = Billing.standing(organization)
     return standing.refusal if standing.locked?
 
-    count = organization.servers.count
+    one_at_a_time(organization)
+    count = Organization.uncached { organization.servers.count }
     if standing.active? || standing.complimentary? || standing.grace?
       return over_plan(standing.plan, "#{standing.plan.servers} servers") unless standing.plan.covers_servers?(count + 1)
     elsif (cap = [ limit(organization, :servers), standing.server_limit ].compact.min) && count >= cap
@@ -49,13 +50,26 @@ module TenantLimits
 
   # Why this organization may not invite somebody, or nil.
   def invitation_refusal(organization)
+    standing = Billing.standing(organization)
+    return standing.refusal if standing.locked?
+
+    one_at_a_time(organization)
     cap = limit(organization, :invitations)
     return "New organizations can send up to #{cap} invitations" if cap && organization.invitations.count >= cap
 
-    standing = Billing.standing(organization)
-    return if standing.exempt? || standing.plan.covers_people?(organization.memberships.count + organization.invitations.pending.count + 1)
+    return if standing.exempt? || standing.plan.covers_people?(people(organization) + 1)
 
     over_plan(standing.plan, "#{standing.plan.people} people, open invitations included", trial: standing.trial?)
+  end
+
+  def people(organization) = Organization.uncached { organization.memberships.count + organization.invitations.pending.count }
+
+  # The count and what is added to it belong together. This runs inside the transaction of
+  # the save it is asked for, so the next one counts when this one is in.
+  def one_at_a_time(organization)
+    return if organization.new_record? || (limits_for(organization).nil? && Billing.standing(organization).exempt?)
+
+    Organization.where(id: organization.id).lock("FOR NO KEY UPDATE").pick(:id)
   end
 
   def over_plan(plan, covers, trial: false)

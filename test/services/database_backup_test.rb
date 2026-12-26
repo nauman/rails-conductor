@@ -13,7 +13,10 @@ class DatabaseBackupTest < ActiveSupport::TestCase
 
   def cmd_for(provider, cred_attrs = {})
     b = backup_for(provider, cred_attrs)
-    DatabaseBackup.new(b).send(:s3_upload_command, BackupVendors[provider], "/tmp/db.sql.gz", "db.sql.gz")
+    ssh = Struct.new(:line) { def execute_with_status(line, input:) = (self.line = line; { success: true }) }.new
+    service = DatabaseBackup.new(b)
+    service.stub(:confirm_uploaded, true) { service.send(:upload_to_storage, ssh, "/tmp/db.sql.gz", "db.sql.gz") }
+    ssh.line
   end
 
   test "R2 targets the account-id endpoint + region auto — never the secret as host" do
@@ -152,5 +155,4 @@ class DatabaseBackupTest < ActiveSupport::TestCase
     url = DatabaseBackup.new(b).send(:resolve_database_url, fake_ssh)
     assert_equal "postgres://u:p@conductor-postgres:5432/appdb", url
   end
-
 end
