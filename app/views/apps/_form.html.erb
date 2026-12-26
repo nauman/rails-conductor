@@ -115,7 +115,7 @@
       <div>
         <%= f.label :app_root, "App Root", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
         <%= f.text_field :app_root, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "leave blank unless it is a monorepo" %>
-        <p class="mt-1 text-2xs text-muted">Monorepos only: the path from the repository root to the app, e.g. <code class="font-mono">alfaaz-rails</code>. Blank means the app is the repository root.</p>
+        <p class="mt-1 text-2xs text-muted">Monorepos only: the path from the repository root to the app, e.g. <code class="font-mono">apps/web</code>. Blank means the app is the repository root.</p>
       </div>
 
       <div data-deploy-method-toggle-target="dockerFields">

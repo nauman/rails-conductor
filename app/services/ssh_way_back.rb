@@ -30,8 +30,9 @@ class SshWayBack
   UNIT_FILE = "/etc/systemd/system/#{UNIT}".freeze
   CHANGE_UNIT = "conductor-prepare-change.service".freeze
   # Everything HardenServer changes that decides who gets in.
-  FILES = %w[/etc/ssh/sshd_config.d/10-hardening.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/ufw.conf /etc/default/ufw].freeze
-  PROMISE = "The server itself undoes what this run changed in its firewall and SSH within " \
+  FILES = %w[/etc/ssh/sshd_config.d/10-hardening.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/ufw.conf /etc/default/ufw
+             /etc/fail2ban/jail.d/00-conductor-allowlist.local].freeze
+  PROMISE = "The server itself undoes what this run changed in its firewall, fail2ban and SSH within " \
             "#{MINUTES} minutes; prepare it again after that.".freeze
 
   # n sleeps at most, so a clock that is set back cannot put it off for ever.
@@ -40,6 +41,9 @@ class SshWayBack
   # killed here with the unit, and one that starts later finds it gone. systemd may fail to
   # end one: that must not keep the server from going back, so the wait for the lock is
   # short, and a second pass undoes what it still did.
+  #
+  # fail2ban comes last and may fail, for a server without it. Its bans are lifted: one of
+  # them can be why nobody got in, and it keeps them over a restart.
   #
   # A step that fails ends the script with `firing` and the copies still there, and
   # systemd runs it again. The tidying up is under the lock: an arm that came in between
@@ -64,6 +68,8 @@ class SshWayBack
       if [ -e saved/firewall-was-on ]; then ufw --force enable || exit 1; fi
       systemctl daemon-reload || exit 1
       systemctl try-reload-or-restart ssh || systemctl try-reload-or-restart sshd || exit 1
+      fail2ban-client unban --all
+      if [ -e saved/fail2ban-was-on ]; then systemctl restart fail2ban; else systemctl disable --now fail2ban; fi
       [ "$pass" = 2 ] || sleep 15
     done
     flock -w 20 9 || exit 1
@@ -108,6 +114,7 @@ class SshWayBack
       done
       status=$(ufw status) || { echo "could not read the firewall's state" >&2; exit 4; }
       case "$status" in *"Status: active"*) touch saved/firewall-was-on ;; esac
+      ! systemctl is-active --quiet fail2ban || touch saved/fail2ban-was-on
       cat > undo.sh <<'UNDO'
       #{RESTORE.strip}
       UNDO
