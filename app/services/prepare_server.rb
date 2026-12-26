@@ -174,7 +174,8 @@ class PrepareServer
     @server = server
     @way_back = SshWayBack.new
     @harden = HardenServer.new(server, root_ssh: root_ssh, deploy_ssh: deploy_ssh, auditor: auditor,
-                               on_step: ->(step) { record(step) }, guard: @way_back.method(:guard))
+                               on_step: ->(step) { record(step) }, guard: @way_back.method(:guard),
+                               proof: -> { login_doubt })
     @deploy_ssh = deploy_ssh
     @progress = progress
     @after = after || -> { refresh_what_conductor_knows }
@@ -195,19 +196,25 @@ class PrepareServer
     hardened = @harden.call
     return failed("#{hardened.error.to_s.strip.delete_suffix(":")}. #{SshWayBack::PROMISE}") unless hardened.ok?
 
-    # New connections from here: that is what proves the way in, and group membership
-    # is decided when a session starts.
-    deploy = @deploy_ssh || SshConnection.new(@server, user: HardenServer::DEPLOY_USER)
-    run("reached", @way_back.reached, deploy) or return failed(
-      "Conductor could not confirm its login after changing the firewall and SSH. #{SshWayBack::PROMISE} (#{@error})"
-    )
-    run("proxy", PROXY, deploy) or return failed
+    run("proxy", PROXY, new_login) or return failed
 
     @after.call
     Result.new(ok: true, steps: @steps, audit_status: hardened.audit_status)
   end
 
   private
+
+  # A new connection: that is what proves the way in, and group membership is decided when
+  # a session starts.
+  def new_login = @deploy_ssh || SshConnection.new(@server, user: HardenServer::DEPLOY_USER)
+
+  # Why it is not sure that the way in survived, or nil. Asked at once, before anything
+  # slow: the server's clock is running.
+  def login_doubt
+    return if run("reached", @way_back.reached, new_login)
+
+    "Conductor could not confirm its login after changing the firewall and SSH (#{@error})"
+  end
 
   def run(name, script, ssh)
     res = ssh.execute_with_status(script)

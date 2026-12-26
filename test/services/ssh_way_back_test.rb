@@ -91,6 +91,26 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
+  test "fail2ban goes back too, and nobody stays banned" do
+    list = SshWayBack::FILES.last
+    [ true, false ].each do |was_on|
+      in_a_sandbox do |dir|
+        FileUtils.mkdir_p("#{dir}/etc/fail2ban/jail.d")
+        host = armed_host(dir) do |h|
+          h.write(list, "before\n") if was_on
+          h.tool "fail2ban-client", "exit 1" # not even running
+          h.tool "systemctl", '[ "$*" != "is-active --quiet fail2ban" ]' unless was_on
+        end
+        host.write(list, "[DEFAULT]\n")
+        host.time_is_up!
+        assert_equal 0, restore(host).last
+        was_on ? assert_equal("before\n", host.read(list)) : refute(host.exist?(list))
+        assert_match(/fail2ban-client unban --all/, host.read("calls"))
+        assert_match(was_on ? /systemctl restart fail2ban/ : /systemctl disable --now fail2ban/, host.read("calls"))
+      end
+    end
+  end
+
   # The case a yes/no record cannot bring back: the port sshd listens on.
   test "SSH settings and a firewall that were there come back as they were" do
     in_a_sandbox do |dir|
@@ -320,7 +340,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       host.harden!
       host.time_is_up!
       undo = host.read("#{host.state}/undo.sh")
-      run_shell(undo[0...undo.index("systemctl disable")], env: host.env)
+      run_shell(undo[0...undo.index("systemctl disable #{SshWayBack::UNIT}")], env: host.env)
       assert host.exist?(SshWayBack::UNIT_FILE)
       assert_match(%r{ConditionPathExists=.*/conductor-prepare/undo.sh}, host.read(SshWayBack::UNIT_FILE))
 

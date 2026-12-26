@@ -90,6 +90,16 @@ class PrepareServerTest < ActiveSupport::TestCase
     guard = @log.index([ :root, "GUARD_OK" ])
     assert guard < @log.index([ :root, "FIREWALL_OK" ])
     refute_includes @log, [ :deploy, "PROXY_OK" ]
+    assert_equal "root", @server.reload.ssh_user, "the server goes back, so what Conductor knows of it stays"
+  end
+
+  # Two package lists over SSH can take longer than the server's clock.
+  test "the login is proved before anything slow is asked" do
+    auditor = FakeAudit.new(:secure)
+    log = @log
+    auditor.define_singleton_method(:audit) { log << [ :conductor, "audit" ]; super() }
+    PrepareServer.new(@server, root_ssh: FakeSsh.new(:root, @log), deploy_ssh: FakeSsh.new(:deploy, @log), auditor: auditor, after: -> { }).call
+    assert_operator @log.index([ :deploy, "REACHED_OK" ]), :<, @log.index([ :conductor, "audit" ])
   end
 
   test "each finished step is reported as it happens" do
