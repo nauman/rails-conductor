@@ -33,6 +33,8 @@ class PublicPagesTest < ActionDispatch::IntegrationTest
 
     get pricing_path
     assert_select "[data-plan]", 3
+    assert_match "Storage is not included", response.body
+    assert_match "your own Cloudflare R2, Wasabi or Amazon S3 account, and pay that provider directly", response.body
     assert_select "[data-plan=starter]", text: /\$15.*2 servers.*3 people/m
     assert_select "[data-plan=business] a[href='/signup']"
     get pricing_path(interval: "year")
