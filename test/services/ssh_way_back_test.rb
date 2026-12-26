@@ -127,6 +127,7 @@ class SshWayBackTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       host = armed_host(dir)
       assert_match(/WantedBy=multi-user.target/, host.read(SshWayBack::UNIT_FILE))
+      assert_match(/^After=ufw.service ssh.service sshd.service fail2ban.service$/, host.read(SshWayBack::UNIT_FILE))
       assert_match(/systemctl enable #{SshWayBack::UNIT}/, host.read("calls"))
     end
     in_a_sandbox do |dir|
