@@ -598,6 +598,8 @@ class App < ApplicationRecord
             allow_blank: true
   validates :repository_url, format: { with: %r{\A(https://|git@)[\w.@:/~\-]+\z}, message: "must be an https:// or git@ URL" },
             allow_blank: true
+  # A form field that was emptied means the usual place, not a file with no name.
+  normalizes :dockerfile_path, with: ->(value) { value.to_s.strip.presence }
   validates :dockerfile_path, format: { with: %r{\A[\w.\-/]+\z}, message: "may contain only letters, digits, dot, dash, underscore and slash" },
             allow_blank: true
   validates :image_name, format: { with: %r{\A[a-z0-9][a-z0-9._\-/]*\z}, message: "may contain only lowercase letters, digits, dot, dash, underscore and slash" },
