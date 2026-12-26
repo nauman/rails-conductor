@@ -14,7 +14,7 @@ class DatabaseReplicatorTest < ActiveSupport::TestCase
     def error = nil
   end
 
-  Cred = Struct.new(:api_key, :api_secret, :account_id, :region, keyword_init: true)
+  Cred = Struct.new(:api_key, :api_secret, :account_id, :region, :jurisdiction, keyword_init: true)
 
   def cred = Cred.new(api_key: "AK", api_secret: "SK", account_id: "acc123", region: "auto")
 
