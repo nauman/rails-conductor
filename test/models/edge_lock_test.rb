@@ -21,6 +21,18 @@ class EdgeLockTest < ActiveSupport::TestCase
     end
   end
 
+  test "the lock of a server is another one than that of an app, and can be taken inside it" do
+    server = Server.new(id: @app.id, name: "box")
+    elsewhere do |ask|
+      EdgeLock.hold(@app) do
+        EdgeLock.hold_server(server) { nil }
+        assert_not ask.("pg_try_advisory_lock"), "the app's lock is still held"
+      end
+      ask.("pg_try_advisory_lock")
+      assert_equal :mine, EdgeLock.hold_server(server) { :mine }
+    end
+  end
+
   test "a held lock is refused at once, or waited for" do
     elsewhere do |ask|
       ask.("pg_try_advisory_lock")

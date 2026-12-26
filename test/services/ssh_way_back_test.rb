@@ -5,6 +5,8 @@ require "test_helper"
 class SshWayBackTest < ActiveSupport::TestCase
   SSH_FILE = SshWayBack::FILES.first
   DEFAULTS = "/etc/default/ufw".freeze
+  RUN = SshWayBack.new(token: "a" * 16)
+  OTHER_RUN = SshWayBack.new(token: "b" * 16)
 
   # A host in a directory: ufw keeps its state in a file, systemctl only records.
   class Host
@@ -17,6 +19,9 @@ class SshWayBackTest < ActiveSupport::TestCase
       tool "sudo", 'shift; exec "$@"'
       tool "id", "echo 0"
       tool "sleep", "exit 0"
+      tool "sync", "exit 0"
+      # A real lock where the system has no flock command: it stays on the shell's file.
+      tool "flock", %q(exec perl -e 'use Fcntl ":flock"; open(my $f, ">&=", $ARGV[-1]) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' -- "$@")
       tool "service", "exit 0"
       tool "systemctl", "exit 0"
       tool "systemd-run", 'while [ "$1" != /bin/sh ]; do shift; done; exec "$@"'
@@ -65,7 +70,7 @@ class SshWayBackTest < ActiveSupport::TestCase
   def armed_host(dir, **options)
     host = Host.new(dir, **options)
     yield host if block_given?
-    out, err, status = on(host, SshWayBack::ARM)
+    out, err, status = on(host, RUN.arm)
     assert_equal 0, status, err
     assert_includes out, "GUARD_OK"
     host
@@ -107,11 +112,11 @@ class SshWayBackTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       host = Host.new(dir)
       host.tool "systemctl", '[ "$1" != is-active ]'
-      out, err, status = on(host, SshWayBack::ARM)
+      out, err, status = on(host, RUN.arm)
       refute_equal 0, status
       refute_includes out, "GUARD_OK"
       assert_match(/could not start its own way back/, err)
-      refute_equal 0, on(host, SshWayBack.guard("true")).last
+      refute_equal 0, on(host, RUN.guard("true")).last
     end
   end
 
@@ -120,7 +125,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       host = armed_host(dir)
       undo = host.read("#{host.state}/undo.sh")
       host.harden!
-      out, err, status = on(host, SshWayBack::REACHED)
+      out, err, status = on(host, RUN.reached)
       assert_equal 0, status, err
       assert_includes out, "REACHED_OK"
       run_shell(undo, env: host.env)
@@ -132,30 +137,108 @@ class SshWayBackTest < ActiveSupport::TestCase
   test "after the time is up nothing more is hardened, and a late login is not a success" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
-      assert_equal 0, on(host, SshWayBack.guard("true")).last
+      assert_equal 0, on(host, RUN.guard("true")).last
       host.time_is_up!
       restore(host)
-      _, err, status = on(host, SshWayBack.guard("touch #{dir}/hardened"))
+      _, err, status = on(host, RUN.guard("touch #{dir}/hardened"))
       refute_equal 0, status
       assert_match(/nothing more was changed/, err)
       refute host.exist?("hardened")
 
-      out, err, status = on(host, SshWayBack::REACHED)
+      out, err, status = on(host, RUN.reached)
       refute_equal 0, status
       refute_includes out, "REACHED_OK"
       assert_match(/undid the changes/, err)
     end
   end
 
-  test "a second run keeps the first run's copies" do
+  test "a second run is refused until the first one was reached or undone" do
     in_a_sandbox do |dir|
       host = armed_host(dir) { |h| h.write(SSH_FILE, "Port 2222\n") }
       host.harden!
-      on(host, SshWayBack::ARM)
-      host.time_is_up!
+      host.write("calls", "")
+      %w[armed firing].each do |state|
+        out, err, status = on(host, OTHER_RUN.arm)
+        refute_equal 0, status
+        refute_includes out, "GUARD_OK"
+        assert_match(/under way or did not finish/, err)
+        assert_match(/systemctl start --no-block #{SshWayBack::UNIT}/, host.read("calls"), "a clock that was never started is")
+        FileUtils.mv(host.path("#{host.state}/armed"), host.path("#{host.state}/firing")) if state == "armed"
+      end
       restore(host)
       assert_equal "Port 2222\n", host.read(SSH_FILE)
       refute host.firewall_on?
+      assert_includes on(host, OTHER_RUN.arm).first, "GUARD_OK"
+    end
+  end
+
+  # It was sent before the server went back, and arrives when a newer run has its clock.
+  test "a late step of an older run changes nothing, and its late login does not stop the newer run's clock" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.time_is_up!
+      restore(host)
+      assert_includes on(host, OTHER_RUN.arm).first, "GUARD_OK"
+
+      _, err, status = on(host, RUN.guard("touch #{dir}/hardened"))
+      refute_equal 0, status
+      assert_match(/nothing more was changed/, err)
+      refute host.exist?("hardened")
+      refute_equal 0, on(host, RUN.reached).last
+      assert host.exist?("#{host.state}/armed")
+
+      assert_equal 0, on(host, OTHER_RUN.guard("touch #{dir}/hardened")).last
+      assert_includes on(host, OTHER_RUN.reached).first, "REACHED_OK"
+    end
+  end
+
+  # Whoever holds the lock is arming, changing or tidying up.
+  test "nothing starts while something else is at work, and what a change leaves running does not keep the lock" do
+    in_a_sandbox do |dir|
+      host = Host.new(dir)
+      File.open(host.path(SshWayBack::LOCK), "w") do |file|
+        file.flock(File::LOCK_EX)
+        out, err, status = on(host, RUN.arm)
+        refute_equal 0, status
+        refute_includes out, "GUARD_OK"
+        assert_match(/still at work/, err)
+        refute host.exist?(host.state)
+      end
+
+      assert_equal 0, on(host, RUN.arm).last
+      File.open(host.path(SshWayBack::LOCK), "w") do |file|
+        file.flock(File::LOCK_EX)
+        refute_equal 0, on(host, RUN.guard("touch #{dir}/hardened")).last
+        refute host.exist?("hardened")
+        host.time_is_up!
+        refute_equal 0, restore(host).last, "it does not tidy up under somebody else's hands"
+        refute host.firewall_on?
+        assert host.exist?("#{host.state}/firing")
+      end
+      assert_equal 0, restore(host).last
+
+      assert_equal 0, on(host, RUN.arm).last
+      begin
+        assert_equal 0, on(host, RUN.guard("/bin/sleep 20 >/dev/null 2>&1 & echo $! > #{dir}/left")).last
+        assert_includes on(host, RUN.reached).first, "REACHED_OK"
+      ensure
+        Process.kill(:KILL, host.read("left").to_i)
+      end
+    end
+  end
+
+  test "an attempt that was cut off before its clock started is nobody's" do
+    in_a_sandbox do |dir|
+      host = Host.new(dir)
+      script = host.script(RUN.arm)
+      run_shell(script.sub("mv armed.new armed", "exit 9"), env: host.env)
+      assert host.exist?("#{host.state}/saved")
+      host.write(SSH_FILE, "Port 2222\n")
+      assert_includes on(host, OTHER_RUN.arm).first, "GUARD_OK"
+      host.harden!
+      host.time_is_up!
+      restore(host)
+      assert_equal "Port 2222\n", host.read(SSH_FILE)
     end
   end
 
@@ -174,7 +257,7 @@ class SshWayBackTest < ActiveSupport::TestCase
     in_a_sandbox do |dir|
       host = Host.new(dir)
       host.tool "ufw", "exit 1"
-      _, err, status = on(host, SshWayBack::ARM)
+      _, err, status = on(host, RUN.arm)
       refute_equal 0, status
       assert_match(/could not read the firewall/, err)
     end
@@ -205,11 +288,11 @@ class SshWayBackTest < ActiveSupport::TestCase
       works = host.read("bin/systemctl")
       # Neither a failed reload nor a clock that is not running leaves one to go on from.
       host.tool "systemctl", '[ "$1" != is-active ] && [ "$1" != daemon-reload ]'
-      refute_equal 0, on(host, SshWayBack::ARM).last
+      refute_equal 0, on(host, RUN.arm).last
 
       host.write(SSH_FILE, "Port 2222\n")
       host.write("bin/systemctl", works)
-      on(host, SshWayBack::ARM)
+      on(host, RUN.arm)
       host.harden!
       host.time_is_up!
       restore(host)
@@ -231,14 +314,6 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
-  # systemd counts the end by a plain stop as success, and the older run would go on.
-  test "a new run kills what an older one is still changing" do
-    in_a_sandbox do |dir|
-      calls = armed_host(dir).read("calls").lines.map(&:strip)
-      assert_operator calls.index("systemctl kill --signal=KILL #{SshWayBack::CHANGE_UNIT}"), :<, calls.index("ufw status")
-    end
-  end
-
   test "a restore cut off while it was tidying up does not stand in the way of the next run" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
@@ -249,7 +324,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       assert host.exist?(SshWayBack::UNIT_FILE)
       assert_match(%r{ConditionPathExists=.*/conductor-prepare/undo.sh}, host.read(SshWayBack::UNIT_FILE))
 
-      assert_includes on(host, SshWayBack::ARM).first, "GUARD_OK"
+      assert_includes on(host, RUN.arm).first, "GUARD_OK"
     end
   end
 
@@ -263,26 +338,11 @@ class SshWayBackTest < ActiveSupport::TestCase
     end
   end
 
-  # The clock runs out while a second run is looking whether there is one.
-  test "a second run never takes the hardened files for the ones to go back to" do
-    in_a_sandbox do |dir|
-      host = armed_host(dir) { |h| h.write(SSH_FILE, "Port 2222\n") }
-      host.harden!
-      host.tool "mkdir", "/bin/mkdir \"$@\"; [ ! -e #{host.path(host.state)}/armed ] || mv #{host.path(host.state)}/armed #{host.path(host.state)}/firing"
-      out, err, status = on(host, SshWayBack::ARM)
-      refute_equal 0, status
-      refute_includes out, "GUARD_OK"
-      assert_match(/still undoing an earlier run/, err)
-      restore(host)
-      assert_equal "Port 2222\n", host.read(SSH_FILE)
-    end
-  end
-
   test "a guarded change runs as root in its own unit, keeps quotes, and reports how it ended" do
     in_a_sandbox do |dir|
       host = armed_host(dir)
       host.tool "sudo", "exit 9" # never needed inside
-      out, _, status = run_shell(host.script(SshWayBack.guard(%(set -e\nsudo printf '%s|%s' "it's" "$SSH_CLIENT"\n(exit 7)))), env: host.env.merge("SSH_CLIENT" => "192.0.2.9 1 22"))
+      out, _, status = run_shell(host.script(RUN.guard(%(set -e\nsudo printf '%s|%s' "it's" "$SSH_CLIENT"\n(exit 7)))), env: host.env.merge("SSH_CLIENT" => "192.0.2.9 1 22"))
       assert_equal "it's|192.0.2.9 1 22", out
       assert_equal 7, status
       assert_match(/systemd-run .*--unit=#{SshWayBack::CHANGE_UNIT}/, host.read("calls"))
@@ -299,7 +359,7 @@ class SshWayBackTest < ActiveSupport::TestCase
     assert_no_match(/apt-get/, wrapped.sole)
 
     assert_no_match(/conductor-prepare/, HardenServer.new(server).firewall_script)
-    guarded = HardenServer.new(server, guard: SshWayBack.method(:guard)).firewall_script
+    guarded = HardenServer.new(server, guard: RUN.method(:guard)).firewall_script
     assert_equal 0, run_shell("sh -n <<'X'\n#{guarded}\nX").last
   end
 end

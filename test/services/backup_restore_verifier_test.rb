@@ -17,7 +17,8 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
       @commands = []
     end
 
-    def execute_with_status(cmd)
+    def execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       key = @responses.keys.select { |k| cmd.include?(k.to_s) }.max_by { |k| k.to_s.length }
       value = key ? @responses[key] : ""
@@ -142,7 +143,8 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     _, ssh = verify(healthy_responses)
     cp = ssh.commands.find { |c| c.include?("aws s3 cp") }
 
-    assert_match "AWS_ACCESS_KEY_ID=AK", cp
+    assert_no_match(/AK/, cp)
+    assert_match(/\AAK\n/, ssh.instance_variable_get(:@inputs).sole)
     assert_match "s3://mybucket/mybucket_20260803_030000.sql.gz", cp
     assert_match "acct1.r2.cloudflarestorage.com", cp
   end
@@ -248,6 +250,13 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
 
     assert_equal "verified", result.status
     assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d earlier ") }
+  end
+
+  test "a dump from before that with only the cache in it is no backup" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, = verify(healthy_responses.merge("pg_database" => "shop_production_cache", "psql -U postgres -d postgres -tAc" => "0"))
+
+    assert_equal "failed", result.status
   end
 
   test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do

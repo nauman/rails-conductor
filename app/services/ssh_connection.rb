@@ -84,7 +84,9 @@ class SshConnection
     end
   end
 
-  def execute_with_status(command)
+  # input: sent to the command's standard input, for what must not be seen in the server's
+  # process list.
+  def execute_with_status(command, input: nil)
     @error = nil
     @output = nil
 
@@ -104,6 +106,10 @@ class SshConnection
         ch.exec(command) do |ch2, success|
           raise "Could not execute command on remote" unless success
 
+          unless input.nil?
+            ch2.send_data(input)
+            ch2.eof!
+          end
           # utf8 at the point of accumulation — once a binary chunk lands in
           # the buffer the whole buffer is binary, and the error surfaces later.
           ch2.on_data { |_channel, data| stdout << self.class.utf8(data) }

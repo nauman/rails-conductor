@@ -79,6 +79,8 @@ class BackupsController < ApplicationController
   end
 
   def run
+    return redirect_to @backup, alert: Backup::RESTORING if @backup.being_restored?
+
     run = @backup.record_dispatch!(trigger: "manual")
     BackupJob.perform_later(@backup.id, run.id)
     redirect_to @backup, notice: "Backup started. Check back for status."

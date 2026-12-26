@@ -64,6 +64,9 @@ class AppDeployerTest < ActiveSupport::TestCase
           deployer.app.update!(dockerfile_path: path)
           assert_equal found, !!deployer.send(:build_image), path.inspect
         end
+        FileUtils.touch("#{dir}/app/Dockerfile")
+        deployer.app.update_columns(dockerfile_path: "") # as an emptied form field used to be stored
+        assert deployer.send(:build_image)
       end
     end
   end

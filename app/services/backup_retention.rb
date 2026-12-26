@@ -52,7 +52,7 @@ class BackupRetention
   # `s3api list-objects-v2` rather than `s3 ls`, because it gives an ISO
   # timestamp per key instead of a locale-shaped date column to re-parse.
   def list
-    res = @ssh.execute_with_status(list_command)
+    res = storage.run(*LIST, "--bucket", backup.bucket_name, "--prefix", prefix)
     unless res[:success]
       @error = "could not list #{prefix}: #{res[:stderr].presence || res[:output]}"
       return nil
@@ -71,33 +71,9 @@ class BackupRetention
     end
   end
 
-  def list_command
-    with_env([
-      "aws", "s3api", "list-objects-v2",
-      "--bucket", esc(backup.bucket_name),
-      "--prefix", esc(prefix),
-      "--query", esc("Contents[].[Key,LastModified]"),
-      "--output", "text"
-    ])
-  end
+  def delete(key) = storage.run("s3", "rm", "s3://#{backup.bucket_name}/#{key}")
 
-  def delete(key)
-    @ssh.execute_with_status(with_env([
-      "aws", "s3", "rm", esc("s3://#{backup.bucket_name}/#{key}")
-    ]))
-  end
+  LIST = [ "s3api", "list-objects-v2", "--query", "Contents[].[Key,LastModified]", "--output", "text" ].freeze
 
-  def with_env(cmd)
-    vendor = BackupVendors[backup.provider]
-    cred = backup.credential
-    env = [
-      "AWS_ACCESS_KEY_ID=#{esc(cred.api_key)}",
-      "AWS_SECRET_ACCESS_KEY=#{esc(cred.api_secret)}",
-      "AWS_DEFAULT_REGION=#{esc(vendor.region(cred))}"
-    ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-    "#{env.join(' ')} #{cmd.join(' ')}"
-  end
-
-  def esc(value) = Shellwords.escape(value.to_s)
+  def storage = @storage ||= StorageCommand.new(@ssh, BackupVendors[backup.provider], backup.credential)
 end

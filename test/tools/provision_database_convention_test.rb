@@ -57,6 +57,7 @@ class ProvisionDatabaseConventionTest < ActiveSupport::TestCase
     assert result.success?, result.error
     assert_equal @cluster, @app.databases.sole.database_cluster
     assert_includes result.value[:env_set], "DATABASE_URL"
+    assert_no_match(%r{postgres://}, result.value.to_json, "the app has its URL; a conversation keeps what it saw")
   end
 
   test "app_id alone on a server with no cluster starts one, and no answer carries a password" do

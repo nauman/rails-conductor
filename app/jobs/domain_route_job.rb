@@ -15,6 +15,9 @@ class DomainRouteJob < ApplicationJob
     return unless result.busy?
     return self.class.set(wait: RETRY_IN).perform_later(app_id, tries + 1) if tries < MAX_TRIES
 
+    # A deploy that went through has routed it meanwhile.
+    return unless app.route_status == "pending"
+
     app.record_route(status: "failed", detail: "A deploy was still running after an hour. Save the domain again when it is over.")
   end
 end

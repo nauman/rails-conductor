@@ -167,7 +167,7 @@ class AppLogsTool
       ALL=$OWN
       OTHERS=$(docker ps --format '{{.Names}}' --filter label=#{DEPLOYED})
       [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' --filter label=service=#{esc(slug)} | grep -vxF "$OTHERS")
-      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{esc(slug)}[-_]' | grep -vxF "$OTHERS" | grep -vE '#{names_of_others(app)}')
+      [ -z "$ALL" ] && ALL=$(docker ps --format '{{.Names}}' | grep -E '^#{slug.gsub(".", "[.]")}[-_]' | grep -vxF "$OTHERS" | grep -vE '#{names_of_others(app)}')
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       # A container kamal replaced during a failed or superseded boot can still be
       # RUNNING, and tailing one is reading a release nobody is served. Drop them
@@ -175,7 +175,7 @@ class AppLogsTool
       ALL=$(printf '%s\n' "$ALL" | grep -v '_replaced_' || true)
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       #{selection_for(slug, wanted)}
-      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | head -1)' if wanted.nil?}
+      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | head -1)' if [ nil, "web" ].include?(wanted)}
       [ -z "$C" ] && { echo #{NO_MATCH}; echo "$ALL"; exit 0; }
       echo "$C"
       echo #{CONTAINERS}
