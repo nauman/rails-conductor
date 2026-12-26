@@ -6,6 +6,7 @@ class Organization < ApplicationRecord
   has_many :servers, dependent: :nullify
   has_many :apps, dependent: :nullify
   has_many :database_clusters, dependent: :destroy
+  has_many :backup_restores, dependent: :delete_all
   has_many :databases, dependent: :destroy
   has_many :cron_jobs, dependent: :destroy
   has_many :credentials, dependent: :nullify

@@ -124,7 +124,7 @@ class DatabaseBackup
     ssh.execute("rm -f #{local_path}") if uploads_to_object_store?
     leftover = nil
 
-    run.complete!(size_bytes: size_bytes, object_key: filename)
+    run.complete!(size_bytes: size_bytes, object_key: filename, bucket_name: backup.bucket_name)
     backup.mark_completed!(size_bytes: size_bytes)
 
     # Enforce the retention window AFTER the new object is confirmed in the

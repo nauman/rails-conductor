@@ -3,8 +3,8 @@ require "shellwords"
 # Replicates a Postgres database from a source server to a target server by
 # staging through S3-compatible object storage (R2 by default) — the same path
 # Conductor already uses for backups. On the SOURCE: `pg_dump | gzip` → upload.
-# On the TARGET: download → `gunzip | psql`. Mirrors DatabaseBackup /
-# DatabaseRestore command-building, reusing the BackupVendors registry for the
+# On the TARGET: download → `gunzip | psql`. Mirrors DatabaseBackup's
+# command-building, reusing the BackupVendors registry for the
 # endpoint/region. Used by the app-transfer pipeline (spec 26, Part 3) to move a
 # database's data as part of a cold cut-over.
 #
