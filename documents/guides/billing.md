@@ -69,3 +69,20 @@ paying.
 - Two live subscriptions for one customer are logged as `[billing] … two live subscriptions`. Refund
   and cancel one in Stripe.
 - Suspending an organization in Conductor does not stop Stripe from charging it. Cancel there too.
+
+## The public pages
+
+| Page | Shown when |
+|---|---|
+| `/pricing` | billing is on |
+| `/terms`, `/privacy` | `LEGAL_NAME`, `LEGAL_ADDRESS`, `LEGAL_LAW` and `SUPPORT_EMAIL` are all set |
+
+Until then an admin can open `/terms` and `/privacy` as a draft that shows what is missing. **Both are
+drafts. Have a lawyer in your country check them before you set the last value.** They live in
+`app/views/pages`. `SIGNUP_TERMS_URL` replaces `/terms` at sign-up if you keep your terms elsewhere.
+
+## When a customer leaves
+
+An owner can download everything except the values of secrets, and delete the organization, under
+**Organizations**. A subscription has to be cancelled first. Deleting removes Conductor's rows only:
+servers, apps and buckets are not touched. Stripe keeps its own records of the customer.

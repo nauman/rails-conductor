@@ -64,7 +64,7 @@ class ConductorAppTool
         timeout:           { type: "integer", description: "private_http: seconds to wait (default 12, max 15)" },
         name:              { type: "string",  description: "create: app name" },
         repository_url:    { type: "string",  description: "create/update: git repository URL" },
-        app_root:          { type: "string",  description: "create/update: MONOREPO ONLY — relative path from the repository root to the Rails app (e.g. alfaaz-rails). Git still clones the repository; Kamal and config/deploy.yml, .kamal/secrets, config/master.key and db/seeds.rb are read from here. Omit/blank when the app is the repository root." },
+        app_root:          { type: "string",  description: "create/update: MONOREPO ONLY — relative path from the repository root to the Rails app (e.g. apps/web). Git still clones the repository; Kamal and config/deploy.yml, .kamal/secrets, config/master.key and db/seeds.rb are read from here. Omit/blank when the app is the repository root." },
         deploy_method:     { type: "string",  enum: %w[docker native kamal], description: "create (docker|native) / update (docker|native|kamal)" },
         app_type:          { type: "string",  enum: AppType::KEYS, description: "create/update: what the app is. On create it sets fitting defaults (health check path, migrations). Use node for Node.js and Next.js. Default rails" },
         health_check_path: { type: "string",  description: "create/update: path that answers 200 when the app is up. Default /up for rails, / for the others" },

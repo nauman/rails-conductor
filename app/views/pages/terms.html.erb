@@ -1,0 +1,53 @@
+<% content_for :title, "Terms of service · Conductor" %>
+<%# DRAFT for a lawyer to check. It states what the software does today, and no promise it cannot keep. %>
+<%= render layout: "pages/legal", locals: { title: "Terms of service" } do %>
+  <p>These terms are between you and <%= Site.legal("LEGAL_NAME") %>, <%= Site.legal("LEGAL_ADDRESS") %> (“we”). By creating an account you accept them. If you do so for a company, you confirm that you may.</p>
+
+  <h2>What Conductor does</h2>
+  <p>Conductor connects to servers you name, over SSH, and does what you or the people and agents you let in ask for: deploying apps, setting up databases, routing domains and making backups. Your apps and data run on your servers and storage. We do not host them.</p>
+
+  <h2>Your account</h2>
+  <ul>
+    <li>Give an email address you control, and keep it and your access tokens safe. What is done through your account counts as done by you.</li>
+    <li>Only add servers, domains, repositories and storage that are yours or that you are allowed to manage.</li>
+    <li>You are responsible for your apps, their data, and following the law that applies to them.</li>
+  </ul>
+
+  <h2>What is not allowed</h2>
+  <ul>
+    <li>Reaching or trying to reach systems or accounts that are not yours.</li>
+    <li>Using Conductor to attack, spam, defraud, or spread malware or unlawful content.</li>
+    <li>Working around limits, or making many accounts to do so.</li>
+  </ul>
+  <p>We may suspend an account that does this, or that puts the service or other people at risk. Where we can, we tell you why.</p>
+
+  <% if Billing.enabled? %>
+    <h2>Paying</h2>
+    <ul>
+      <li>Prices and what each plan covers are on the <%= link_to "pricing page", pricing_path, class: "underline" %>. Tax may be added.</li>
+      <li>The trial lasts <%= Plan.trial_days.in_days.to_i %> days and does not turn into a paid plan by itself.</li>
+      <li>A plan is paid in advance and renews each month or year until you cancel. You can cancel at any time on the billing page, and it then runs until the end of what you paid for.</li>
+      <li>Except where the law gives you a right to it, we do not refund time already paid for.</li>
+      <li>If a payment fails, everything works for <%= Plan.grace_days.in_days.to_i %> more days. After that, or when a plan or trial ends, you can no longer deploy or add servers and apps. Scheduled backups stop <%= Plan.backup_days_after.in_days.to_i %> days later. We do not touch the apps on your servers.</li>
+      <li>If we raise a price, we tell you by email at least 30 days before it applies to you.</li>
+    </ul>
+  <% end %>
+
+  <h2>Backups</h2>
+  <p>Conductor makes the backups you set up and can test that they restore. It can fail, for example when a server or storage service does not answer. Check that your backups work, and keep a copy of anything you cannot lose.</p>
+
+  <h2>Changes and interruptions</h2>
+  <p>We work on Conductor all the time, and it may change or be unavailable. We do not promise a level of availability. Your apps do not depend on Conductor to keep running.</p>
+
+  <h2>Leaving</h2>
+  <p>You can export your settings and delete your organization at any time. Deleting removes it from Conductor. It does not change your servers, so also remove Conductor's SSH key from them.</p>
+
+  <h2>Responsibility</h2>
+  <p>As far as the law allows, Conductor is provided as it is, we are not liable for indirect loss or for lost data, profit or business, and our total liability is limited to what you paid us in the 12 months before the event. Nothing here takes away rights that the law says cannot be excluded, including consumer rights.</p>
+
+  <h2>Changes to these terms</h2>
+  <p>If we change something important, we tell you by email at least 30 days before. If you do not agree, you can leave before then.</p>
+
+  <h2>Law and contact</h2>
+  <p>The law of <%= Site.legal("LEGAL_LAW") %> applies. Questions: <%= Site.legal("SUPPORT_EMAIL") %>.</p>
+<% end %>

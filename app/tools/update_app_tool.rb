@@ -16,7 +16,7 @@ class UpdateAppTool
         deploy_method:  { type: 'string',  description: 'One of: docker, native, kamal' },
         repository_url: { type: 'string',  description: 'Git repository URL' },
         branch:         { type: 'string',  description: 'Deploy branch' },
-        app_root:       { type: 'string',  description: 'Monorepo only: path from the repository root to the Rails app (e.g. alfaaz-rails). Blank means the app IS the repo root.' },
+        app_root:       { type: 'string',  description: 'Monorepo only: path from the repository root to the Rails app (e.g. apps/web). Blank means the app IS the repo root.' },
         domain:         { type: 'string',  description: "Public domain. On a server with kamal-proxy, a running docker app is reachable there over HTTPS shortly after; send the same domain again to retry. `route` in the answer, and app_detail, say how it went." },
         port:           { type: 'integer', description: 'App port' },
         notes:          { type: 'string',  description: 'Free-form deploy notes (surfaced in fleet_status + API)' },

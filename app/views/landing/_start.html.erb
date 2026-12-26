@@ -1,0 +1,10 @@
+<%# The first step this instance offers a stranger. %>
+<% style = "rounded-md bg-primary #{padding} py-2.5 text-sm font-medium text-white hover:bg-primary-strong" %>
+<% if SignupMode.open? %>
+  <%= link_to Billing.enabled? ? "Start a #{Plan.trial_days.in_days.to_i}-day trial" : "Create an account", signup_path, class: style %>
+<% else %>
+  <%= link_to "Sign in", user_sign_in_path, class: style %>
+<% end %>
+<% if Billing.enabled? %>
+  <%= link_to "See pricing", pricing_path, class: "rounded-md border border-border-strong bg-surface #{padding} py-2.5 text-sm font-medium text-body hover:bg-fill" %>
+<% end %>

@@ -107,3 +107,16 @@
  * See app/assets/tailwind/rapid_rails_ui/dialog.css for details.
  */
 @import './rapid_rails_ui/dialog.css';
+
+/* Form fields. Preflight strips their border and padding, and the views only name a border
+   colour, so without this a field on a white card cannot be seen. Utilities still win. */
+@layer base {
+  input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="submit"], [type="button"], [type="hidden"], [type="color"])),
+  select,
+  textarea {
+    border-width: 1px;
+    border-color: var(--color-border-strong);
+    background-color: var(--color-surface);
+    padding: 0.5rem 0.75rem;
+  }
+}

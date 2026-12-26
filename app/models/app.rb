@@ -648,16 +648,16 @@ class App < ApplicationRecord
   # Stricter than dockerfile_path on purpose. This value is both joined onto the
   # workspace path AND used as a shell `cd` target, so a `..` segment would walk
   # the deploy out of the checkout and run Kamal against whatever it landed in.
-  # A dot is fine inside a segment (`alfaaz-rails.v2`); a segment that IS `.` or
+  # A dot is fine inside a segment (`apps/web.v2`); a segment that IS `.` or
   # `..` is refused.
   validates :app_root, format: {
               with: %r{\A[\w\-.]+(?:/[\w\-.]+)*\z},
-              message: "must be a relative path such as alfaaz-rails, with no leading or trailing slash"
+              message: "must be a relative path such as apps/web, with no leading or trailing slash"
             }, allow_blank: true
   validate :app_root_is_not_traversal
 
-  # Trim whitespace and strip surrounding slashes before validating, so "/alfaaz-rails/"
-  # and "alfaaz-rails" are the same stored value rather than one valid and one not.
+  # Trim whitespace and strip surrounding slashes before validating, so "/apps/web/"
+  # and "apps/web" are the same stored value rather than one valid and one not.
   normalizes :app_root, with: ->(value) { value.to_s.strip.gsub(%r{\A/+|/+\z}, "").presence }
   # What people paste is often a whole address.
   normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").sub(/:(80|443)\z/, "").delete_suffix(".").presence }

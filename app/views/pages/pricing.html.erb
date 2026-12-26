@@ -1,0 +1,41 @@
+<% content_for :title, "Pricing · Conductor" %>
+<% content_for :description, "What Conductor costs: plans by number of servers, every feature in every plan." %>
+<section class="mx-auto max-w-5xl px-4 py-16">
+  <div class="text-center">
+    <h1 class="font-display text-4xl text-ink tracking-display">Pay for servers, not for features</h1>
+    <p class="mx-auto mt-3 max-w-xl text-body">Every plan has everything Conductor does. Your apps, databases and backups stay on servers and storage you own.</p>
+    <div class="mt-8"><%= render "billing/interval", interval: @interval %></div>
+  </div>
+  <div class="mt-8">
+    <%= render "billing/plans", interval: @interval, action: lambda { |plan|
+          if user_signed_in?
+            rui_button("Go to billing", url: billing_path(interval: @interval), color: :primary)
+          elsif SignupMode.open?
+            rui_button("Start a #{Plan.trial_days.in_days.to_i}-day trial", url: signup_path, color: plan == Plan.trial ? :primary : :slate)
+          elsif Site.support_email
+            rui_button("Ask for access", url: "mailto:#{Site.support_email}?subject=#{ERB::Util.url_encode("Conductor #{plan.name}")}", color: :primary)
+          end
+        } %>
+  </div>
+  <p class="mx-auto mt-8 max-w-2xl text-center text-body">
+    <strong class="font-semibold text-ink">The price is for Conductor only. Storage is not included.</strong>
+    For backups you connect your own Cloudflare R2, Wasabi or Amazon S3 account, and pay that provider directly.
+  </p>
+  <p class="mt-4 text-center text-sm text-muted">Prices in <%= Plan.currency.upcase %>. Tax may be added at checkout.</p>
+
+  <dl class="mx-auto mt-16 grid max-w-4xl gap-x-10 gap-y-8 text-sm sm:grid-cols-2">
+    <% [
+      [ "What does the trial cost?", "Nothing. You get #{Plan.trial_days.in_days.to_i} days with the limits of #{Plan.trial.name}. We check a card at sign-up and do not charge it. After the trial you choose a plan, or you pay nothing." ],
+      [ "What else do I pay for?", "Your servers and your backup storage, straight to the companies you rent them from. We do not resell either and take no share." ],
+      [ "Can I cancel?", "At any time, on the billing page. It works until the end of what you paid for." ],
+      [ "What happens to my apps if I stop?", "They keep running. They are on your servers, and Conductor is not in the way of their traffic. You can no longer deploy through Conductor. Scheduled backups go on for #{Plan.backup_days_after.in_days.to_i} days, and we email you before they stop." ],
+      [ "Can I run Conductor myself?", "Yes, without paying. The source is available and you can run it for your own servers." ],
+      [ "Which apps does it run?", "Rails, Node.js and Next.js, and anything else with a Dockerfile, on Linux servers you reach over SSH." ]
+    ].each do |question, answer| %>
+      <div>
+        <dt class="font-semibold text-ink"><%= question %></dt>
+        <dd class="mt-1.5 text-body"><%= answer %></dd>
+      </div>
+    <% end %>
+  </dl>
+</section>
