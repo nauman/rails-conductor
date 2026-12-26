@@ -986,7 +986,7 @@ class AppDeployer
     end
     domains.compact_blank.uniq.each do |domain|
       log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream, **checks)
+      result = edge.publish(domain: domain, upstream: upstream, **checks) { |route| DomainRoute.may_take?(app, route, ssh: ssh) }
       note "Edge published (#{result[:service] || result[:route_id]})"
     end
     DomainRoute.deployed!(app)
