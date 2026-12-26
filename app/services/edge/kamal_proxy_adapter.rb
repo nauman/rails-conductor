@@ -84,7 +84,7 @@ class Edge
       raise Error, "could not read the current routes from kamal-proxy" unless res[:success]
 
       res[:output].to_s.gsub(/\e\[[0-9;]*m/, "").lines.filter_map do |line|
-        next if line.match?(/\bService\b/i) && line.match?(/\bTarget\b/i) # header
+        next if line.match?(/\A\s*Service\s+Host\s/) # header
 
         # Newer versions have a Path column between the host and the target.
         service, hosts, *rest = line.strip.split(/\s+/)
@@ -135,11 +135,18 @@ class Edge
     end
 
     # a.b.example.com and a-b.example.com give the same key, and so do *.example.com and
-    # example.com. A key that serves another hostname would be taken from it.
+    # example.com. So only one of each pair gets the plain key: two apps that publish at
+    # the same moment do not see each other. And a key that serves another hostname, from
+    # before that or from somebody else, would be taken from it.
     def derived_service(domain, current)
       key = domain.gsub(/[^a-z0-9]+/, "-").gsub(/\A-+|-+\z/, "")
-      taken = current.any? { |route| route.service == key && !route.hosts.include?(domain) }
-      taken ? "#{key}-#{Digest::SHA256.hexdigest(domain).first(8)}" : key
+      plain = domain.match?(/\A[a-z0-9.]+\z/) && current.none? { |route| route.service == key }
+      return key if plain
+
+      key = "#{key}-#{Digest::SHA256.hexdigest(domain).first(8)}"
+      return key if current.none? { |route| route.service == key }
+
+      raise NotAllowed, "#{domain} needs the service name #{key}, which #{TAKEN}, so it was left as it is."
     end
 
     def esc(str) = Shellwords.escape(str.to_s)

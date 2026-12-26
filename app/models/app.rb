@@ -683,9 +683,19 @@ class App < ApplicationRecord
   # Not through a save: what a server answered must be recorded even for an app whose
   # other settings no longer validate.
   def record_route(status:, detail: nil, **values)
-    update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
+    now = Time.current
+    # An answer about one domain is not written onto another that was saved meanwhile.
+    values = { route_status: status, route_detail: detail, route_checked_at: now, **values }
+    return unless while_domain_is(domain).update_all(values) == 1
+
+    values.each { |name, value| self[name] = value }
+    clear_attribute_changes(values.keys)
     broadcast_route
   end
+
+  # As it is stored: a condition on the attribute itself would be tidied up first, and not
+  # find an older record.
+  def while_domain_is(name) = App.where(id: id).where("domain IS NOT DISTINCT FROM ?", name)
 
   def broadcast_route
     broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
@@ -700,8 +710,8 @@ class App < ApplicationRecord
 
   # Every hostname that has, or may have, a route to this app. It is more than one while
   # an older one waits to be taken away. A comma cannot be part of a hostname.
-  def routed_domains = routed_domain.to_s.split(",")
-  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.uniq.join(",").presence
+  def routed_domains = routed_domain.to_s.downcase.split(",")
+  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.map(&:downcase).uniq.join(",").presence
 
   def remember_routed_domain
     self.routed_domain = self.class.routed_domain_list(routed_domains, domain_in_database)
