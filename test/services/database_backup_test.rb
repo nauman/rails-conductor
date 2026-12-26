@@ -155,5 +155,4 @@ class DatabaseBackupTest < ActiveSupport::TestCase
     url = DatabaseBackup.new(b).send(:resolve_database_url, fake_ssh)
     assert_equal "postgres://u:p@conductor-postgres:5432/appdb", url
   end
-
 end
