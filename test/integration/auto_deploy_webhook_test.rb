@@ -41,6 +41,12 @@ class AutoDeployWebhookTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
+  test "a push does not redeploy an app that runs a published image" do
+    @app_rec.update!(deploy_method: "docker", source_image: "shop:1")
+    assert_no_difference(-> { @app_rec.deployments.count }) { post_push(@app_rec) }
+    assert_response :ok
+  end
+
   test "a push to a non-deploy branch is ignored" do
     assert_no_difference -> { @app_rec.deployments.count } do
       post_push(@app_rec, ref: "refs/heads/feature-x")

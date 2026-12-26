@@ -35,6 +35,9 @@ class AppDeployer
     run_seeds_if_requested republish_edge_route cleanup
   ].freeze
 
+  # What a published image has no use for; `pull_image` takes their place.
+  FROM_A_REPOSITORY = %i[prepare_repository_access clone_or_pull_repo build_image].freeze
+
   def deploy!
     deployment.start!
     log "Starting deployment for #{app.name}"
@@ -44,6 +47,7 @@ class AppDeployer
     end
 
     steps = zero_downtime_cutover? ? ZERO_DOWNTIME_STEPS : STOP_FIRST_STEPS
+    steps = steps.flat_map { |step| FROM_A_REPOSITORY.include?(step) ? (step == :build_image ? [ :pull_image ] : []) : [ step ] } if app.source_image.present?
     log(zero_downtime_cutover? ? "Cutover: candidate → health → swap → drain (no downtime)"
                                : "Cutover: stop-first (this app's shape cannot avoid a brief outage)")
 
@@ -128,6 +132,30 @@ class AppDeployer
     end
   end
 
+  # For a command that can take many minutes: its output reaches the log while it runs.
+  # In batches, because each line appended rewrites the whole stored log.
+  STREAM_EVERY = 3 # seconds
+
+  def run_streamed(command)
+    log "> #{command}"
+    pending = +""
+    flushed_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = ssh.execute_stream(command) do |_stream, data|
+      pending << data
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      next if now - flushed_at < STREAM_EVERY || !pending.include?("\n")
+
+      whole, _, pending = pending.rpartition("\n")
+      log whole
+      flushed_at = now
+    end
+    log pending.chomp if pending.present?
+    return true if result && result[:success]
+
+    log "FAILED (#{result ? "exit #{result[:exit_code]}" : ssh.error})"
+    false
+  end
+
   def fail_with(message)
     @error = message
     deployment.fail!(message)
@@ -196,14 +224,29 @@ class AppDeployer
     # Deploy the exact commit recorded on the deployment when one was given (e.g.
     # a webhook's `after` sha) so the audit trail matches what actually shipped —
     # not whatever HEAD happens to be. Fall back to the branch tip otherwise.
-    target = deployment.commit_sha.presence || "origin/#{app.branch}"
+    target = deployment.commit_sha.presence
 
     # Probe existence with a command that always exits 0 (a missing checkout is
     # not a failure), then branch on the output.
-    run("test -d #{esc(app_dir)}/.git && echo exists || echo missing")
+    # Files that are not a checkout were put there by somebody, and cloning deletes them.
+    # A probe that did not answer says nothing about what is there.
+    return false unless run(%(if test -d #{esc(app_dir)}/.git; then echo exists; elif [ -n "$(ls -A #{esc(app_dir)})" ]; then echo occupied; else echo missing; fi))
+
     ok =
       if ssh.output.to_s.include?("exists")
-        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch origin && git reset --hard #{esc(target)}")
+        # The branch setting may name a tag, which `git clone --branch` accepts too. It
+        # has no origin/<name>, and it can have moved since the last deploy.
+        reset = if target
+          "git reset --hard #{esc(target)}"
+        else
+          names = [ "refs/remotes/origin/#{app.branch}", "refs/tags/#{app.branch}" ]
+          lookups = names.map { |name| "git rev-parse -q --verify #{esc("#{name}^{commit}")}" }.join(" || ")
+          "commit=$(#{lookups}) && git reset --hard \"$commit\""
+        end
+        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch --tags --force origin && #{reset}")
+      elsif ssh.output.to_s.include?("occupied")
+        return fail_with("#{app_dir} on #{app.server.name} has files in it and is not a checkout Conductor made. " \
+                         "Nothing was changed: move that folder away, then deploy again.")
       else
         # Return the CLONE's real result — never leak the `nil` from a trailing
         # `... if commit_sha.present?` on a first deploy (commit_sha is null then),
@@ -275,13 +318,32 @@ class AppDeployer
       return fail_step("There is no #{dockerfile} in the repository. Conductor builds a docker app from its Dockerfile: " \
                        "add one, or set the app's Dockerfile path.")
     end
-    run("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
+    run_streamed("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
+  end
+
+  # A release is the image that a tag names TODAY, kept under a tag of this app's own:
+  # the publisher can move theirs, and a rollback needs the one that ran here.
+  def pull_image
+    record_target_build
+    deployment.mark_deploying!
+
+    source = app.source_image
+    return fail_with("Could not pull #{source} on #{app.server.name}. Check the name and the tag, and that it can be pulled without a login.") unless run_streamed("docker pull #{esc(source)}")
+    return false unless run("docker image inspect -f '{{.Id}}' #{esc(source)}")
+
+    @image_release = ssh.output.to_s[/sha256:(\h{12})/, 1]
+    return fail_with("Docker on #{app.server.name} did not say which image #{source} is") if @image_release.blank?
+
+    log "#{source} is image #{@image_release}"
+    # A commit the deploy was started with is not what this release is.
+    deployment.update!(commit_sha: nil) if deployment.commit_sha.present?
+    run("docker tag #{esc(source)} #{esc(image_ref(release_tag))}")
   end
 
   # The immutable tag for this release. Falls back to the deployment id when no
   # SHA is known, so an image is never left with only a mutable tag.
   def release_tag
-    deployment.commit_sha.presence&.first(12) || "d#{deployment.id}"
+    @image_release || deployment.commit_sha.presence&.first(12) || "d#{deployment.id}"
   end
 
   def image_ref(tag) = "#{app.image_name}:#{tag}"
@@ -349,6 +411,9 @@ class AppDeployer
   # domain, edge or network. Stopping only conductor-<slug> would then leave the
   # old release running: two releases at once, or a port conflict on start.
   def stop_old_container
+    probe = app.container_flags_probe(image_ref(release_tag))
+    return fail_with("#{app.server.name} refused the app's storage or limits — nothing was stopped, the running release is untouched") if probe && !run(probe)
+
     # ALL of them, not the first. The shared resolver returns one id (head -n1),
     # which left a second leftover running — exactly the split-container/port
     # conflict this step exists to prevent.
@@ -381,6 +446,7 @@ class AppDeployer
       "--label conductor.release=#{Shellwords.escape(release_tag)}"
     ]
     prefix.concat(app.host_port_flags)
+    prefix.concat(app.container_flags)
     # Join the shared docker network so a container-name DB host (conductor-postgres)
     # resolves — without it the app lands on the default bridge and crash-loops on
     # `could not translate host name`.
@@ -492,6 +558,7 @@ class AppDeployer
       # moment the edge starts serving it.
       "--restart no",
       *candidate_placement,
+      *app.container_flags,
       "--label service=#{Shellwords.escape(app.resource_key)}",
       "--label role=web",
       "--label destination=production",
@@ -859,6 +926,7 @@ class AppDeployer
     # prints it; the daemon keeps and forwards nothing (see PreSwapMigration).
     parts = [ env.equal?(deploy_env) ? "docker run --rm" : "docker run --rm --log-driver none" ]
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
+    parts.concat(app.container_flags)
     parts << env.flags(redacted: redacted)
     parts << "-e RAILS_ENV=production"
     parts << esc(image_ref(release_tag))
@@ -1022,7 +1090,7 @@ class AppDeployer
     # retention count promises.
     # Scoped to this runtime: a Kamal-era release consuming a docker app's slots
     # would evict genuinely usable rollback targets.
-    keep = app.deployments.rollbackable_for(app).limit(RETAINED_RELEASES).filter_map(&:release_version)
+    keep = Deployment.rollback_releases(app).first(RETAINED_RELEASES).map(&:release_version)
     keep = (keep + [ release_tag ]).uniq.map { |t| Shellwords.escape(t) }
     keep_pattern = keep.map { |t| "-e '^#{t}$'" }.join(" ")
 

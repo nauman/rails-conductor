@@ -37,9 +37,14 @@ class AppFormChange
     attrs = attributes.to_h.transform_keys(&:to_s)
     form, ordinary = attrs.partition { |k, _| FORM_FIELDS.include?(k) }.map(&:to_h)
 
+    # Volumes, limits and a published image are for docker apps, so an app that becomes
+    # one must have become one before they are checked.
+    docker_first = form["deploy_method"] == "docker" && ordinary.keys.intersect?(ContainerSettings::CONTAINER_ONLY)
+
     app.transaction do
+      new(app, user: user).apply!(reason: reason, **form.symbolize_keys) if docker_first
       raise ActiveRecord::Rollback unless ordinary.empty? || app.update(ordinary)
-      next if form.empty?
+      next if form.empty? || docker_first
 
       new(app, user: user).apply!(reason: reason, **form.symbolize_keys)
     end

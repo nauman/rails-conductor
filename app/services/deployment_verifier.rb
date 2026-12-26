@@ -84,7 +84,8 @@ class DeploymentVerifier
   private
 
   def running_sha_check
-    target = @deployment.commit_sha.to_s
+    # A published image has no commit: the release is the image's own id.
+    target = (@app.source_image.present? ? @deployment.release_version : @deployment.commit_sha).to_s
     return check("running_sha", "unknown", "this deployment recorded no commit to compare against") if target.blank?
     return check("running_sha", "skip", "native app — no container image carries the release") if @app.native?
 

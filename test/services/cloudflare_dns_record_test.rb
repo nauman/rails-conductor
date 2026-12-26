@@ -214,4 +214,68 @@ class CloudflareDnsRecordTest < ActiveSupport::TestCase
 
     assert_nil fake.seen_kwargs[:priority]
   end
+
+  # One Cloudflare account can be connected twice; the older token is the likelier dead one.
+  class RefusingClient < FakeClient
+    def initialize(error) = (super(); @error = error)
+    def upsert_dns_record(*, **) = refuse
+    def dns_records(*, **) = refuse
+    def refuse = CloudflareClient::Result.new(ok: false, error: @error)
+  end
+
+  def second_account(verified_at:)
+    @org.credentials.create!(name: "newer", provider: "cloudflare", api_key: "tok2", zones: @cred.zones, account_id: "a", verified_at: verified_at)
+  end
+
+  def record_with(clients)
+    CloudflareDnsRecord.new(cf_creds, client_for: ->(c) { clients.fetch(c.name) })
+  end
+
+  test "the most recently verified account is asked first" do
+    second_account(verified_at: 1.minute.from_now)
+    newer = FakeClient.new
+    assert_match(/\(newer\)/, record_with("newer" => newer, "intellecta" => RefusingClient.new("x")).set!(domain: "a.platepose.com", content: "1.1.1.1").message)
+  end
+
+  test "a refused token gives way to the next account that owns the domain" do
+    second_account(verified_at: 1.day.ago)
+    works = FakeClient.new
+    dns = record_with("intellecta" => RefusingClient.new("Authentication error"), "newer" => works)
+    assert dns.set!(domain: "a.platepose.com", content: "1.1.1.1").ok?
+    assert dns.delete!(domain: "a.platepose.com").ok?
+    assert_equal [ "rec1" ], works.deleted_ids
+  end
+
+  test "when every token is refused, the message names the connections" do
+    second_account(verified_at: 1.day.ago)
+    refusing = RefusingClient.new("Authentication error")
+    res = record_with("intellecta" => refusing, "newer" => refusing).set!(domain: "a.platepose.com", content: "1.1.1.1")
+    refute res.ok?
+    assert_match(/refused the token of intellecta \(Authentication error\) and newer.*can edit DNS/, res.message)
+  end
+
+  # A domain that moved between accounts leaves a dead zone of the same name behind.
+  test "another account's zone of the same name is not a stand-in" do
+    second_account(verified_at: 1.day.ago).update!(zones: [ { "id" => "old", "name" => "platepose.com" } ].to_json)
+    [ RefusingClient.new("Authentication error"), FakeClient.new ].each do |live|
+      dns = record_with("intellecta" => live, "newer" => FakeClient.new(records: []))
+      refute dns.delete!(domain: "a.platepose.com").ok?
+      assert_match(/intellecta and newer each have a zone/, dns.set!(domain: "a.platepose.com", content: "1.1.1.1").message)
+    end
+  end
+
+  test "an error about the record is not retried with another account" do
+    second_account(verified_at: 1.day.ago)
+    works = FakeClient.new
+    res = record_with("intellecta" => RefusingClient.new("Content for A record is invalid."), "newer" => works).set!(domain: "a.platepose.com", content: "x")
+    refute res.ok?
+    assert_nil works.seen
+  end
+
+  test "the closest zone wins over its parent" do
+    @cred.update!(zones: [ { "id" => "z1", "name" => "platepose.com" }, { "id" => "z2", "name" => "eu.platepose.com" } ].to_json)
+    fake = FakeClient.new
+    record_with("intellecta" => fake).set!(domain: "a.eu.platepose.com", content: "1.1.1.1")
+    assert_equal "z2", fake.seen.first
+  end
 end

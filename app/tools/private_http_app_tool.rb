@@ -16,6 +16,10 @@ class PrivateHttpAppTool
   METHODS = %w[GET POST].freeze
   # Path and optional query: unreserved URL characters plus / ? = & % only.
   PATH_RE = %r{\A/[A-Za-z0-9._~/-]*(\?[A-Za-z0-9._~=&%-]*)?\z}
+  # A header's name, and the ones curl or the app's own framing decide.
+  HEADER_RE = /\A[A-Za-z0-9-]{1,64}\z/
+  FIXED_HEADERS = %w[host content-type content-length transfer-encoding connection expect].freeze
+  MAX_HEADERS = 10
   MAX_BODY = 64 * 1024
   MAX_OUTPUT = 64 * 1024
   # Most bytes curl may write to the server's temp file, enforced by ulimit
@@ -115,6 +119,9 @@ class PrivateHttpAppTool
     return Result.fail("body is over #{MAX_BODY} bytes.") if body && body.bytesize > MAX_BODY
     return Result.fail("A GET takes no body.") if body && http_method == "GET"
 
+    headers, header_error = headers_from_env(app, input["headers_from_env"])
+    return Result.fail(header_error) if header_error
+
     timeout = input["timeout"].to_i
     timeout = DEFAULT_TIMEOUT unless timeout.positive?
     timeout = [ timeout, MAX_TIMEOUT ].min
@@ -124,7 +131,7 @@ class PrivateHttpAppTool
     # If the upload outlives its deadline, the worker deletes the file itself once
     # the upload ends: nothing will run it, and it holds the caller's data.
     uploaded = within(UPLOAD_DEADLINE, on_late: -> { ssh.execute("rm -f '#{request_file}'") }) do
-      ssh.upload_content(curl_config(app, path, body), request_file, mode: 0o600)
+      ssh.upload_content(curl_config(app, path, body, headers), request_file, mode: 0o600)
     end
     uploaded = false if uploaded == :deadline
     unless uploaded
@@ -153,7 +160,7 @@ class PrivateHttpAppTool
       status:    status,
       request:   request,
       exit_code: res[:exit_code],
-      body:      parsed[:body],
+      body:      without(headers.values, parsed[:body], encoding: parsed[:encoding]),
       body_encoding: parsed[:encoding],
       # An answer cut off mid-download (curl failed after a status) is partial too.
       truncated: (parsed[:bytes].to_i > parsed[:returned].to_i) || parsed[:oversize] || parsed[:encode_failed] ||
@@ -188,16 +195,47 @@ class PrivateHttpAppTool
     end
   end
 
+  # {"X-Api-Key" => "API_KEY"}: the caller names a variable of THIS app and Conductor
+  # fills it in. The value goes into the uploaded request file, like the body.
+  # Returns [headers, nil] or [nil, why not].
+  def headers_from_env(app, wanted)
+    return [ {}, nil ] if wanted.nil?
+    unless wanted.is_a?(Hash) && wanted.size <= MAX_HEADERS && wanted.values.all?(String)
+      return [ nil, "headers_from_env must be an object of up to #{MAX_HEADERS} header names, each with the name of an environment variable." ]
+    end
+
+    wanted.each_with_object([ {}, nil ]) do |(name, key), (headers, _)|
+      return [ nil, "#{name.inspect} is not a header private_http can set." ] if !name.match?(HEADER_RE) || FIXED_HEADERS.include?(name.downcase)
+
+      # Only what the running app is given: not a migration's credentials.
+      value = app.env_variables.find_by(key: key)&.value
+      return [ nil, "#{app.name} has no environment variable #{key}." ] if value.blank?
+      return [ nil, "#{key} cannot be sent as a header: it must be one line of plain characters." ] unless value.match?(/\A[\x20-\x7e]+\z/)
+
+      headers[name] = value
+    end
+  end
+
+  # An app that echoes its request back would put the value in the answer.
+  # As sent, and as JSON writes it.
+  def without(secrets, body, encoding: nil)
+    return body if secrets.empty? || body.nil?
+    return Base64.strict_encode64(without(secrets, Base64.decode64(body))) if encoding == "base64"
+
+    secrets.flat_map { |secret| [ secret, secret.to_json[1..-2] ] }.uniq.reduce(body) { |text, form| text.gsub(form, "[REDACTED]") }
+  end
+
   # The request itself, as a curl config file (curl -K): the URL with its query
   # and the JSON body, quoted with curl's config escapes (\\ and \"). JSON from
   # to_json has no raw newlines, and never starts with "@", so curl reads it as
   # literal data, not a file name.
-  def curl_config(app, path, body)
+  def curl_config(app, path, body, headers = {})
     lines = [ "url = #{config_quote("http://127.0.0.1:#{app.published_port.to_i}#{path}")}" ]
     if body
       lines << "header = \"Content-Type: application/json\""
       lines << "data-binary = #{config_quote(body)}"
     end
+    headers.each { |name, value| lines << "header = #{config_quote("#{name}: #{value}")}" }
     lines.join("\n") + "\n"
   end
 

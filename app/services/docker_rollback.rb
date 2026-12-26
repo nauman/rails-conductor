@@ -108,6 +108,15 @@ class DockerRollback
     # zero-downtime deploy the live container is app-<id>-r<rev>-<sha>, so
     # stopping the legacy fixed name would leave it running and roll back into a
     # split-traffic state.
+    if (probe = app.container_flags_probe(ref(version)))
+      res = @ssh.execute_with_status(probe)
+      unless res[:success]
+        fail_with("#{app.server.name} refused the app's storage or limits: #{res[:stderr].presence || res[:output]} — " \
+                  "nothing was stopped, the running container is untouched")
+        return false
+      end
+    end
+
     # BEFORE ANYTHING IS DESTROYED. An unsupported value or a failed upload found
     # after the live container is gone is an outage caused by a check we could have
     # run first.
@@ -156,7 +165,7 @@ class DockerRollback
       "--label destination=production",
       "--label conductor.infra_revision=#{app.infra_revision}",
       "--label conductor.release=#{esc(version)}"
-    ] + app.host_port_flags
+    ] + app.host_port_flags + app.container_flags
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
     parts += [ "-e PORT=#{runtime_port}", "-e RAILS_ENV=production", "-e RAILS_LOG_TO_STDOUT=true" ]
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")

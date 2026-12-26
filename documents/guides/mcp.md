@@ -143,7 +143,7 @@ The surface is **eight flat tools**, each taking an `action` (fewer tools keeps 
 |------|---------|
 | `conductor_read` | `fleet_status`, `situation`, `logs`, `deployment`, `cloudflare` (read-only) |
 | `conductor_app` | `create`, `update`, `deploy`, `rollback`, `sync_status`, `transfer_plan` (read-only dry-run of moving an app to another server) |
-| `conductor_app_config` | `set_env`, `gen_deploy_key` |
+| `conductor_app_config` | `set_env`, `generate_env`, `unset_env`, `gen_deploy_key` |
 | `conductor_server` | `register`, `update`, `add_ssh_key`, `test_connection`, `audit`, `apply_updates`, `install_packages`, `run_script` |
 | `conductor_database` | `register_cluster`, `provision`, `backup_now`, `backup_config`, `backup_verify` |
 | `conductor_domain` | `add`, `remove`, `put_behind_cloudflare` |

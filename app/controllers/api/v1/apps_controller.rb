@@ -44,6 +44,7 @@ module Api
           server: app.server&.name,
           server_id: app.server_id,
           repository_url: app.repository_url,
+          source_image: app.source_image,
           branch: app.branch,
           notes: app.notes,
           deployed_at: app.deployed_at&.iso8601,

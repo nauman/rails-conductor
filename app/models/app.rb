@@ -1,5 +1,6 @@
 class App < ApplicationRecord
   include OrganizationConsistency
+  include ContainerSettings
 
   STATUSES = %w[running stopped deploying failed].freeze
   CONTAINER_STATUSES = %w[unknown running exited dead restarting paused].freeze
@@ -123,7 +124,22 @@ class App < ApplicationRecord
 
   # nil means the app predates the choice. It keeps today's behaviour rather than
   # silently changing where a live app builds on a deploy nobody is watching.
+  # The release of the last deploy that succeeded, as the running container names it: a
+  # commit, or for a published image the image's own id. An app can go from one to the
+  # other, so for a docker app it is read off the deploy and not off today's settings.
+  def recorded_release
+    succeeded = deployments.where(status: "succeeded")
+    built_from_a_commit = succeeded.where.not(commit_sha: [ nil, "" ])
+    return built_from_a_commit.recent.first&.commit_sha unless docker?
+
+    last = built_from_a_commit.or(succeeded.where.not(release_version: [ nil, "" ])).recent.first
+    last&.commit_sha.presence || last&.release_version
+  end
+
   def build_venue_inherited? = build_venue.blank?
+
+  # AppDeployer builds a docker app over SSH, on the app's own server, whatever was chosen.
+  def effective_build_venue = docker? ? "target" : build_venue
 
   # The box Conductor itself runs on, when it is registered — used for REPORTING
   # only ("built on <name>"), never to decide whether a build may proceed. Asking
@@ -209,6 +225,8 @@ class App < ApplicationRecord
 
   # Only what nobody gave: a blank health check path is a choice too ("skip it").
   def adopt_app_type_defaults
+    # Somebody else's image is not known to be Rails, and Rails is only the default.
+    self.app_type = "other" if source_image.present? && !app_type_came_from_user?
     AppType.find(app_type)&.defaults&.each do |attribute, value|
       self[attribute] = value unless public_send("#{attribute}_came_from_user?")
     end
@@ -583,9 +601,18 @@ class App < ApplicationRecord
   # units, directory paths), so its character set is a security boundary, not a
   # cosmetic rule. Interpolation sites escape as well — this is the first of two
   # defences, not the only one.
-  validates :slug, presence: true, uniqueness: true,
+  validates :slug, presence: true, uniqueness: { message: ->(app, _) { app.slug_taken_message } },
             format: { with: /\A[a-z0-9][a-z0-9._-]*\z/,
                       message: "may contain only lowercase letters, digits, dots, dashes and underscores" }
+  # A slug is one across every server and organization. Who has it is only said to
+  # somebody who can see that app.
+  def slug_taken_message
+    other = organization&.apps&.find_by(slug: slug)
+    return "has already been taken" unless other
+
+    "has already been taken by the app #{other.name}#{" on #{other.server.name}" if other.server}"
+  end
+
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :app_type, inclusion: { in: AppType::KEYS }
@@ -685,7 +712,7 @@ class App < ApplicationRecord
   scope :stopped, -> { where(status: "stopped") }
   scope :deploying, -> { where(status: "deploying") }
   scope :failed, -> { where(status: "failed") }
-  scope :deployable, -> { joins(:server).where.not(repository_url: [ nil, "" ]) }
+  scope :deployable, -> { joins(:server).where.not(repository_url: [ nil, "" ]).or(joins(:server).where.not(source_image: [ nil, "" ])) }
   # The app(s) representing Conductor itself — deploys are reconciled on boot
   # rather than observed inline (see SelfDeployReconciler).
   scope :self_managed, -> { where(self_managed: true) }
@@ -838,7 +865,7 @@ class App < ApplicationRecord
   end
 
   def deployable?
-    server&.ssh_configured? && repository_url.present?
+    server&.ssh_configured? && (repository_url.present? || source_image.present?)
   end
 
   def last_deployment
@@ -1321,7 +1348,13 @@ class App < ApplicationRecord
 
   def generate_slug
     return if slug.present?
-    self.slug = name.to_s.parameterize
+
+    # Nobody chose this one, so another organization's app is no reason to refuse. One's
+    # own is: a second "Shop" is more often a create that was sent twice.
+    base = name.to_s.parameterize
+    self.slug = base
+    taken = 1
+    self.slug = "#{base}-#{taken += 1}" while base.present? && App.where.not(organization_id: organization_id).exists?(slug: slug)
   end
 
   def generate_image_name

@@ -67,6 +67,17 @@ class EditorRoleBoundaryTest < ActionDispatch::IntegrationTest
     assert_equal "https://github.com/acme/shop-v2", @web_app.reload.repository_url
   end
 
+  # A published image is the same choice made another way: whose code runs.
+  test "an editor may not point an app at a published image" do
+    sign_in_as(@editor)
+    patch app_path(@web_app), params: { app: { source_image: "ghcr.io/someone/else:1" } }
+    assert_nil @web_app.reload.source_image
+    assert_match(/source image/i, flash[:alert].to_s)
+
+    patch app_path(@web_app), params: { app: { source_image: "", memory_limit: "1g" } }
+    assert_equal "1g", @web_app.reload.memory_limit, "a limit is an ordinary setting"
+  end
+
   # app_root selects which tree in the repo supplies the Dockerfile, deploy.yml and
   # .kamal/secrets, so repointing it is a source change (ADR 0017), not an ordinary
   # config edit like branch.

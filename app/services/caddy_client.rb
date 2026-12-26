@@ -133,6 +133,28 @@ class CaddyClient
     { valid: false, error: e.message }
   end
 
+  # Routes made here live in Caddy's memory. Started with `--resume`, Caddy reads the
+  # last ones back; started on a Caddyfile it forgets them, at a reboot nobody links to
+  # a route added weeks ago. Prints nothing when systemd does not run Caddy.
+  SURVIVES_RESTART = <<~'SH'.freeze
+    for unit in caddy caddy-api; do
+      systemctl is-active --quiet "$unit" 2>/dev/null || continue
+      started=$(systemctl show -p ExecStart "$unit" 2>/dev/null) || continue
+      case "$started" in *--resume*) echo keeps ;; *ExecStart=*caddy*) echo forgets ;; esac
+    done
+  SH
+
+  # What to tell the person, or nil when the routes are kept or nobody can tell.
+  def restart_warning
+    return unless server.ssh_configured?
+
+    said = @ssh.execute_with_status(SURVIVES_RESTART)[:stdout].to_s.split
+    return unless said.include?("forgets") && said.exclude?("keeps")
+
+    "Caddy on #{server.name} starts from its Caddyfile, so a restart or reboot forgets this route. " \
+      "It keeps routes when it is started with --resume, which is what the caddy-api service does on Debian and Ubuntu."
+  end
+
   def fetch_certificate_status(domain)
     route = fetch_managed_routes.find { |entry| entry["domain"] == domain }
 

@@ -106,6 +106,12 @@
       <p class="mt-1 text-2xs text-muted">SSH URL recommended. Ensure the server has access to the repository.</p>
     </div>
 
+    <div data-deploy-method-toggle-target="dockerFields">
+      <%= f.label :source_image, "Or run a published image", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+      <%= f.text_field :source_image, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "ghcr.io/acme/shop:v1.2.0" %>
+      <p class="mt-1 text-2xs text-muted">Pulled instead of building the repository. It needs a tag or a digest, and must not need a login. Set <code class="font-mono">PORT</code> in the app's environment to the port the image listens on.</p>
+    </div>
+
     <div class="grid gap-6 sm:grid-cols-2">
       <div>
         <%= f.label :branch, class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
@@ -140,6 +146,30 @@
         <%= f.label :health_check_path, "Health Check Path", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
         <%= f.text_field :health_check_path, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "/up" %>
         <p class="mt-1 text-2xs text-muted">Endpoint to verify app is running. Leave blank to skip.</p>
+      </div>
+    </div>
+
+    <div class="space-y-4" data-deploy-method-toggle-target="dockerFields">
+      <div>
+        <%= f.label :volumes, "Storage", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+        <%= f.text_area :volumes, value: app.volumes.join("\n"), rows: 2, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "uploads:/app/uploads" %>
+        <p class="mt-1 text-2xs text-muted">Kept between releases. One per line: a name, then the folder in the container. The new and the old release share it for a moment during a deploy. Database backups do not include it.</p>
+      </div>
+      <div class="grid gap-6 sm:grid-cols-3">
+        <div>
+          <%= f.label :memory_limit, "Memory limit", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+          <%= f.text_field :memory_limit, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "no limit" %>
+          <p class="mt-1 text-2xs text-muted">Such as 512m or 2g.</p>
+        </div>
+        <div>
+          <%= f.label :cpu_limit, "CPU limit", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+          <%= f.number_field :cpu_limit, step: 0.01, min: 0.01, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "no limit" %>
+          <p class="mt-1 text-2xs text-muted">Cores: 0.5 is half of one.</p>
+        </div>
+        <div>
+          <%= f.label :pids_limit, "Process limit", class: "block font-mono text-2xs uppercase tracking-label text-muted" %>
+          <%= f.number_field :pids_limit, step: 1, min: 1, class: "mt-1 block w-full rounded-control border-border-strong font-mono text-sm shadow-soft focus:border-primary focus:ring-primary", placeholder: "no limit" %>
+        </div>
       </div>
     </div>
 

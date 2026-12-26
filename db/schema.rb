@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -73,6 +73,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.string "container_id"
     t.datetime "container_started_at"
     t.string "container_status", default: "unknown"
+    t.decimal "cpu_limit", precision: 5, scale: 2
     t.datetime "created_at", null: false
     t.string "database_mode", default: "dedicated", null: false
     t.string "database_placement", default: "colocated", null: false
@@ -92,11 +93,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.datetime "last_status_check_at"
     t.string "maintenance_message"
     t.boolean "maintenance_mode", default: false, null: false
+    t.string "memory_limit"
     t.string "migrate_command"
     t.boolean "migrates", default: true, null: false
     t.string "name", null: false
     t.text "notes"
     t.bigint "organization_id"
+    t.integer "pids_limit"
     t.integer "port"
     t.datetime "release_checked_at"
     t.jsonb "release_state", default: {}, null: false
@@ -113,11 +116,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.boolean "self_managed", default: false, null: false
     t.integer "server_id"
     t.string "slug", null: false
+    t.string "source_image"
     t.boolean "ssl_enabled", default: true
     t.string "status", default: "stopped"
     t.string "status_check_error"
     t.datetime "updated_at", null: false
     t.boolean "uses_stable_names", default: false, null: false
+    t.jsonb "volumes", default: [], null: false
     t.string "webhook_secret"
     t.index ["container_status"], name: "index_apps_on_container_status"
     t.index ["intent"], name: "index_apps_on_intent"

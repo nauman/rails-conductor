@@ -459,6 +459,55 @@ class PrivateHttpAppToolTest < ActiveSupport::TestCase
     refute_includes logged, "email"
   end
 
+  # --- headers filled in from the app's environment ---------------------------
+
+  test "a header's value comes from the app's variable, by way of the request file only" do
+    app = make_app
+    value = %q(s3cr"et\\x)
+    app.env_variables.create!(key: "API_KEY", value: value, secret: true)
+    echoed = %({"raw":"#{value}","json":#{value.to_json}})
+    with_ssh(stdout: remote_out(echoed)) do |commands|
+      input = { "app_id" => app.id, "path" => "/", "headers_from_env" => { "X-Api-Key" => "API_KEY" } }
+      res = tool.call(input)
+      assert res.success?, res.error
+      config, mode = @uploads.values.first
+      assert_equal 0o600, mode
+      line = config[/^header = "(X-Api-Key.*)"$/, 1]
+      assert_equal "X-Api-Key: #{value}", line.gsub(/\\(.)/, '\1')
+      refute_includes commands.join, "s3cr"
+      refute_includes res.value.to_json, "s3cr", "an app that echoes its request must not show the value"
+      assert_equal({ "X-Api-Key" => "API_KEY" }, PrivateHttpAppTool.audit_arguments(input)["headers_from_env"])
+    end
+  end
+
+  test "a value in an answer that is not text is removed too" do
+    app = make_app
+    app.env_variables.create!(key: "API_KEY", value: "s3cret")
+    with_ssh(stdout: remote_out("\xFFs3cret\xFE".b)) do
+      res = tool.call("app_id" => app.id, "path" => "/", "headers_from_env" => { "X-Api-Key" => "API_KEY" })
+      assert_equal "base64", res.value[:body_encoding]
+      assert_equal "\xFF[REDACTED]\xFE".b, Base64.strict_decode64(res.value[:body])
+    end
+  end
+
+  test "headers that could change the request, and variables the app does not run with, are refused" do
+    app = make_app
+    other = make_app(port: 9096)
+    other.env_variables.create!(key: "THEIRS", value: "x")
+    app.env_variables.create!(key: "OK", value: "x")
+    app.env_variables.create!(key: "TWO_LINES", value: "a\nHost: evil")
+    app.migration_env_variables.create!(key: "MIGRATOR", value: "x")
+    [ { "Host" => "OK" }, { "content-length" => "OK" }, { "X: a" => "OK" }, { "X\nY" => "OK" }, { "" => "OK" }, { "X" => "THEIRS" },
+      { "X" => "MIGRATOR" }, { "X" => "TWO_LINES" }, { "X" => "NONE" }, { "X" => 1 }, "X: OK", [ "X" ],
+      (1..11).to_h { |n| [ "X-#{n}", "OK" ] } ].each do |headers|
+      with_ssh(stdout: "") do |commands|
+        refute tool.call("app_id" => app.id, "path" => "/", "headers_from_env" => headers).success?, headers.inspect
+        assert_empty commands
+        assert_empty @uploads
+      end
+    end
+  end
+
   # --- the generated shell, executed (test/support/shell_behaviour.rb) ---------
 
   # The script the tool would run, with its uploaded request file written where

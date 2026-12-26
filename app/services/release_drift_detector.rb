@@ -100,8 +100,7 @@ class ReleaseDriftDetector
   # explicitly did not put its commit there — reading it as the recorded release
   # is how a failure gets mistaken for a baseline.
   def recorded_sha
-    @app.deployments.where(status: "succeeded").where.not(commit_sha: [ nil, "" ])
-        .order(created_at: :desc).first&.commit_sha
+    @app.recorded_release
   end
 
   def in_sync(recorded, running)

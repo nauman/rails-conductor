@@ -26,6 +26,8 @@ class AppDeployerTest < ActiveSupport::TestCase
 
     def error = nil
 
+    def execute_stream(command) = execute_with_status(command)
+
     def execute_with_status(command)
       @commands << command
       r = @resolver.call(command)

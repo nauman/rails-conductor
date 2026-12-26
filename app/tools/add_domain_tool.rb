@@ -37,7 +37,8 @@ class AddDomainTool
                          "conductor_app action=update app_id=… domain=#{input['domain']}. That makes the route and the certificate.")
     end
 
-    route = CaddyClient.new(server).upsert_route(
+    caddy = CaddyClient.new(server)
+    route = caddy.upsert_route(
       domain: input['domain'],
       upstream: input['upstream']
     )
@@ -48,6 +49,7 @@ class AddDomainTool
       server: server.name,
       route_id: route['route_id'],
       action: route['action'],
+      warning: caddy.restart_warning,
       message: "Domain #{input['domain']} now routes to #{input['upstream']} on #{server.name}.",
       # _organization: org this call touched; logged by the MCP controller, then stripped.
       _organization: server.organization

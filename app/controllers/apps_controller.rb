@@ -362,7 +362,8 @@ class AppsController < ApplicationController
       :name, :slug, :app_type, :server_id, :port, :domain, :status,
       :repository_url, :branch, :app_root, :dockerfile_path, :image_name,
       :health_check_path, :ssl_enabled, :deploy_method, :notes, :self_managed,
-      :migrates, :migrate_command, :seeds_needed, :build_venue
+      :migrates, :migrate_command, :seeds_needed, :build_venue,
+      :source_image, :volumes, :memory_limit, :cpu_limit, :pids_limit
     )
   end
 
@@ -386,7 +387,8 @@ class AppsController < ApplicationController
   # Dockerfile, config/deploy.yml and .kamal/secrets. Repointing an app at a
   # sibling directory therefore changes what gets built and which secrets are
   # read, with the blast radius of a repository change. See ADR 0017.
-  REPOSITORY_FIELDS = %i[repository_url app_root].freeze
+  # source_image is the same choice made another way: whose code runs.
+  REPOSITORY_FIELDS = %i[repository_url app_root source_image].freeze
 
   def require_repository_capability!
     changed = REPOSITORY_FIELDS.select do |field|
@@ -400,7 +402,7 @@ class AppsController < ApplicationController
     return if changed.empty?
     return if OperatorPolicy.can?(current_user, current_organization, :repository)
 
-    field_label = changed.include?(:repository_url) ? "source repository" : "app root"
+    field_label = { repository_url: "source repository", source_image: "source image", app_root: "app root" }.fetch(changed.first)
     redirect_to @app, alert: "Changing an app's #{field_label} requires an organization owner."
   end
 end

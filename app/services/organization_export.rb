@@ -25,7 +25,7 @@ class OrganizationExport
   private
 
   def app_row(app)
-    app.slice(:name, :repository_url, :branch, :deploy_method, :app_type, :domain, :health_check_path)
+    app.slice(:name, :repository_url, :source_image, :volumes, :memory_limit, :cpu_limit, :pids_limit, :branch, :deploy_method, :app_type, :domain, :health_check_path)
        .merge(server: app.server&.name, setting_names: app.env_variables.order(:key).pluck(:key),
               last_deployed_commit: app.deployments.successful.order(:id).last&.commit_sha)
   end
