@@ -238,7 +238,7 @@ class AppPostgresTest < ActiveSupport::TestCase
     ssh.define_singleton_method(:error) { nil }
     ssh.define_singleton_method(:output) { "4096" }
     ssh.define_singleton_method(:execute) { |command| ran << command }
-    ssh.define_singleton_method(:execute_with_status) do |command|
+    ssh.define_singleton_method(:execute_with_status) do |command, input: nil|
       ran << command
       { success: !command.include?("s3 cp"), output: "", stdout: "", stderr: "no route" }
     end
