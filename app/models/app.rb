@@ -448,9 +448,10 @@ class App < ApplicationRecord
   end
 
   # Everywhere on the server's loopback this app may be serving from now.
-  def loopback_upstreams
-    [ published_port, *candidate_ports ].compact.map { |port| "127.0.0.1:#{port}" }
-  end
+  def loopback_upstreams = [ home_upstream, *candidate_ports.map { |port| "127.0.0.1:#{port}" } ].compact
+
+  # The one address of those that nothing else has.
+  def home_upstream = published_port && "127.0.0.1:#{published_port}"
 
   # Where a docker release publishes its port on the host.
   #

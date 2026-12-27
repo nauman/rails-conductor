@@ -55,6 +55,48 @@ class EdgeMoveTest < ActiveSupport::TestCase
     assert_raises(EdgeMove::Unclear) { move(host) }
   end
 
+  test "an empty answer is not an edge without routes" do
+    host = FakeCaddyHost.new("shop.example.com" => @first)
+    host.on_load = :go_blank
+    assert_raises(EdgeMove::Unclear) { move(host) }
+
+    # Loading what comes after an empty answer would wipe every site on the server.
+    loads = host.loads
+    assert_raises(EdgeMove::Unclear) { move(host) }
+    assert_equal loads, host.loads
+  end
+
+  test "a refused change is not called done because the app's own domain was there already" do
+    { "shop.example.com" => "www.shop.example.com", "www.shop.example.com" => "shop.example.com" }.each do |there, behind|
+      host = FakeCaddyHost.new(there => @second, behind => @first)
+      host.on_load = :refuse
+      error = assert_raises(EdgeMove::Unclear) { move(host) }
+      assert_includes error.message, "#{behind} is not"
+    end
+  end
+
+  test "an address is known however Caddy was told it" do
+    port = @first[/\d+\z/]
+    [ "tcp/127.0.0.1:#{port}", "tcp4/127.0.0.1:#{port}", "tcp/localhost:#{port}", ":#{port}", "[::1]:#{port}" ].each do |written|
+      host = FakeCaddyHost.new("shop.example.com" => @first, "www.shop.example.com" => written)
+      move(host)
+      assert_equal @second, host.upstreams["www.shop.example.com"], written
+    end
+  end
+
+  test "somebody's own site on a port the app only might use is left alone" do
+    ninth = "127.0.0.1:#{@app.candidate_ports.last}"
+    host = FakeCaddyHost.new("shop.example.com" => @first)
+    add(host, by_hand([ "manual.example.net" ], ninth))
+    assert_equal [ "shop.example.com" ], move(host)
+    assert_equal [ [ [ "shop.example.com" ], @second ], [ [ "manual.example.net" ], ninth ] ], table(host)
+
+    # The fixed port is the app's, also before its domain has a route.
+    host = FakeCaddyHost.new
+    add(host, by_hand([ "old-name.example.net" ], "localhost:3000"))
+    assert_equal %w[old-name.example.net shop.example.com], move(host).sort
+  end
+
   # As Caddy stores a site from a Caddyfile: the proxy is in a subroute.
   def by_hand(hosts, dial, more = {})
     { "match" => [ { "host" => hosts }.merge(more) ], "terminal" => true,
