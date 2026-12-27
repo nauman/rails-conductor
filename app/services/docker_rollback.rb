@@ -53,6 +53,7 @@ class DockerRollback
     return false unless domain_allowed?
 
     @previous_edge_upstream = current_edge_upstream
+    @edge_move = EdgeMove.new(app, ssh: @ssh).look if edge_follows?
     return false unless swap_to(version)
 
     unless republish_edge
@@ -177,12 +178,13 @@ class DockerRollback
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")
   end
 
+  def edge_follows? = app.domain.present? && !app.server.edge_type.in?([ nil, "", "none" ])
+
   # A rollback replaces the container, so ANY edge that points at the old one
   # must follow — kamal-proxy by container id, Caddy by host:port. Skipping the
   # Caddy case left the edge on the container we just removed.
   def republish_edge
-    return true if app.domain.blank?
-    return true if app.server.edge_type.blank? || app.server.edge_type == "none"
+    return true unless edge_follows?
 
     res = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
     container = res[:output].to_s.strip
@@ -193,7 +195,7 @@ class DockerRollback
     # On Caddy the rolled-back container binds the app's own port again, so every
     # hostname goes back to that stable loopback address.
     upstream = app.server.edge_type == "kamal_proxy" ? "#{container}:#{app.runtime_port}" : "127.0.0.1:#{app.published_port}"
-    EdgeMove.new(app, ssh: @ssh).to(upstream)
+    @edge_move.to(upstream)
     true
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")
