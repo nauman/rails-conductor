@@ -566,6 +566,49 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     assert_includes cmd, "for s in app-#{@app.id}"
   end
 
+  # The commands run here, against a docker that keeps its containers in a file of
+  # "id label name" lines and will not stop the one called stuck.
+  test "stop-first starts nothing until the server says that nothing of the app runs" do
+    docker = <<~'SH'
+      #!/bin/sh
+      verb=$1; for last; do :; done
+      case "$verb" in
+        ps) [ ! -e "$STATE.down" ] || exit 1
+            for f; do case "$f" in
+              label=*) awk -v l="${f#label=service=}" '$2 == l { print $1 }' "$STATE" ;;
+              name=*) awk -v n="${f#name=}" '("/" $3) ~ n { print $1 }' "$STATE" ;;
+            esac; done ;;
+        stop) [ "$last" != stuck ] && grep -v "^$last " "$STATE" > "$STATE.new"; mv "$STATE.new" "$STATE" ;;
+      esac
+    SH
+    old = "one app-#{@app.id} app-x\ntwo app-#{@app.id} app-y\nother app-0 app-z\n"
+    { old => true, "" => true, "#{old}stuck app-#{@app.id} app-s\n" => false, "stuck none #{@app.container_name}\n" => false }.each do |running, expected|
+      in_a_sandbox(files: { "docker" => docker, "state" => running }) do |dir|
+        File.chmod(0o755, "#{dir}/docker")
+        shell = method(:run_shell)
+        ssh = Object.new
+        ssh.define_singleton_method(:execute_with_status) do |command|
+          out, err, status = shell.call(command, env: { "PATH" => "#{dir}:#{ENV['PATH']}", "STATE" => "#{dir}/state" })
+          { success: status.zero?, exit_code: status, stdout: out, stderr: err, output: out.presence || err }
+        end
+        @app.deployments.update_all(status: "failed")
+        deployer = AppDeployer.new(@app, @app.deployments.create!(status: "deploying", commit_sha: "abc1234def"))
+        assert_equal expected, deployer.stub(:ssh, ssh) { deployer.send(:stop_old_container) }, running
+        assert_includes File.read("#{dir}/state"), "other", "a neighbour was stopped" if running.include?("other")
+        FileUtils.touch("#{dir}/state.down")
+        assert_equal false, deployer.stub(:ssh, ssh) { deployer.send(:stop_old_container) }, "no answer passed for nothing running"
+      end
+    end
+  end
+
+  test "a start whose end was lost leaves no second release behind" do
+    ssh = FakeSsh.new(fail_on: "docker run -d")
+    assert_equal false, cutover(ssh)[:start_candidate]
+    name = @app.release_container_name(@deployment.commit_sha, deployment_id: @deployment.id)
+    assert ssh.commands.rindex { |c| c.include?("docker rm -f #{name}") } > index_of(ssh, /docker run -d/)
+    assert_empty ssh.commands.grep(/docker stop|kamal-proxy deploy/)
+  end
+
   test "the previous container is resolved by service label, not a fixed name" do
     ssh = FakeSsh.new
     cutover(ssh)

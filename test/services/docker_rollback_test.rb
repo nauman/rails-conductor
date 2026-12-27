@@ -176,6 +176,24 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_empty warns.commands.grep(/bash:/)
   end
 
+  # The start's own status can be lost, and a container that would not go away keeps the name.
+  test "what runs by name and release decides whether a rollback started" do
+    { "abc1234" => true, "older99" => false }.each do |release, rolled_back|
+      ssh = Class.new(FakeSsh) do
+        attr_accessor :release
+        def execute_with_status(cmd)
+          other = cmd.include?("conductor.release=") && cmd.start_with?("docker ps") && cmd.exclude?("conductor.release=#{release} ")
+          other ? super.merge(stdout: "", output: "") : super
+        end
+      end.new(boot: false)
+      ssh.release = release
+      @app.deployments.update_all(status: "failed")
+      rollback = DockerRollback.new(@app, @app.deployments.create!(status: "pending"), ssh: ssh)
+      assert_equal rolled_back, rollback.rollback!("abc1234") ? true : false, rollback.error
+      assert_equal rolled_back, ssh.commands.any? { |c| c.include?("kamal-proxy deploy") }
+    end
+  end
+
   test "the command that stops a release says whether it is gone" do
     ssh = FakeSsh.new
     DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")

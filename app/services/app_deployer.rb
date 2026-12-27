@@ -440,7 +440,15 @@ class AppDeployer
     # And the fixed name, for anything the label lookup could not see.
     run("docker stop #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
     run("docker rm #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
-    true
+
+    # Asked on its own, so that it also answers for a command above whose end was lost,
+    # and twice, because the app is down by now: one lost answer must not leave it there.
+    gone = %(for s in #{keys}; do left=$(docker ps -q -f "label=service=$s") && [ -z "$left" ] || exit 1; done; ) +
+           %(left=$(#{app.running_container_command(app.container_name)}) && [ -z "$left" ])
+    return true if run(gone) || run(gone)
+
+    fail_with("Conductor could not make sure that the old release of #{app.name} stopped on #{app.server.name}, " \
+              "so the new one was not started. Look at the server, then deploy again.")
   end
 
   def start_container
@@ -590,10 +598,10 @@ class AppDeployer
     cmd = (prefix + [ deploy_env_flags ] + suffix).join(" ")
     display = (prefix + [ deploy_env_flags(redacted: true) ] + suffix).join(" ")
 
-    started = run(cmd, display: display)
-    return false unless started
+    @candidate_name = name # set BEFORE the start so any later failure can clean up
+    # A start whose end was lost may have worked, and would work the app's jobs a second time.
+    return discard_candidate("the new release could not be started") unless run(cmd, display: display)
 
-    @candidate_name = name # set BEFORE the probe so any later failure can clean up
     @candidate_container = container_id_of(name)
     return discard_candidate("candidate did not start") if @candidate_container.blank?
 
