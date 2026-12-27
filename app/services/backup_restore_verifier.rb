@@ -156,18 +156,26 @@ class BackupRestoreVerifier
     # be there: its cache coming back proves nothing about its data. A dump of one
     # database names none, and lands in `postgres`. One from before this database was
     # made is of an earlier one, whose name nobody has to know: it is judged by what it
-    # holds, and a cache or a queue is no data under any name.
+    # holds. One that is called like a cache or a queue comes last, and what Rails keeps in
+    # those is not counted (NO_DATA).
     expected = backup.app&.dedicated_database(server: @server) if backup.app&.derived_database_url(server: @server)
     if expected && run.created_at < expected.created_at && names.exclude?(expected.name)
-      names = names.reject { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
+      companions, names = names.partition { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
+      @maybe_companion = names.empty? && companions.any?
+      names += companions
       expected = nil
     end
     @restored_database = (names.any? && expected&.name) || names.first || "postgres"
   end
 
+  # The tables of a Rails cache, queue or cable database, which are nobody's data.
+  NO_DATA = "^(solid_(cache|queue|cable)_.*|schema_migrations|ar_internal_metadata)$".freeze
+
   def count_tables
+    database = restored_database
     sql = "select count(*) from information_schema.tables where table_schema='public'"
-    capture("docker exec #{esc(token)} psql -U postgres -d #{esc(restored_database)} -tAc #{esc(sql)}")
+    sql += " and table_name !~ '#{NO_DATA}'" if @maybe_companion
+    capture("docker exec #{esc(token)} psql -U postgres -d #{esc(database)} -tAc #{esc(sql)}")
       .to_s.strip.to_i
   end
 
