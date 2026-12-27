@@ -170,6 +170,16 @@ class ThirdPartyAppToolsTest < ActiveSupport::TestCase
     assert App.exists?(app.id)
   end
 
+  test "delete waits after a deploy was cancelled, for its worker may still be going" do
+    app = make_app
+    deployment = app.deployments.create!(status: "deploying")
+    deployment.cancel!
+    with_containers("") do
+      assert_match(/cancelled less than 2 hours ago/, app_tool(action: "delete", app_id: app.id, confirm: true).error)
+      travel(3.hours) { assert app_tool(action: "delete", app_id: app.id, confirm: true).value[:deleted] }
+    end
+  end
+
   test "delete refuses when a deploy ran while it looked at the server" do
     app = make_app
     ssh = Object.new

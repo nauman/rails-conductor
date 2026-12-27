@@ -21,6 +21,8 @@ class DeleteAppTool
     }
   }.freeze
 
+  STILL_WORKING = 2.hours
+
   def initialize(user:)
     @user = user
   end
@@ -30,7 +32,12 @@ class DeleteAppTool
     return Result.fail("App not found: #{input['app_id'] || input['app_name']}") unless app
     return Result.fail("#{app.name} is Conductor itself.") if app.self_managed?
     last_deploy = app.deployments.maximum(:id)
-    return Result.fail("#{app.name} has a deploy in progress. Cancel it or let it finish first.") if app.deployments.in_progress.exists?
+    return Result.fail("#{app.name} has a deploy in progress. Let it finish first.") if app.deployments.in_progress.exists?
+    # Cancelling frees the app for another deploy; the worker may still be at it, and
+    # would start its container after the record is gone.
+    if app.deployments.where(status: "cancelled", updated_at: STILL_WORKING.ago..).exists?
+      return Result.fail("#{app.name} had a deploy cancelled less than #{STILL_WORKING.inspect} ago, and it may still be running on the server. Try again later.")
+    end
     if (reason = still_needed(app) || still_on_a_server(app))
       return Result.fail(reason)
     end

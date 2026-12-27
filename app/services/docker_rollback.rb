@@ -139,14 +139,18 @@ class DockerRollback
       return false
     end
 
-    live.each do |cid|
-      gone = @ssh.execute_with_status("docker stop #{esc(cid)} >/dev/null 2>&1; docker rm #{esc(cid)} >/dev/null 2>&1; " +
-                                      %(left=$(docker ps -q -f id=#{esc(cid)}) && [ -z "$left" ]))
-      next if gone[:success]
-
-      fail_with("Container #{cid} of #{app.name} could not be stopped on #{app.server.name}, so #{ref(version)} was not started next to it")
+    # Removed only once every one has stopped, so that a failure can start them again.
+    stuck = live.find do |cid|
+      !@ssh.execute_with_status(%(docker stop #{esc(cid)} >/dev/null 2>&1; left=$(docker ps -q -f id=#{esc(cid)}) && [ -z "$left" ]))[:success]
+    end
+    if stuck
+      ids = live.map { |cid| esc(cid) }.join(" ")
+      back = @ssh.execute_with_status("docker start #{ids} >/dev/null 2>&1")[:success]
+      fail_with("Conductor could not make sure that container #{stuck} of #{app.name} stopped on #{app.server.name}, so #{ref(version)} was not started. " +
+                (back ? "What was running was started again." : "Starting what was running again failed too: look at the server now."))
       return false
     end
+    live.each { |cid| @ssh.execute_with_status("docker rm #{esc(cid)} 2>/dev/null || true") }
     @ssh.execute_with_status("docker stop #{esc(app.container_name)} 2>/dev/null || true")
     @ssh.execute_with_status("docker rm #{esc(app.container_name)} 2>/dev/null || true")
 

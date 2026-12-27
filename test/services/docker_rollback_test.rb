@@ -148,7 +148,9 @@ class DockerRollbackTest < ActiveSupport::TestCase
     ssh = two.new.tap { |s| s.stuck = "cid2" }
     rollback = DockerRollback.new(@app, @app.deployments.create!(status: "pending"), ssh: ssh)
     refute rollback.rollback!("abc1234")
-    assert_match(/cid2.*could not be stopped/, rollback.error)
+    assert_match(/cid2.*started again/, rollback.error)
+    assert_includes ssh.commands, "docker start cid1 cid2 >/dev/null 2>&1"
+    assert ssh.commands.none? { |c| c.start_with?("docker rm") }, "nothing is removed until all have stopped"
     assert ssh.commands.none? { |c| c.start_with?("docker run") }
   end
 
