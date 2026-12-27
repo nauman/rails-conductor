@@ -51,6 +51,9 @@ class Edge
       { edge: "kamal_proxy", domain: domain, upstream: upstream, service: svc, applied_by: "kamal-proxy" }
     end
 
+    # What #publish would refuse, asked before anything is stopped for it.
+    def check!(domain:, &allowed) = service_for(domain, &allowed)
+
     # With a block, as for #publish; without a route or a true answer nothing happens.
     def unpublish(domain:)
       if block_given?
@@ -137,13 +140,14 @@ class Edge
     # a.b.example.com and a-b.example.com give the same key, and so do *.example.com and
     # example.com. So only one of each pair gets the plain key: two apps that publish at
     # the same moment do not see each other. And a key that serves another hostname, from
-    # before that or from somebody else, would be taken from it.
+    # before that or from somebody else, would be taken from it. No plain key has two
+    # dashes together, so none is ever equal to one of these.
     def derived_service(domain, current)
       key = domain.gsub(/[^a-z0-9]+/, "-").gsub(/\A-+|-+\z/, "")
       plain = domain.match?(/\A[a-z0-9.]+\z/) && current.none? { |route| route.service == key }
       return key if plain
 
-      key = "#{key}-#{Digest::SHA256.hexdigest(domain).first(8)}"
+      key = "#{key}--#{Digest::SHA256.hexdigest(domain).first(8)}"
       return key if current.none? { |route| route.service == key }
 
       raise NotAllowed, "#{domain} needs the service name #{key}, which #{TAKEN}, so it was left as it is."

@@ -975,6 +975,10 @@ class AppDeployer
   end
 
   def move_edge(upstream, incumbent_upstream)
+    app.reread_domain
+    # Taken away while this was building. The job that was started by that removes its route.
+    return note("The app has no domain any more, so no route was made") if app.domain.blank? && proxy_targets_container?
+
     # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
     # talks to its Admin API. Only pass what the chosen edge accepts.
     edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)

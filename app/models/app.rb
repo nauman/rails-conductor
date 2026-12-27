@@ -675,9 +675,21 @@ class App < ApplicationRecord
   before_update :remember_routed_domain, if: -> { domain_changed? && DomainRoute.handles?(self) }
   after_update_commit :route_domain!, if: -> { saved_change_to_domain? && DomainRoute.handles?(self) }
 
+  # A refusal of this same domain stays until there is a new answer: a deploy that comes
+  # first must still see it.
   def route_domain!
-    record_route(status: "pending")
+    record_route(status: "pending", detail: (DomainRoute.refusal(self) unless saved_change_to_domain?))
     DomainRouteJob.perform_later(id)
+  end
+
+  # The domain as it is saved now, for work that began a while ago: the one it began with
+  # can be another app's by now.
+  def reread_domain
+    saved = App.where(id: id).pick(:domain)
+    return if saved == domain
+
+    self.domain = saved
+    clear_attribute_changes([ :domain ])
   end
 
   # Not through a save: what a server answered must be recorded even for an app whose
