@@ -251,7 +251,21 @@ class DomainRouteTest < ActiveSupport::TestCase
 
     @app.reload.update!(domain: "shop.example.net")
     assert_equal [ "pending", nil ], @app.reload.values_at(:route_status, :route_detail)
+    refute may.(at.("ffffffffffff:80")), "a domain that was just saved, and nobody has looked at it yet"
+    assert may.(at.("#{CONTAINER}:80"))
+    route(Box.new.tap { |empty| empty.running = false })
+    assert_equal "waiting", @app.reload.route_status
     assert may.(at.("ffffffffffff:80")), "the refusal was about another domain"
+  end
+
+  test "a refusal ends with the route, also when an older route cannot be taken away" do
+    @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com", route_status: "failed",
+                        route_detail: "new.example.com #{Edge::KamalProxyAdapter::TAKEN}, so it was left as it is.")
+    box = Box.new("old.example.com" => [ "old-example-com", "#{CONTAINER}:3000" ])
+    box.remove_fails = true
+    assert_equal :failed, route(box).status
+    assert_includes box.routes.keys, "new.example.com"
+    assert_nil DomainRoute.refusal(@app)
   end
 
   test "a deploy goes first" do

@@ -49,7 +49,8 @@ class DomainRoute
   # May a deploy or a rollback point this route at the app? Unlike a saved domain, those
   # have always taken a hostname over from whatever served it, and an app that moves from
   # Kamal to Docker needs that. What they may not take is a route to a container that is
-  # known to be another app's, or one that was refused when the domain was saved.
+  # known to be another app's, or one that was refused when the domain was saved. And while
+  # nobody has looked at a domain that was just saved, only what the route job may take.
   def self.may_take?(app, route, ssh:) = new(app, ssh: ssh).may_take?(route)
 
   # That the domain belongs to something else, if that was the last answer about it. It
@@ -82,7 +83,7 @@ class DomainRoute
 
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
-    return false if refusal
+    return false if refusal || App.where(id: @app.id).pick(:route_status) == "pending"
 
     others = others_containers
     route.targets.none? do |target|
@@ -153,8 +154,9 @@ class DomainRoute
 
     publish(domain, container)
     # Before anything else can fail: this route exists now, and so do the older ones.
-    # One that nobody wrote down is one that nobody ever takes away.
-    @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous))
+    # One that nobody wrote down is one that nobody ever takes away. And the domain is no
+    # longer refused, whatever becomes of the rest.
+    @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous), route_detail: nil)
     now = App.where(id: @app.id).pick(:domain, :container_id)
     if now != [ saved, container ] || deploying?
       # A deploy or another save came in meanwhile, so this is not the last word.
