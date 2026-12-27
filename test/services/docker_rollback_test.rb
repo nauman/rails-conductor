@@ -112,6 +112,23 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_equal "newcid123", @app.reload.container_id
   end
 
+  # Docker's name filter takes any part of a name. These answer as Docker does.
+  { "a neighbour whose name begins the same" => [ "/conductor-shop-admin", "abc1234" ],
+    "the old container, which would not go away" => [ "/conductor-shop", "0ldc0de" ] }.each do |what, (name, release)|
+    test "#{what} does not pass for a release that stopped at once" do
+      @app.update_columns(domain: nil, container_id: "livecid777")
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) do |cmd|
+        next super(cmd) unless cmd.start_with?("docker ps -q") && cmd.include?("name=")
+        found = name.match?(cmd[/name=([^\s"]+)/, 1]) && [ nil, release ].include?(cmd[/conductor\.release=(\S+)/, 1])
+        { success: true, output: found ? "0therc0nta1n\n" : "", stderr: "" }
+      end
+      assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+      assert_match(/exited immediately/, @deployment.reload.log)
+      assert_equal "livecid777", @app.reload.container_id
+    end
+  end
+
   test "a domain saved while the rollback waited for its turn is the one that is routed" do
     ssh = FakeSsh.new
     waited = ->(*, **, &work) { App.find(@app.id).update_columns(domain: "new.example.com"); work.call }
