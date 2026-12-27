@@ -165,8 +165,19 @@ class Credential < ApplicationRecord
     return errors.full_messages.to_sentence unless valid?
 
     result = (check || StorageCheck.new(self)).call
-    update!(verified_at: result.ok? ? Time.current : nil)
-    result.ok? ? nil : result.message
+    transaction do
+      next "Somebody else changed this connection meanwhile. Test it again." unless as_read?
+
+      update!(verified_at: result.ok? ? Time.current : nil)
+      result.ok? ? nil : result.message
+    end
+  end
+
+  # Whether its keys and settings are still those this object was loaded with, or saved. Locks
+  # the row, so that they stay so until the end of the transaction.
+  def as_read?
+    stored = self.class.lock.find(id)
+    STORAGE_IDENTITY_FIELDS.all? { |field| stored[field] == attribute_in_database(field) }
   end
 
   # Amazon SES (SMTP): api_key = SMTP username, api_secret = SMTP password, region →

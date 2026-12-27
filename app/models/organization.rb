@@ -278,9 +278,10 @@ class Organization < ApplicationRecord
     onboarded_at.present?
   end
 
-  # Made with somebody's account, and nothing was ever done in it.
+  # Made with somebody's account, and nothing was ever done in it, nor by an admin about it:
+  # what is known of an abuser stays. One with a card on file is somebody.
   def never_used?
-    !onboarded? && memberships.one? &&
-      [ invitations, servers, apps, database_clusters, credentials, ssh_keys, scripts, backups ].all?(&:none?)
+    !onboarded? && !suspended? && stripe_customer_id.blank? && memberships.one? &&
+      [ invitations, servers, apps, database_clusters, credentials, ssh_keys, scripts, backups, trust_events, abuse_flags ].all?(&:none?)
   end
 end
