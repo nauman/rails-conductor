@@ -73,7 +73,10 @@ class DockerRollback
   def domain_allowed?
     return true if app.domain.blank? || app.server.edge_type != "kamal_proxy"
 
-    Edge.for(app.server, ssh: @ssh).check!(domain: app.domain) { |route| DomainRoute.may_take?(app, route, ssh: @ssh) }
+    Edge.for(app.server, ssh: @ssh).check!(domain: app.domain) do |route|
+      @allowed_route = route
+      DomainRoute.may_take?(app, route, ssh: @ssh)
+    end
     true
   rescue Edge::KamalProxyAdapter::Error => e
     fail_with("#{e.message.upcase_first}#{"." unless e.message.end_with?(".")} Nothing was stopped, the running container is untouched.")
@@ -181,19 +184,20 @@ class DockerRollback
   # must follow — kamal-proxy by container id, Caddy by host:port. Skipping the
   # Caddy case left the edge on the container we just removed.
   def republish_edge
-    return true if app.domain.blank?
-    return true if app.server.edge_type.blank? || app.server.edge_type == "none"
-
     res = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
     container = res[:output].to_s.strip
     return fail_with("Rolled back container did not start — edge not repointed") if container.blank?
 
+    # Without a domain too: one that is saved later is routed to the container on record.
     app.update!(container_id: container)
+    return true if app.domain.blank?
+    return true if app.server.edge_type.blank? || app.server.edge_type == "none"
 
     if app.server.edge_type == "kamal_proxy"
       Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}",
                                               health_check_path: app.health_check_path) do |route|
-        DomainRoute.may_take?(app, route, ssh: @ssh)
+        # What was allowed before the container went still is: gone, it is nobody's any more.
+        route == @allowed_route || DomainRoute.may_take?(app, route, ssh: @ssh)
       end
     else
       # The rolled-back container binds the app's own port again, so Caddy points
