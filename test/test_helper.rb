@@ -1,4 +1,9 @@
 ENV["RAILS_ENV"] ||= "test"
+# A git hook that runs the tests exports GIT_DIR and friends, and then every git
+# command a test runs works on THIS repository, whatever folder it is started in: a
+# `git init` in a temporary folder once turned the real one bare. Cleared before
+# anything loads, so no test and no child process of one can see them.
+ENV.delete_if { |name, _| name.start_with?("GIT_") }
 require_relative "../config/environment"
 require "open3"
 require "tmpdir"
