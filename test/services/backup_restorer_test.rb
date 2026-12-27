@@ -191,7 +191,7 @@ class BackupRestorerTest < ActiveSupport::TestCase
     lost = client_whose(:swap_databases) { |real| real.call; raise PostgresClusterClient::Error, "connection lost" }
     def lost.database_names = @asked ? raise(PostgresClusterClient::Error, "no answer") : (@asked = true; super)
     assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host, client: lost).switch_to_copy! }
-    shown = restore.reload.previous_database
+    shown = restore.reload.kept_copy
 
     error = assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host).delete_copy!(shown) }
     assert_match(/Nothing was deleted/, error.message)
@@ -201,8 +201,17 @@ class BackupRestorerTest < ActiveSupport::TestCase
 
     # A page from before somebody else's switch.
     assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host).delete_copy!(shown) }
-    BackupRestorer.new(restore, ssh: @host).delete_copy!(kept)
+    BackupRestorer.new(restore, ssh: @host).delete_copy!(restore.reload.kept_copy)
     assert_equal %w[shop_production shop_production_queue], databases
+  end
+
+  test "a kept copy with the name somebody was shown, but other data, is not deleted" do
+    restore = restored
+    shown = restore.kept_copy
+    2.times { BackupRestorer.new(restore, ssh: @host).switch_to_copy! }
+    assert_equal shown.split.first, restore.reload.previous_database
+    assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host).delete_copy!(shown) }
+    assert_includes databases, restore.reload.previous_database
   end
 
   test "a switch or a deletion holds off everything else, and one that fails gives way again" do
@@ -293,6 +302,13 @@ class BackupRestorerTest < ActiveSupport::TestCase
     second = @backup.runs.create!(trigger: "manual", status: "running", dispatched_at: Time.current, started_at: 1.minute.ago)
     assert_match(/being made/, assert_raises(BackupRestorer::Failed) { BackupRestorer.start!(@run, user: nil) }.message)
     second.update!(started_at: 2.hours.ago)
+
+    # The first ends between the start of the second and its first query.
+    third = @backup.runs.create!(trigger: "manual", status: "dispatched", dispatched_at: Time.current)
+    @backup.begin_run!(third)
+    @backup.update!(status: "completed")
+    assert_match(/being made/, assert_raises(BackupRestorer::Failed) { BackupRestorer.start!(@run, user: nil) }.message)
+    third.update!(status: "failed")
     assert BackupRestorer.start!(@run, user: nil), "its process is gone"
   end
 

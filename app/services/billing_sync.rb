@@ -67,7 +67,8 @@ class BillingSync
         replaces = Subscription::PAID.include?(found["status"]) && !Subscription::PAID.include?(in_use)
         return "second live subscription: refund and cancel one in Stripe" unless replaces
       end
-      subscription.past_due_since = subscription.ended_at = nil
+      subscription.ended_at = nil
+      subscription.past_due_since = unpaid_since(found)
     end
 
     subscription.update!(attributes(subscription, found))
@@ -95,6 +96,14 @@ class BillingSync
       ended_at: time(found["ended_at"]),
       past_due_since: past_due_since(subscription, status)
     }
+  end
+
+  # Of one that takes another's place. It is no news that this one is unpaid, so there are no
+  # new days of grace, only what is left of them since the period nobody paid for began.
+  def unpaid_since(found)
+    return unless %w[past_due unpaid].include?(found["status"])
+
+    [ time(found.dig("items", "data", 0, "current_period_start")), Plan.grace_days.ago ].compact.max
   end
 
   # From the first time we hear of it until a payment goes through. A subscription Stripe

@@ -3,6 +3,8 @@
 class BillingCheckout
   class Refused < StandardError; end
 
+  STILL_CHARGED = "Cancel the subscription on the Billing page first, so that you are not charged again.".freeze
+
   def initialize(organization, client: StripeClient.new)
     @organization = organization
     @client = client
@@ -12,6 +14,8 @@ class BillingCheckout
   # that can both be paid.
   def subscribe(plan, interval, email:, success_url:, cancel_url:)
     exclusively do
+      raise Refused, "#{@organization.name} does not need a plan any more." unless Billing.applies_to?(@organization)
+
       fits!(plan)
       refuse_a_second_subscription!
       price = price_for(plan, interval)
@@ -52,8 +56,8 @@ class BillingCheckout
     portal("manage", return_url)
   end
 
-  # Before the organization is deleted: nothing may be paid afterwards for something that is
-  # gone, and what Stripe says about a subscription counts, not our copy of it.
+  # Before nobody looks at its billing any more: nothing may be paid after that, and what
+  # Stripe says about a subscription counts, not our copy of it.
   def settle!
     exclusively do
       next if @organization.stripe_customer_id.blank?
@@ -64,7 +68,7 @@ class BillingCheckout
       sync.call(@organization, live.first["id"]) if live.any?
       @organization.reload
       # Not only the one we keep a copy of: somebody can have made a second one in Stripe.
-      raise Refused, OrganizationDeletion::STILL_CHARGED if live.any? { |found| !found["cancel_at"] && !found["cancel_at_period_end"] }
+      raise Refused, STILL_CHARGED if live.any? { |found| !found["cancel_at"] && !found["cancel_at_period_end"] }
     end
   end
 
@@ -94,12 +98,15 @@ class BillingCheckout
     raise Refused, "The last payment did not go through. Update the card first, then change the plan."
   end
 
-  # Asked from Stripe, not only from our copy: two tabs must not end in two subscriptions.
+  # Asked from Stripe, not only from our copy: two tabs must not end in two subscriptions. And
+  # not only from its list, which can be behind the event that told us of a new one.
   def refuse_a_second_subscription!
     sync = BillingSync.new(client: @client)
-    found = sync.live(@organization).first or return
-    sync.call(@organization, found["id"])
-    raise Refused, "You already have a subscription. Change its plan instead."
+    listed = sync.live(@organization).first
+    known = @organization.subscription
+    id = listed&.fetch("id") || (known.stripe_id if known&.live?) or return
+    sync.call(@organization, id)
+    raise Refused, "You already have a subscription. Change its plan instead." if listed || @organization.subscription.live?
   end
 
   def exclusively

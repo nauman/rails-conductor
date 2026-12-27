@@ -86,6 +86,27 @@ class StorageConnectionTest < ActionDispatch::IntegrationTest
     assert_equal "New name", connection.reload.name
   end
 
+  test "a test says nothing about keys that somebody else saved while it ran" do
+    tested(true) { post storage_connections_path, params: { credential: WASABI } }
+    connection = @org.credentials.last
+    meanwhile = ->(**changes) { ->(_) { Credential.find(connection.id).update!(changes); Struct.new(:call).new(StorageCheck::Result.new(ok: true, message: "")) } }
+
+    StorageCheck.stub(:new, meanwhile.(api_secret: "theirs", verified_at: Time.current)) do
+      patch storage_connection_path(connection), params: { credential: { region: "eu-central-2" } }
+    end
+    assert_response :unprocessable_entity
+    assert_match(/Nothing was changed.*somebody else/, response.body)
+    assert_equal [ "eu-central-1", "theirs" ], [ connection.reload.region, connection.api_secret ]
+
+    # One that does not work yet is saved first and tested after that.
+    connection.update!(verified_at: nil)
+    StorageCheck.stub(:new, meanwhile.(api_secret: "theirs-too")) do
+      patch storage_connection_path(connection), params: { credential: { region: "eu-central-2" } }
+    end
+    assert_match(/somebody else/i, flash[:alert])
+    assert_equal [ "eu-central-2", "theirs-too", false ], [ connection.reload.region, connection.api_secret, connection.verified? ]
+  end
+
   test "changing how long a backup is kept does not move it to other storage" do
     connections = %w[acme-old acme-new].map do |bucket|
       @org.credentials.create!(name: bucket, provider: "object_storage", storage_vendor: "wasabi", api_key: "AK", api_secret: "SK",
