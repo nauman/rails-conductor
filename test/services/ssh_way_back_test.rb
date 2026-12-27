@@ -85,7 +85,7 @@ class SshWayBackTest < ActiveSupport::TestCase
       refute host.firewall_on?
       refute host.exist?(SSH_FILE)
       assert_match(/ACCEPT/, host.read(DEFAULTS))
-      assert_match(/systemctl try-reload-or-restart ssh/, host.read("calls"))
+      assert_match(/systemctl reload-or-restart ssh/, host.read("calls"))
       refute host.exist?(host.state)
       refute host.exist?(SshWayBack::UNIT_FILE)
     end
@@ -356,6 +356,46 @@ class SshWayBackTest < ActiveSupport::TestCase
       host.tool "sleep", "echo 'Status: active' > #{dir}/etc/ufw/firewall"
       restore(host)
       refute host.firewall_on?
+    end
+  end
+
+  test "a change that ends only after the first pass is undone before its copies go" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      # It has the lock at first. By the second time somebody asks, it wrote its files and ended.
+      host.tool "flock", <<~SH
+        [ -e #{dir}/asked ] || { touch #{dir}/asked; exit 1; }
+        [ -e #{dir}/ended ] || { touch #{dir}/ended; echo "PermitRootLogin no" > #{dir}#{SSH_FILE}; }
+      SH
+      host.time_is_up!
+      assert_equal 0, restore(host).last
+      refute host.exist?(SSH_FILE)
+      refute host.exist?(host.state)
+    end
+  end
+
+  test "SSH that did not come up again after a power cut is started" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.write(SSH_FILE, "Permit")
+      host.tool "systemctl", <<~SH
+        case "$*" in
+          "reload-or-restart ssh") [ -e #{dir}#{SSH_FILE} ] || touch #{dir}/ssh-is-up ;;
+        esac
+      SH
+      host.time_is_up!
+      assert_equal 0, restore(host).last
+      assert host.exist?("ssh-is-up")
+    end
+  end
+
+  test "the state is gone from the disk before its unit is" do
+    in_a_sandbox do |dir|
+      host = armed_host(dir)
+      host.tool "sync", "[ -e #{dir}/#{host.state} ] || [ ! -e #{dir}#{SshWayBack::UNIT_FILE} ] || touch #{dir}/in-order"
+      host.time_is_up!
+      assert_equal 0, restore(host).last
+      assert host.exist?("in-order")
     end
   end
 
