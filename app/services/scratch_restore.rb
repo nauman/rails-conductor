@@ -82,12 +82,12 @@ class ScratchRestore
     # A dump of the whole server can hold several. The app's own is the one that has to
     # be there: its cache coming back proves nothing about its data. A dump of one
     # database names none, and lands in `postgres`. One from before this database was
-    # made is of an earlier one, and is judged by what it holds: also without the cache
-    # and the queue that this one's name gives away.
+    # made is of an earlier one, whose name nobody has to know: it is judged by what it
+    # holds, and a cache or a queue is no data under any name.
     app = @backup.app
     expected = app&.dedicated_database(server: @server) if app&.derived_database_url(server: @server)
     if expected && @run.created_at < expected.created_at && names.exclude?(expected.name)
-      names -= expected.companion_names
+      names = names.reject { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
       expected = nil
     end
     @database = (names.any? && expected&.name) || names.first || "postgres"

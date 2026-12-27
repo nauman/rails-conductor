@@ -25,10 +25,20 @@ class StorageConnectionsController < ApplicationController
   end
 
   # Another bucket is another connection: the backups made so far are in this one.
+  #
+  # Those backups use it as it is stored here, tonight as well. So what works is replaced only
+  # by something that passed the test.
   def update
     find_connection
+    works = @connection.verified?
     @connection.assign_attributes(connection_params)
-    save_and_test(:edit)
+    return save_and_test(:edit) unless works && @connection.identity_changed? && @connection.valid?
+
+    result = StorageCheck.new(@connection).call
+    return save_and_test(:edit, result) if result.ok?
+
+    flash.now[:alert] = "Nothing was changed, because this does not work: #{result.message}"
+    render :edit, status: :unprocessable_entity
   end
 
   private
@@ -41,11 +51,12 @@ class StorageConnectionsController < ApplicationController
   end
 
   # Saved even when the test fails, so nobody pastes a secret twice to fix a typo in the
-  # region. Nothing uses a connection that has not passed.
-  def save_and_test(form)
+  # region. No new backup takes a connection that has not passed.
+  # result: of the test, when these very values just had it.
+  def save_and_test(form, result = nil)
     return render form, status: :unprocessable_entity unless @connection.save
 
-    if (problem = @connection.verify_storage!)
+    if (problem = @connection.verify_storage!(check: (-> { result } if result)))
       redirect_to edit_storage_connection_path(@connection), alert: "Saved, but it does not work yet. #{problem}"
     else
       redirect_to backups_path, notice: "#{@connection.name} works: Conductor wrote, read, listed and deleted a test file there."

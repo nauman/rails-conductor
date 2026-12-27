@@ -61,8 +61,11 @@ class AppDatabaseProvisioningTest < ActionDispatch::IntegrationTest
     mine = @target_app.env_variables.create!(key: "SOLID_QUEUE_IN_PUMA", value: "false")
     assert_nil jobs.call, "Puma takes any value for a yes"
     mine.destroy!
-    @target_app.env_variables.find_by!(key: "QUEUE_DATABASE_URL").update!(value: "postgres://elsewhere/jobs")
-    assert_nil jobs.call
+    queue = @target_app.env_variables.find_by!(key: "QUEUE_DATABASE_URL")
+    [ "postgres://elsewhere/jobs", "postgres://me:secret@elsewhere/#{queue.value.split("/").last}" ].each do |somewhere_else|
+      queue.update!(value: somewhere_else)
+      assert_nil jobs.call
+    end
 
     kept = @org.apps.create!(name: "Kept", server: @server, deploy_method: "docker")
     kept.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/db")
