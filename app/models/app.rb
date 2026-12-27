@@ -568,12 +568,16 @@ class App < ApplicationRecord
   RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
 
   # Conductor made the queue's database: next to the app's own, or on a shared cluster,
-  # where its URL is one of the app's variables until somebody puts another one there.
+  # where its URL is one of the app's variables until somebody puts another one there. The
+  # password tells: a database somewhere else can have the same name.
   def queue_from_conductor?(derived)
     return true if derived.key?("QUEUE_DATABASE_URL")
 
     url = env_variables.find { |v| v.key == "QUEUE_DATABASE_URL" }&.value.to_s
-    databases.any? { |db| db.companions.include?("queue") && url.end_with?("/#{db.companion_name("queue")}") }
+    databases.any? do |db|
+      db.companions.include?("queue") && url.start_with?("postgres://#{db.username}:#{db.password}@") &&
+        url.end_with?("/#{db.companion_name("queue")}")
+    end
   end
 
   def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
