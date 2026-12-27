@@ -50,7 +50,8 @@ class DomainRoute
   # have always taken a hostname over from whatever served it, and an app that moves from
   # Kamal to Docker needs that. What they may not take is a route to a container that is
   # known to be another app's, or one that was refused when the domain was saved. And while
-  # nobody has looked at a domain that was just saved, only what the route job may take.
+  # nobody knows what a domain that was saved belongs to, because the route job has not
+  # looked or got no answer, only what that job may take, or one that serves nobody any more.
   def self.may_take?(app, route, ssh:) = new(app, ssh: ssh).may_take?(route)
 
   # That the domain belongs to something else, if that was the last answer about it. It
@@ -83,7 +84,8 @@ class DomainRoute
 
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
-    return false if refusal || App.where(id: @app.id).pick(:route_status) == "pending"
+    return false if refusal
+    return route.hosts.one? && dead?(route) if %w[pending failed].include?(App.where(id: @app.id).pick(:route_status))
 
     others = others_containers
     route.targets.none? do |target|

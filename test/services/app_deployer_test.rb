@@ -178,7 +178,7 @@ class AppDeployerTest < ActiveSupport::TestCase
   # shared network, or it crash-loops on host-name resolution.
   test "start_container joins the app's docker network" do
     ssh = FakeSsh.new do |cmd|
-      cmd.include?("docker ps -q -f name=") ? result(success: true, stdout: "cid123\n") : result(success: true)
+      cmd.include?('docker ps -q -f "name=') ? result(success: true, stdout: "cid123\n") : result(success: true)
     end
     d = deployer_with(ssh) # docker app → deploy_network "kamal"
 
