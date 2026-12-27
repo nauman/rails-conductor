@@ -50,7 +50,10 @@ class UsersController < ApplicationController
   # the account: a mistyped address must not be there for ever as the last owner of nothing.
   def remove(user)
     User.transaction do
-      user.orphaned_organizations.select(&:never_used?).each(&:destroy!)
+      user.orphaned_organizations.each do |organization|
+        # Read again under the lock: its owner can be setting it up at this very moment.
+        organization.with_lock { organization.destroy! if organization.never_used? }
+      end
       user.reload.destroy || raise(ActiveRecord::Rollback)
     end
   rescue ActiveRecord::InvalidForeignKey
