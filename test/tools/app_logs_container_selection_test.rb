@@ -171,6 +171,13 @@ class AppLogsContainerSelectionTest < ActiveSupport::TestCase
     assert_equal "app-web", chosen_for(@app, [ deployed, [ "app-web", {} ] ])
   end
 
+  # `docker ps` puts the newest first, and that one is still being tried out.
+  test "during a deploy the logs are those of the container that has the visitors" do
+    @app.update_columns(deploy_method: "docker")
+    labels = { "service" => @app.resource_key, "role" => "web", "conductor.infra_revision" => "1" }
+    assert_equal "app-r1-old", chosen_for(@app, [ [ "app-r1-new", labels ], [ "app-r1-old", labels ] ])
+  end
+
   test "a name that only starts like the app's is another app's" do
     @org.apps.create!(name: "Acme admin", slug: "acme-admin.v2", server: @server, deploy_method: "kamal")
     assert_nil chosen_for(@app, [ [ "acme-admin.v2-web", {} ] ])

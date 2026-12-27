@@ -241,6 +241,17 @@ class DomainRouteTest < ActiveSupport::TestCase
     foreign = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
     assert_equal :failed, route(foreign).status
     refute may.(at.("ffffffffffff:80")), "it was refused when the domain was saved"
+
+    @app.reload.route_domain!
+    assert_equal "pending", @app.reload.route_status
+    refute may.(at.("ffffffffffff:80")), "it is only being asked for again"
+    foreign.list_fails = true
+    assert_equal :failed, route(foreign).status
+    refute may.(at.("ffffffffffff:80")), "no answer takes nothing back"
+
+    @app.reload.update!(domain: "shop.example.net")
+    assert_equal [ "pending", nil ], @app.reload.values_at(:route_status, :route_detail)
+    assert may.(at.("ffffffffffff:80")), "the refusal was about another domain"
   end
 
   test "a deploy goes first" do
@@ -334,6 +345,7 @@ class DomainRouteTest < ActiveSupport::TestCase
       box.routes.values.sole.first
     end
     assert_equal names.uniq, names
+    assert_equal names.drop(1), names.grep(/--\h{8}\z/), "with two dashes, which no plain name has"
 
     foreign = { "other.example.com" => [ names[1], "ffffffffffff:80" ], "service.target" => [ "service-target", "ffffffffffff:80" ] }
     @app.update_columns(domain: "a-b.example.com", routed_domain: nil)
@@ -411,8 +423,11 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_equal "live", @app.reload.route_status, "a deploy routed it meanwhile"
 
     @app.update_columns(route_status: "pending")
-    assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, 1 ]) { DomainRouteJob.perform_now(@app.id) }
-    assert_no_enqueued_jobs(only: DomainRouteJob) { DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES) }
+    assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, 1, { domain: "shop.example.com" } ]) { DomainRouteJob.perform_now(@app.id) }
+    last = ->(domain) { assert_no_enqueued_jobs(only: DomainRouteJob) { DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES, domain: domain) } }
+    last.("older.example.com")
+    assert_equal "pending", @app.reload.route_status, "the hour of a domain saved since has not passed"
+    last.("shop.example.com")
     assert_equal "failed", @app.reload.route_status
   end
 
