@@ -129,6 +129,17 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     refute Organization.create_for(nobody, name: "again").control_plane_execution_allowed?
   end
 
+  test "a new organization asked for while the only one is being deleted is still an outsider's" do
+    person = User.create!(email: "quick@example.com")
+    theirs = Organization.create_for(person, name: "Theirs")
+    theirs.update!(signup_source: "customer", onboarded_at: Time.current)
+    sign_in(person)
+    create = Organization.method(:create_for)
+    gone_first = ->(user, **options) { Membership.where(user_id: user.id).delete_all; create.call(user, **options) }
+    Organization.stub(:create_for, gone_first) { post organizations_path, params: { organization: { name: "Second" } } }
+    assert_equal "customer", Organization.find_by!(name: "Second").signup_source
+  end
+
   test "someone whose only organization is suspended gets no trusted one beside it" do
     ours = Organization.create!(name: "Was ours")
     ours.add_member(mate = User.create!(email: "mate@example.com"), role: :owner)

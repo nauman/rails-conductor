@@ -184,7 +184,7 @@ class Organization < ApplicationRecord
     return {} if user.admin?
     return { trust_level: "new", signup_source: OPEN_SIGNUP } if SignupMode.open?
 
-    case user.outside_source || (CUSTOMER if stranger)
+    case user.outside_source || (CUSTOMER if stranger && user.organizations.operator_vetted.none?)
     when OPEN_SIGNUP then { trust_level: "new", signup_source: OPEN_SIGNUP }
     when CUSTOMER    then { signup_source: CUSTOMER }
     else {}
