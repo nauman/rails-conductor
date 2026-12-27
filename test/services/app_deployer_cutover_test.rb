@@ -41,7 +41,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
         elsif cmd.include?("docker inspect")  then "172.18.0.5 "
         elsif cmd.include?("{{.Ports}}")      then "MAYBE_FREE"
         elsif cmd.include?("curl -sf")        then (@healthy ? "healthy" : "")
-        elsif cmd.include?("docker ps -q -f name=app-") then "newcid111"
+        elsif cmd.include?('docker ps -q -f "name=^/app-') then "newcid111"
         elsif cmd.include?("docker ps -q")    then "oldcid999"
         else ""
         end
@@ -62,6 +62,21 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
                              health_check_path: "/up", repository_url: "https://github.com/x/y.git")
     @deployment = @app.deployments.create!(status: "deploying", commit_sha: "abc1234def")
     @deployer = AppDeployer.new(@app, @deployment)
+  end
+
+  # Docker's name filter takes any part of a name. What is found here is stopped later.
+  test "a neighbour whose name begins the same is not the container a deploy replaces" do
+    neighbour = Class.new(FakeSsh) do
+      def output_for(cmd)
+        return @last_output = "" if cmd.include?("label=service=")
+        return super unless cmd.start_with?("docker ps -q") && (pattern = cmd[/name=([^\s"]+)/, 1]) && !pattern.include?("app-")
+
+        @last_output = "/conductor-shop-admin".match?(pattern) ? "adm1nc1d" : ""
+      end
+    end.new
+    cutover(neighbour)
+    assert_empty neighbour.commands.grep(/adm1nc1d/)
+    assert_match(/Previous container: \(none\)/, @deployment.reload.log)
   end
 
   # Drives the cutover steps in order against a recording fake.
@@ -127,7 +142,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
 
     @deployer.stub(:ssh, same) { @deployer.stub(:sleep, nil) { @deployer.send(:start_candidate) } }
 
-    assert same.commands.any? { |c| c.match?(/docker ps -q -f name=/) }, "expected the reuse probe"
+    assert same.commands.any? { |c| c.match?(/docker ps -q -f "name=/) }, "expected the reuse probe"
     assert same.commands.any? { |c| c.match?(/docker update --restart unless-stopped samecid777/) },
            "a candidate adopted while already serving must not be left ephemeral: #{same.commands.last(3)}"
     assert same.commands.none? { |c| c.start_with?("docker run -d") },

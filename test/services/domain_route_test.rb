@@ -258,6 +258,25 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert may.(at.("ffffffffffff:80")), "the refusal was about another domain"
   end
 
+  test "a domain whose first check got no answer is not a deploy's for the taking" do
+    @app.update!(domain: "shop.example.com")
+    box = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
+    box.list_fails = true
+    assert_equal :failed, route(box).status
+    assert_nil DomainRoute.refusal(@app), "nobody has said that it is taken"
+
+    at = ->(target) { Edge::KamalProxyAdapter::Route.new(service: "x", hosts: [ "shop.example.com" ], targets: [ target ]) }
+    may = ->(route) { DomainRoute.may_take?(@app.reload, route, ssh: box) }
+    refute may.(at.("ffffffffffff:80")), "another site is served there"
+    assert may.(nil), "nothing has it"
+    assert may.(at.("#{CONTAINER}:80")), "it is the app's own"
+    assert may.(at.("eeeeeeeeeeee:80")), "that container is gone, so it serves nobody"
+
+    # A deploy still running after an hour: the route job never came to look.
+    @app.record_route(status: "failed", detail: "A deploy was still running after an hour.")
+    refute may.(at.("ffffffffffff:80"))
+  end
+
   test "a refusal ends with the route, also when an older route cannot be taken away" do
     @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com", route_status: "failed",
                         route_detail: "new.example.com #{Edge::KamalProxyAdapter::TAKEN}, so it was left as it is.")
