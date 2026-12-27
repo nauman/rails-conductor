@@ -65,6 +65,8 @@ deploy stops before the running release is touched.
 
 - With a deploy that has no downtime, the old and the new release share the storage for a moment.
   An app that locks its files, such as one on SQLite, may refuse to start twice.
+  What the new release writes there is also what the old one reads, and a deploy that then fails
+  does not undo it: back up before an upgrade that changes the app's own files or database.
 - Database backups do not include storage, and moving an app to another server does not copy it.
 - The path must be a folder in the image, not a file.
 - Folders of the server itself cannot be mounted.

@@ -21,6 +21,7 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
     end
 
     def execute_stream(command)
+      yield :stdout, "Digest: sha256:#{'cd34' * 16}\n" if command.start_with?("docker pull")
       yield :stdout, "one\ntwo\nthr"
       yield :stderr, "ee\nlast without newline"
       execute_with_status(command)
@@ -261,6 +262,16 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
       end
       _, commands, = deploy(make_app(name: source.parameterize, source_image: source), ssh)
       assert_includes commands, "docker image inspect -f '{{.Id}}' #{Shellwords.escape("#{repo}@#{digest}")}"
+    end
+  end
+
+  test "an image nobody can identify is not deployed, unless its digest was given" do
+    { "shop:1" => "failed", "shop@sha256:#{'cd34' * 16}" => "succeeded" }.each do |source, status|
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_stream) { |command, &| execute_with_status(command) }
+      deployment, commands, = deploy(make_app(name: source.first(6).parameterize, source_image: source), ssh)
+      assert_equal status, deployment.status, deployment.log
+      assert commands.none? { |c| c.match?(/docker (stop|rm|run)/) }, commands.join("\n") if status == "failed"
     end
   end
 

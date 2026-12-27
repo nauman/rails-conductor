@@ -81,6 +81,27 @@ class AppTest < ActiveSupport::TestCase
     assert_includes cmd, "name=^/conductor-dock$", "legacy containers stay reachable"
   end
 
+  # The previous release is found by its name and then stopped: a neighbour whose name only
+  # begins, ends or looks the same must never be the answer.
+  test "a container is found by its whole name" do
+    app = @org.apps.create!(name: "My Shop", slug: "my.shop", server: @server, deploy_method: "docker")
+    # Docker's own rule: the filter is a pattern, looked for anywhere in "/name". It answers
+    # with ids; names say more here.
+    docker = <<~'SH'
+      #!/bin/sh
+      for argument; do case "$argument" in name=*) grep -E "${argument#name=}" "$RUNNING" ;; esac; done
+    SH
+    neighbours = "/conductor-my.shop-staging\n/old/conductor-my.shop\n/conductor-my-shop\n"
+    { neighbours => "", "#{neighbours}/conductor-my.shop\n" => "/conductor-my.shop\n" }.each do |running, expected|
+      in_a_sandbox(files: { "docker" => docker, "running" => running }) do |dir|
+        File.chmod(0o755, "#{dir}/docker")
+        answer = run_shell(app.running_container_command(app.container_name),
+                           env: { "PATH" => "#{dir}:#{ENV['PATH']}", "RUNNING" => "#{dir}/running" })
+        assert_equal [ expected, "", 0 ], answer
+      end
+    end
+  end
+
   test "log_tail_command for a native app tails the user journal" do
     native = @org.apps.create!(name: "Nat", slug: "nat", server: @server, deploy_method: "native",
                                repository_url: "https://github.com/x/z.git")

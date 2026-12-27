@@ -1148,6 +1148,12 @@ class App < ApplicationRecord
     "conductor-#{slug}"
   end
 
+  # The id of the running container with exactly this name. Docker's name filter takes
+  # any part of a name: asked for conductor-shop, it also gives conductor-shop-staging.
+  def running_container_command(name)
+    %(docker ps -q -f "name=^/#{name.gsub(".", "[.]")}$" | head -n1)
+  end
+
   # Command to tail this app's logs over an SSH exec. Native (classic PaaS-style) apps
   # run as per-user systemd units named <slug>-server; over a non-login SSH exec
   # `journalctl --user` can't reach the user journal without XDG_RUNTIME_DIR, and

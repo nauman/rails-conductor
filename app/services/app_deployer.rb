@@ -340,6 +340,7 @@ class AppDeployer
     # What THIS pull fetched. By the name alone it could be what another app on the
     # server pulled a moment later.
     digest = said[/^Digest: (sha256:\h{64})\s*$/, 1]
+    return fail_with("Docker on #{app.server.name} did not say which image it pulled for #{source}. Nothing was stopped; try again, or give the image by its digest.") unless digest || source.include?("@")
     pulled = digest ? "#{source.split("@").first.sub(%r{:[^:/]+\z}, "")}@#{digest}" : source
     return false unless run("docker image inspect -f '{{.Id}}' #{esc(pulled)}")
 
@@ -479,7 +480,7 @@ class AppDeployer
 
     if created
       # Get container ID
-      run("docker ps -q -f name=#{app.container_name}")
+      run(app.running_container_command(app.container_name))
       if ssh.output.present?
         app.update!(container_id: ssh.output.strip)
         true
@@ -595,7 +596,7 @@ class AppDeployer
   end
 
   def container_id_of(name)
-    run("docker ps -q -f name=#{Shellwords.escape(name)} | head -n1")
+    run(app.running_container_command(name))
     ssh.output.to_s.strip
   end
 
@@ -757,7 +758,7 @@ class AppDeployer
     found = ssh.output.to_s.strip
     return found if found.present?
 
-    run("docker ps -q -f name=#{Shellwords.escape(app.container_name)} | head -n1")
+    run(app.running_container_command(app.container_name))
     ssh.output.to_s.strip
   end
 

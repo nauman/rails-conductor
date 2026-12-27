@@ -158,7 +158,7 @@ class DockerRollback
     if res[:success]
       # `docker run -d` succeeding means the daemon accepted it, not that the
       # process stayed up. Confirm before calling the rollback done.
-      check = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
+      check = @ssh.execute_with_status(app.running_container_command(app.container_name))
       return true if check[:output].to_s.strip.present?
 
       fail_with("Rolled-back container #{ref(version)} exited immediately")
@@ -193,7 +193,7 @@ class DockerRollback
     return true if app.domain.blank?
     return true if app.server.edge_type.blank? || app.server.edge_type == "none"
 
-    res = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
+    res = @ssh.execute_with_status(app.running_container_command(app.container_name))
     container = res[:output].to_s.strip
     return fail_with("Rolled back container did not start — edge not repointed") if container.blank?
 

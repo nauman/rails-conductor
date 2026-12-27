@@ -41,7 +41,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
         elsif cmd.include?("docker inspect")  then "172.18.0.5 "
         elsif cmd.include?("{{.Ports}}")      then "MAYBE_FREE"
         elsif cmd.include?("curl -sf")        then (@healthy ? "healthy" : "")
-        elsif cmd.include?("docker ps -q -f name=app-") then "newcid111"
+        elsif cmd.include?('docker ps -q -f "name=^/app-') then "newcid111"
         elsif cmd.include?("docker ps -q")    then "oldcid999"
         else ""
         end
@@ -127,7 +127,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
 
     @deployer.stub(:ssh, same) { @deployer.stub(:sleep, nil) { @deployer.send(:start_candidate) } }
 
-    assert same.commands.any? { |c| c.match?(/docker ps -q -f name=/) }, "expected the reuse probe"
+    assert same.commands.any? { |c| c.match?(/docker ps -q -f "name=/) }, "expected the reuse probe"
     assert same.commands.any? { |c| c.match?(/docker update --restart unless-stopped samecid777/) },
            "a candidate adopted while already serving must not be left ephemeral: #{same.commands.last(3)}"
     assert same.commands.none? { |c| c.start_with?("docker run -d") },
