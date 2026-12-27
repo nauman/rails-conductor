@@ -40,15 +40,20 @@ class SshWayBack
   # A change looks for `armed` from inside its unit. So one that got past the look is
   # killed here with the unit, and one that starts later finds it gone. systemd may fail to
   # end one: that must not keep the server from going back, so the wait for the lock is
-  # short, and a second pass undoes what it still did.
+  # short, and a second pass undoes what it still did. That one does need the lock, or the
+  # change could outlast it too. Without the lock systemd runs all of this again.
+  #
+  # SSH is started if it is down: a server that lost its power in the middle of the change can
+  # have come up with half a file, and so without SSH.
   #
   # fail2ban comes last and may fail, for a server without it. Its bans are lifted: one of
   # them can be why nobody got in, and it keeps them over a restart.
   #
   # A step that fails ends the script with `firing` and the copies still there, and
   # systemd runs it again. The tidying up is under the lock: an arm that came in between
-  # would lose its unit to it. The state goes before the unit: cut off between the two, a
-  # unit is left that does nothing.
+  # would lose its unit to it. The state goes before the unit, on the disk as well: cut off
+  # between the two, a unit is left that does nothing. The other way round, a state would be
+  # left that no unit ever ends.
   RESTORE = <<~SH.freeze
     PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
     cd #{DIR} || exit 0
@@ -67,14 +72,15 @@ class SshWayBack
       ufw --force disable || exit 1
       if [ -e saved/firewall-was-on ]; then ufw --force enable || exit 1; fi
       systemctl daemon-reload || exit 1
-      systemctl try-reload-or-restart ssh || systemctl try-reload-or-restart sshd || exit 1
+      systemctl reset-failed ssh sshd 2>/dev/null
+      systemctl reload-or-restart ssh || systemctl reload-or-restart sshd || exit 1
       fail2ban-client unban --all
       if [ -e saved/fail2ban-was-on ]; then systemctl restart fail2ban; else systemctl disable --now fail2ban; fi
-      [ "$pass" = 2 ] || sleep 15
+      [ "$pass" = 2 ] || { sleep 15; flock -w 20 9 || exit 1; }
     done
-    flock -w 20 9 || exit 1
     rm -rf #{DIR}.done
     mv #{DIR} #{DIR}.done || exit 1
+    sync
     systemctl disable #{UNIT}
     rm -f #{UNIT_FILE}
     rm -rf #{DIR}.done

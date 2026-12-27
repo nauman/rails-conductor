@@ -154,6 +154,20 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     assert User.find_by!(email: "mate@example.com").organizations.sole.control_plane_execution_allowed?
   end
 
+  test "an account added by mistake can be removed again, and one in use cannot" do
+    @admin.organizations.sole.update!(onboarded_at: Time.current)
+    sign_in(@admin)
+    post users_path, params: { email: "typo@example.com" }
+    typo = User.find_by!(email: "typo@example.com")
+    assert_difference([ "User.count", "Organization.count" ], -1) { delete user_path(typo) }
+
+    post users_path, params: { email: "mate@example.com" }
+    mate = User.find_by!(email: "mate@example.com")
+    server!(mate.organizations.sole)
+    assert_no_difference([ "User.count", "Organization.count" ]) { delete user_path(mate) }
+    assert_match(/last owner/, flash[:alert])
+  end
+
   test "an organization that uses the operator's things cannot become a customer until it has its own" do
     team = Organization.create!(name: "Team")
     theirs = SshKey.create!(name: "laptop", private_key: valid_private_key)
