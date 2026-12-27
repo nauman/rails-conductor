@@ -62,7 +62,8 @@ module TenantLimits
     over_plan(standing.plan, "#{standing.plan.people} people, open invitations included", trial: standing.trial?)
   end
 
-  def people(organization) = Organization.uncached { organization.memberships.count + organization.invitations.pending.count }
+  # Invitations first: somebody who accepts one in between is then counted twice, not missed.
+  def people(organization) = Organization.uncached { organization.invitations.pending.count + organization.memberships.count }
 
   # The count and what is added to it belong together. This runs inside the transaction of
   # the save it is asked for, so the next one counts when this one is in.

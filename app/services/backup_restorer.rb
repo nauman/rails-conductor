@@ -14,9 +14,10 @@ class BackupRestorer
   class Failed < StandardError; end
 
   # Free space asked for before anything is written. The dump is rebuilt twice (throwaway,
-  # then beside the live one), and filling the disk would stop the live database.
+  # then beside the live one), and filling the disk would stop the live database. The margin
+  # is for the log Postgres writes meanwhile, a gigabyte before it starts to reuse it.
   COMPRESSION = 8
-  MARGIN = 500.megabytes
+  MARGIN = 1500.megabytes
 
   # Why this app's backups cannot be brought back with a button, or nil.
   def self.refusal(app)
@@ -35,7 +36,7 @@ class BackupRestorer
     BackupRestore.reap_stale
     return "A restore of #{app.name} is already running." if BackupRestore.active.exists?(app: app)
     return "#{app.name} is being deployed. Wait for that to finish." if app.deployments.in_progress.any?
-    return "A backup of #{app.name} is being made. Wait for that to finish." if app.backups.any? { |b| b.status == "running" && !b.stuck_running? }
+    return "A backup of #{app.name} is being made. Wait for that to finish." if app.backups.any?(&:being_made?)
 
     nil
   end
@@ -120,9 +121,17 @@ class BackupRestorer
     @restore.update!(previous_database: find_copy) if @restore.previous_database
   end
 
-  def delete_copy!
+  # shown: the copy somebody was asked about. When it turns out that another one is kept, this
+  # could be the only one with the data they mean to keep.
+  def delete_copy!(shown = @restore.previous_database)
     claim(:deleting) do |status|
-      @client.drop_copy(@restore.previous_database)
+      kept = @restore.previous_database
+      unless kept == shown
+        raise Failed, "The kept copy is now #{kept}, not #{shown.presence || 'the one you saw'}. Nothing was deleted. " \
+                      "Check the app's data before you decide which one can go."
+      end
+
+      @client.drop_copy(kept)
       @restore.finish(status, @restore.detail, previous_database: nil)
     end
   end

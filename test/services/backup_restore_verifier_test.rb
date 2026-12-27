@@ -128,14 +128,14 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     _, ssh = verify(healthy_responses)
     joined = ssh.commands.join("\n")
 
-    assert_match(/docker rm -f conductor-verify-/, joined)
+    assert_match(/docker rm -f -v conductor-verify-/, joined)
     assert_match(%r{rm -f /tmp/conductor-verify-}, joined)
   end
 
   test "cleanup still runs when the restore fails" do
     _, ssh = verify(healthy_responses.merge("gunzip" => :fail))
 
-    assert_match(/docker rm -f conductor-verify-/, ssh.commands.join("\n"),
+    assert_match(/docker rm -f -v conductor-verify-/, ssh.commands.join("\n"),
                  "a failed verification must not leak a container onto the box")
   end
 
@@ -253,10 +253,14 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
   end
 
   test "a dump from before that with only the cache in it is no backup" do
-    give_the_app_its_own_postgres(made: 1.minute.from_now)
-    result, = verify(healthy_responses.merge("pg_database" => "shop_production_cache", "psql -U postgres -d postgres -tAc" => "0"))
+    [ [ "shop_production_cache", Database::RAILS_COMPANIONS ], [ "shop_production_cache", [] ],
+      [ "oldshop_production_queue", Database::RAILS_COMPANIONS ] ].each do |held, companions|
+      @org.database_clusters.destroy_all
+      give_the_app_its_own_postgres(made: 1.minute.from_now, companions: companions)
+      result, = verify(healthy_responses.merge("pg_database" => held, "psql -U postgres -d postgres -tAc" => "0"))
 
-    assert_equal "failed", result.status
+      assert_equal "failed", result.status, held
+    end
   end
 
   test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do

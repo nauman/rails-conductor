@@ -68,11 +68,36 @@ class StorageConnectionTest < ActionDispatch::IntegrationTest
     assert_equal "sekret456", connection.api_secret, "a blank field keeps the stored key"
   end
 
-  test "a change to a working connection has to pass again" do
+  test "a change to a working connection is kept only if it works too" do
     tested(true) { post storage_connections_path, params: { credential: WASABI } }
     connection = @org.credentials.last
-    tested(false) { patch storage_connection_path(connection), params: { credential: { api_secret: "other" } } }
-    refute connection.reload.verified?
+    tested(false, "The secret key does not belong to it.") do
+      patch storage_connection_path(connection), params: { credential: { region: "eu-central-2", api_secret: "other-one" } }
+    end
+    assert_response :unprocessable_entity
+    assert_match(/Nothing was changed.*does not belong/, response.body)
+    assert_no_match(/other-one/, response.body)
+    assert_equal [ "eu-central-1", "sekret456", true ], [ connection.reload.region, connection.api_secret, connection.verified? ]
+
+    tested(true) { patch storage_connection_path(connection), params: { credential: { region: "eu-central-2", api_secret: "other-one" } } }
+    assert_equal [ "eu-central-2", "other-one", true ], [ connection.reload.region, connection.api_secret, connection.verified? ]
+
+    tested(false) { patch storage_connection_path(connection), params: { credential: { name: "New name" } } }
+    assert_equal "New name", connection.reload.name
+  end
+
+  test "changing how long a backup is kept does not move it to other storage" do
+    connections = %w[acme-old acme-new].map do |bucket|
+      @org.credentials.create!(name: bucket, provider: "object_storage", storage_vendor: "wasabi", api_key: "AK", api_secret: "SK",
+                               region: "eu-west-2", bucket_name: bucket, verified_at: Time.current)
+    end
+    backup = @org.backups.create!(app: @org.apps.create!(name: "Shop", slug: "shop"), credential: connections.first, schedule: "daily")
+    connections.first.update!(active: false)
+
+    get edit_backup_path(backup)
+    assert_select "select[name='backup[credential_id]'] option[selected]", count: 1 do |chosen|
+      assert_equal connections.first.id.to_s, chosen.first["value"]
+    end
   end
 
   test "what would end up in a host name is checked" do

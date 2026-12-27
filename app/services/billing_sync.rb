@@ -16,7 +16,7 @@ class BillingSync
       next "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
 
       outcome = store(organization, found)
-      organization.subscription.live? ? outcome : [ outcome, take_up_another(organization) ].compact.join(", ")
+      organization.subscription.paid? ? outcome : [ outcome, take_up_another(organization) ].compact.join(", ")
     end
   end
 
@@ -45,9 +45,13 @@ class BillingSync
     outcome
   end
 
+  # Any that is live in place of one that ended, but only a paid one in place of one that has
+  # not: that one's days of grace are still running.
   def take_up_another(organization)
-    known = organization.subscription&.stripe_id
-    other = live(organization).find { |found| found["id"] != known } or return
+    known = organization.subscription
+    others = live(organization).reject { |found| found["id"] == known&.stripe_id }
+    others.select! { |found| Subscription::PAID.include?(found["status"]) } if known&.live?
+    other = others.first or return
     "now #{other['id']}: #{store(organization, other)}"
   end
 
@@ -57,9 +61,11 @@ class BillingSync
       # An old subscription's last events must not overwrite the one in use.
       return "older subscription, ignored" unless Subscription::LIVE.include?(found["status"])
 
-      if subscription.live? && still_live?(subscription.stripe_id)
+      in_use = (status_of(subscription.stripe_id) if subscription.live?)
+      if Subscription::LIVE.include?(in_use)
         Rails.logger.error("[billing] organization #{organization.id} has two live subscriptions: #{subscription.stripe_id}, #{found['id']}")
-        return "second live subscription: refund and cancel one in Stripe"
+        replaces = Subscription::PAID.include?(found["status"]) && !Subscription::PAID.include?(in_use)
+        return "second live subscription: refund and cancel one in Stripe" unless replaces
       end
       subscription.past_due_since = subscription.ended_at = nil
     end
@@ -69,11 +75,11 @@ class BillingSync
   end
 
   # Our copy says so. The event that it ended may still be on its way, or lost.
-  def still_live?(stripe_id)
-    Subscription::LIVE.include?(@client.get("/v1/subscriptions/#{stripe_id}")["status"])
+  def status_of(stripe_id)
+    @client.get("/v1/subscriptions/#{stripe_id}")["status"]
   rescue StripeClient::Error => e
     raise unless e.code == "resource_missing"
-    false
+    nil
   end
 
   def attributes(subscription, found)

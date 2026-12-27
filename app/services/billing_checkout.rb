@@ -73,7 +73,8 @@ class BillingCheckout
   def fits!(plan)
     servers = @organization.servers.count
     unless plan.covers_servers?(servers)
-      raise Refused, "#{plan.name} covers #{plan.servers} servers and you have #{servers}. Remove some first, or pick a larger plan."
+      raise Refused, "#{plan.name} covers #{plan.servers} servers and you have #{servers}. " +
+                     (Plan.all.any? { |other| other.covers_servers?(servers) } ? "Remove some first, or pick a larger plan." : "Please contact support for a plan of that size.")
     end
 
     people = TenantLimits.people(@organization)
@@ -111,11 +112,12 @@ class BillingCheckout
   end
 
   # A checkout left open in another tab could still be paid. Asked from Stripe: one whose
-  # answer got lost is open there, and nobody here ever heard of it.
+  # answer got lost is open there, and nobody here ever heard of it. The one we know is looked
+  # at last: paid any earlier than that, it is in no list of open ones.
   def close_open_checkouts
-    refuse_while_paying!
     open = @client.get("/v1/checkout/sessions", customer: @organization.stripe_customer_id, status: "open", limit: 100).fetch("data")
     open.each { |session| @client.post("/v1/checkout/sessions/#{session.fetch('id')}/expire") }
+    refuse_while_paying!
   rescue StripeClient::Error
     refuse_while_paying! # it was paid at this very moment
     raise
