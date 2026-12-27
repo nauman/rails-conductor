@@ -246,6 +246,10 @@ class Organization < ApplicationRecord
   def treat_as_team!(by:)
     with_lock do
       raise SourceChangeRefused, "#{name} is not a customer organization." unless customer?
+      # Nobody would look at its subscription any more, and Stripe would go on charging.
+      if subscription&.live? && subscription.cancel_at.nil?
+        raise SourceChangeRefused, "#{name} pays for a subscription. Cancel it in Stripe first."
+      end
 
       change_source!(nil, reason: "marked as the operator's team", by: by)
     end

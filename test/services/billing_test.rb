@@ -117,6 +117,31 @@ class BillingTest < ActiveSupport::TestCase
     assert_equal 2, @stripe.sessions.size
   end
 
+  test "a checkout that is paid while the next one is being opened is not paid for twice" do
+    checkout.subscribe(Plan.find("starter"), "month", email: "o@example.com", success_url: "a", cancel_url: "b")
+    first = @org.reload.stripe_checkout_session_id
+    @stripe.define_singleton_method(:call) do |verb, path, params, once = nil|
+      # After any look at the session itself, and Stripe's list of subscriptions is behind.
+      if [ verb, path ] == [ "GET", "/v1/checkout/sessions" ] && sessions[first]["status"] == "open"
+        subscriptions.delete(pay(first)["id"])
+      end
+      super(verb, path, params, once)
+    end
+    assert_match(/being processed/, assert_raises(BillingCheckout::Refused) { subscribe! }.message)
+    assert_equal 1, @stripe.sessions.size
+  end
+
+  test "somebody with more servers than any plan covers is told whom to ask" do
+    @org.stub(:servers, Struct.new(:count).new(31)) do
+      paying = BillingCheckout.new(@org, client: @client)
+      @org.stub(:reload, @org) do
+        error = assert_raises(BillingCheckout::Refused) { paying.subscribe(Plan.all.last, "month", email: "o@example.com", success_url: "a", cancel_url: "b") }
+        assert_match(/contact support/, error.message)
+        assert_no_match(/larger plan/, error.message)
+      end
+    end
+  end
+
   test "changing plan goes through Stripe's confirmation page, and not to one that is too small" do
     subscribe!("growth")
     checkout.change(Plan.find("business"), "month", return_url: "https://x.example")
@@ -203,6 +228,46 @@ class BillingTest < ActiveSupport::TestCase
     assert_equal second["id"], @org.subscription.stripe_id
   end
 
+  test "a paid one is used in place of one whose payment failed" do
+    travel_past_trial
+    first = subscribe!
+    first["status"] = "unpaid"
+    sync(first["id"])
+    @org.subscription.update!(past_due_since: 20.days.ago)
+    assert standing.locked?
+    second = @stripe.subscribe(@org.stripe_customer_id, @stripe.prices.first)
+    FakeStripe.during(@stripe) { BillingSweepJob.perform_now }
+    assert_equal [ true, second["id"] ], [ standing.active?, @org.subscription.stripe_id ]
+    sync(first["id"])
+    assert_equal [ true, second["id"] ], [ standing.active?, @org.subscription.stripe_id ], "the old one's events change nothing"
+  end
+
+  test "an organization that Stripe charges does not become the operator's own" do
+    found = subscribe!
+    assert_match(/Cancel/, assert_raises(Organization::SourceChangeRefused) { @org.reload.treat_as_team!(by: @owner) }.message)
+    assert @org.reload.customer?
+    found.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    sync(found["id"])
+    @org.reload.treat_as_team!(by: @owner)
+    refute @org.reload.customer?
+  end
+
+  test "two card checks at once end with one customer" do
+    calls = 0
+    http = lambda do |_verb, path, _params|
+      if path == "/v1/customers"
+        calls += 1
+        # The other request was faster, and wrote its own down.
+        Organization.where(id: @org.id).update_all(stripe_customer_id: "cus_first")
+        [ 200, { id: "cus_second" }.to_json ]
+      else
+        [ 200, { id: "seti_1", client_secret: "s" }.to_json ]
+      end
+    end
+    StripeCardCheck.new(http: http).start!(@org, email: "o@example.com")
+    assert_equal [ 1, "cus_first" ], [ calls, @org.reload.stripe_customer_id ]
+  end
+
   test "a checkout paid long ago, for a subscription that is over, stands in nobody's way" do
     first = subscribe!
     first.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
@@ -277,6 +342,14 @@ class BillingTest < ActiveSupport::TestCase
     lock = counted.index { |sql| sql.include?("FOR NO KEY UPDATE") }
     count = counted.index { |sql| sql.match?(/COUNT\(\*\) FROM "servers"/) }
     assert lock && count && lock < count, "the count comes after the lock, in the same transaction"
+  end
+
+  test "somebody who joins during the count is counted twice, never not at all" do
+    counted = []
+    seen = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| counted << payload[:sql][/COUNT\(\*\) FROM "(invitations|memberships)"/, 1] }
+    TenantLimits.people(@org)
+    ActiveSupport::Notifications.unsubscribe(seen)
+    assert_equal %w[invitations memberships], counted.compact
   end
 
   test "a payment the bank has not confirmed is no subscription" do
