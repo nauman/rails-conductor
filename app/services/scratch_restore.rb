@@ -84,17 +84,28 @@ class ScratchRestore
     # be there: its cache coming back proves nothing about its data. A dump of one
     # database names none, and lands in `postgres`. One from before this database was
     # made is of an earlier one, whose name nobody has to know: it is judged by what it
-    # holds, and a cache or a queue is no data under any name.
+    # holds. One that is called like a cache or a queue comes last, and what Rails keeps in
+    # those is not counted (NO_DATA).
     app = @backup.app
     expected = app&.dedicated_database(server: @server) if app&.derived_database_url(server: @server)
     if expected && @run.created_at < expected.created_at && names.exclude?(expected.name)
-      names = names.reject { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
+      companions, names = names.partition { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
+      @maybe_companion = names.empty? && companions.any?
+      names += companions
       expected = nil
     end
     @database = (names.any? && expected&.name) || names.first || "postgres"
   end
 
-  def tables = query(database, "select count(*) from information_schema.tables where table_schema='public'").to_i
+  # The tables of a Rails cache, queue or cable database, which are nobody's data.
+  NO_DATA = "^(solid_(cache|queue|cable)_.*|schema_migrations|ar_internal_metadata)$".freeze
+
+  def tables
+    name = database
+    sql = "select count(*) from information_schema.tables where table_schema='public'"
+    sql += " and table_name !~ '#{NO_DATA}'" if @maybe_companion
+    query(name, sql).to_i
+  end
 
   # Best-effort: a table count proves schema, a row count proves data. Nil
   # rather than zero when it cannot be measured, so "unknown" never reads as "empty".

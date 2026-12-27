@@ -75,6 +75,18 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     assert_match(/already used by something else/, @deployment.reload.log)
   end
 
+  test "a domain changed during the build is the one that is routed, one taken away is not" do
+    App.find(@app.id).update_columns(domain: "new.example.com")
+    ssh = FakeSsh.new
+    assert republish(ssh)
+    assert_equal [ "new.example.com" ], ssh.commands.grep(/kamal-proxy deploy/).map { |cmd| cmd[/--host (\S+)/, 1] }
+
+    App.find(@app.id).update_columns(domain: nil)
+    ssh = FakeSsh.new
+    assert republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+  end
+
   # The proxy CLI is `ls`; StrayProxyCleaner uses the same. `list` silently
   # returns nothing, which would fall back to a derived key and create a SECOND
   # service for the host — the intermittent-502 failure this fix exists to avoid.
