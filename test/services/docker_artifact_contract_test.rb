@@ -12,7 +12,7 @@ class DockerArtifactContractTest < ActiveSupport::TestCase
 
     def execute_with_status(cmd)
       @commands << cmd
-      { success: true, output: @output, stderr: "" }
+      { success: true, stdout: @output, output: @output, stderr: "" }
     end
     def output = @output
     def success? = true

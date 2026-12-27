@@ -120,16 +120,17 @@ class AppDeployer
   # exit 0, so the old exec!-based path could neither see a real failure nor
   # trust a real success — execute_with_status captures the exit code and keeps
   # stderr as log output.
-  def run(command, display: command)
+  def run(command, display: command) = run_for_result(command, display: display)[:success] ? true : false
+
+  def run_for_result(command, display: command)
     log "> #{display}"
     result = ssh.execute_with_status(command)
     if result[:success]
       log result[:output] if result[:output].present?
-      true
     else
-      log "FAILED (exit #{result[:exit_code]}): #{result[:stderr].presence || result[:output]}"
-      false
+      log "FAILED (exit #{result[:exit_code] || "unknown"}): #{result[:stderr].presence || result[:output]}"
     end
+    result
   end
 
   # For a command that can take many minutes: its output reaches the log while it runs.
@@ -153,7 +154,7 @@ class AppDeployer
     log pending.chomp if pending.present?
     return true if result && result[:success]
 
-    log "FAILED (#{result ? "exit #{result[:exit_code]}" : ssh.error})"
+    log "FAILED (#{result && result[:exit_code] ? "exit #{result[:exit_code]}" : ssh.error})"
     false
   end
 
@@ -480,9 +481,9 @@ class AppDeployer
 
     if created
       # Get container ID
-      run(app.running_container_command(app.container_name))
-      if ssh.output.present?
-        app.update!(container_id: ssh.output.strip)
+      container = container_id_of(app.container_name)
+      if container.present?
+        app.update!(container_id: container)
         true
       else
         false
@@ -602,8 +603,10 @@ class AppDeployer
   def container_id_of(name) = first_id(app.running_container_command(name))
 
   # The first id in the answer, "" when there is none, nil when the server did not answer.
+  # From stdout alone: a warning of the login shell on stderr is not an id.
   def first_id(command)
-    ssh.output.to_s.split.first.to_s if run(command)
+    result = run_for_result(command)
+    result[:stdout].to_s.split.first.to_s if result[:success]
   end
 
   def candidate_running?

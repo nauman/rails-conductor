@@ -84,6 +84,10 @@ class SshConnection
     end
   end
 
+  # A command that a signal ended, or whose channel closed early, reports no exit status.
+  # Whatever it was doing, it is not known to have done it.
+  NO_EXIT_STATUS = "The remote command ended without an exit status".freeze
+
   # input: sent to the command's standard input, for what must not be seen in the server's
   # process list.
   def execute_with_status(command, input: nil)
@@ -121,13 +125,12 @@ class SshConnection
       ssh.loop
     end
 
-    exit_code ||= 0
     @output = stdout.presence || stderr.presence
 
-    if exit_code.zero?
+    if exit_code == 0
       { success: true, exit_code: exit_code, stdout: stdout, stderr: stderr, output: @output }
     else
-      @error = stderr.presence || stdout.presence || "Remote command failed"
+      @error = stderr.presence || stdout.presence || (exit_code ? "Remote command failed" : NO_EXIT_STATUS)
       { success: false, exit_code: exit_code, stdout: stdout, stderr: stderr, output: @output }
     end
   rescue Net::SSH::AuthenticationFailed => e
@@ -191,8 +194,8 @@ class SshConnection
       ssh.loop
     end
 
-    exit_code ||= 0
-    { success: exit_code.zero?, exit_code: exit_code }
+    failure(NO_EXIT_STATUS) if exit_code.nil?
+    { success: exit_code == 0, exit_code: exit_code }
   rescue Net::SSH::AuthenticationFailed => e
     block.call(:stderr, "Authentication failed: #{e.message}\n") if block
     failure("Authentication failed: #{e.message}")

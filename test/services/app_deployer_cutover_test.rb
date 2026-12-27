@@ -25,7 +25,7 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     def execute_with_status(cmd)
       @commands << cmd
       failed = @fail_on && cmd.include?(@fail_on)
-      { success: !failed, exit_code: failed ? 5 : 0, output: output_for(cmd), stderr: failed ? "forced failure" : "" }
+      { success: !failed, exit_code: failed ? 5 : 0, stdout: output_for(cmd), output: @last_output, stderr: failed ? "forced failure" : "" }
     end
 
     def output = @last_output.to_s
@@ -270,6 +270,26 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
       assert_match(/did not say which containers/, @deployer.error.to_s)
       assert_empty ssh.commands.grep(/docker (rm|stop|run -d|update)|kamal-proxy deploy/)
     end
+  end
+
+  # The login shell's own warnings are on stderr before Docker is asked anything.
+  test "a warning of the login shell is not taken for a container" do
+    first_deploy = Class.new(FakeSsh) do
+      def execute_with_status(cmd)
+        return super unless cmd.start_with?("docker ps -q")
+
+        @commands << cmd
+        found = @commands.grep(/docker run -d/).any? && cmd.include?("name=^/app-") ? "newcid111\n" : ""
+        warning = "bash: warning: setlocale: LC_ALL: cannot change locale\n"
+        { success: true, exit_code: 0, stdout: found, stderr: warning, output: @last_output = found.presence || warning }
+      end
+    end
+
+    ssh = first_deploy.new
+    assert cutover(ssh)[:start_candidate]
+    assert ssh.commands.any? { |c| c.start_with?("docker run -d") }, "the release was never started"
+    assert_equal "newcid111", @app.reload.container_id
+    assert_empty ssh.commands.grep(/bash:/)
   end
 
   test "an old release that will not stop is not a deploy that succeeded" do

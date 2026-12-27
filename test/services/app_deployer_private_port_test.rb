@@ -8,7 +8,7 @@ class AppDeployerPrivatePortTest < ActiveSupport::TestCase
     attr_reader :commands
     def initialize = @commands = []
     def execute(cmd) = (@commands << cmd; true)
-    def execute_with_status(cmd) = (@commands << cmd; { success: true, output: "cid1\n", stderr: "" })
+    def execute_with_status(cmd) = (@commands << cmd; { success: true, stdout: "cid1\n", output: "cid1\n", stderr: "" })
     def output = "cid1\n"
     def success? = true
     def error = nil

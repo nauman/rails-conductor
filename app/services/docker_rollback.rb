@@ -156,8 +156,7 @@ class DockerRollback
     if res[:success]
       # `docker run -d` succeeding means the daemon accepted it, not that the
       # process stayed up. Confirm before calling the rollback done.
-      check = @ssh.execute_with_status(app.running_container_command(app.container_name))
-      return true if check[:output].to_s.strip.present?
+      return true if rolled_back_container.present?
 
       fail_with("Rolled-back container #{ref(version)} exited immediately")
       return false
@@ -191,8 +190,7 @@ class DockerRollback
     return true if app.domain.blank?
     return true if app.server.edge_type.blank? || app.server.edge_type == "none"
 
-    res = @ssh.execute_with_status(app.running_container_command(app.container_name))
-    container = res[:output].to_s.strip
+    container = rolled_back_container
     return fail_with("Rolled back container did not start — edge not repointed") if container.blank?
 
     app.update!(container_id: container)
@@ -205,6 +203,12 @@ class DockerRollback
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")
     false
+  end
+
+  # From stdout alone: a warning of the login shell on stderr is not an id.
+  def rolled_back_container
+    res = @ssh.execute_with_status(app.running_container_command(app.container_name))
+    res[:stdout].to_s.split.first if res[:success]
   end
 
   # Recorded before the swap so a failed repoint can name what the edge used to
@@ -220,7 +224,7 @@ class DockerRollback
   # server did not answer, which is not the same as nothing running.
   def live_containers
     res = @ssh.execute_with_status(%(docker ps -q -f "label=service=#{esc(app.resource_key)}"))
-    (res[:stdout] || res[:output]).to_s.split if res[:success]
+    res[:stdout].to_s.split if res[:success]
   end
 
   def ref(version) = "#{app.image_name}:#{version}"

@@ -28,9 +28,9 @@ class DockerRollbackTest < ActiveSupport::TestCase
     def execute_with_status(cmd)
       @commands << cmd
       return { success: true, output: (@present ? "PRESENT" : ""), stderr: "" } if cmd.include?("image inspect")
-      return { success: true, output: "livecid777", stderr: "" } if cmd.include?("label=service=")
+      return { success: true, stdout: "livecid777", output: "livecid777", stderr: "" } if cmd.include?("label=service=")
       return { success: @boot, output: @boot ? "" : "", stderr: @boot ? "" : "boom" } if cmd.start_with?("docker run")
-      return { success: true, output: @container, stderr: "" } if cmd.include?("docker ps -q")
+      return { success: true, stdout: @container, output: @container, stderr: "" } if cmd.include?("docker ps -q")
 
       { success: true, output: "", stderr: "" }
     end
@@ -137,7 +137,7 @@ class DockerRollbackTest < ActiveSupport::TestCase
       def execute_with_status(cmd)
         return super.merge(success: cmd.exclude?(stuck.to_s)) if stuck && cmd.start_with?("docker stop")
 
-        cmd.include?("label=service=") ? super.merge(output: "cid1\ncid2\n") : super
+        cmd.include?("label=service=") ? super.merge(stdout: "cid1\ncid2\n") : super
       end
     end
 
@@ -162,6 +162,18 @@ class DockerRollbackTest < ActiveSupport::TestCase
     refute rollback.rollback!("abc1234")
     assert_match(/Nothing was stopped/, rollback.error)
     assert silent.commands.none? { |c| c.start_with?("docker stop", "docker run") }
+  end
+
+  test "a warning of the login shell is not a container that runs" do
+    warns = Class.new(FakeSsh) do
+      def execute_with_status(cmd)
+        super.then { |r| cmd.include?("docker ps -q") ? r.merge(stdout: "", stderr: "bash: warning", output: "bash: warning") : r }
+      end
+    end.new
+    rollback = DockerRollback.new(@app, @deployment, ssh: warns)
+    refute rollback.rollback!("abc1234")
+    assert_match(/exited immediately/, rollback.error)
+    assert_empty warns.commands.grep(/bash:/)
   end
 
   test "the command that stops a release says whether it is gone" do
