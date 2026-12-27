@@ -24,8 +24,9 @@ class OrganizationExport
 
   private
 
-  # https://name:token@host is a secret in the middle of something that is none.
-  def without_logins(text) = text&.gsub(%r{(\w+://)[^/@\s]+@}, '\1')
+  # https://name:token@host is a secret in the middle of something that is none. It ends
+  # before the first "/", "?" or "#": an "@" after that is part of the address.
+  def without_logins(text) = text&.gsub(%r{(\w+://)[^/?#\s"']+@}, '\1')
 
   def app_row(app)
     app.slice(:name, :branch, :deploy_method, :app_type, :domain, :health_check_path)
