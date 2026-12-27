@@ -35,10 +35,7 @@ class EdgeMove
   def domain = app.domain.downcase
 
   def publish(upstream)
-    unless container_edge?
-      others = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:domain).compact_blank.map(&:downcase)
-      return edge.move_app(domain: domain, upstream: upstream, window: app.loopback_upstreams, keep: others - [ domain ])
-    end
+    return edge.move_app(**on_caddy(upstream)) unless container_edge?
 
     # Only kamal-proxy checks a target before it uses it.
     edge.publish(domain: domain, upstream: upstream, health_check_path: app.health_check_path) do |route|
@@ -47,15 +44,27 @@ class EdgeMove
     [ domain ]
   end
 
-  # On Caddy the app's own domain speaks for all of them: they are one change.
+  def on_caddy(upstream)
+    others = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:domain).compact_blank.map(&:downcase)
+    { domain: domain, upstream: upstream, window: app.loopback_upstreams, home: app.home_upstream, keep: others - [ domain ] }
+  end
+
+  # They are one change, but some can have been on the new address before it.
   def settle(upstream, error)
-    there = begin
-      edge.domains_on(upstream)
+    here, elsewhere = begin
+      where_now(upstream)
     rescue StandardError => e
       raise Unclear, "#{error.message}, and the edge could not be asked where traffic goes now (#{e.message})"
     end
-    raise error unless there.include?(domain)
+    raise error if here.empty?
+    return here if elsewhere.empty?
 
-    container_edge? ? [ domain ] : there
+    raise Unclear, "#{error.message}, and #{here.join(', ')} is on the new address while #{elsewhere.join(', ')} is not"
+  end
+
+  def where_now(upstream)
+    return edge.app_now(**on_caddy(upstream)).values_at(:here, :elsewhere) unless container_edge?
+
+    [ edge.domains_on(upstream) & [ domain ], [] ]
   end
 end
