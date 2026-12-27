@@ -5,10 +5,8 @@
 class OrganizationDeletion
   class Refused < StandardError; end
 
-  STILL_CHARGED = "Cancel the subscription on the Billing page first, so that you are not charged again.".freeze
-
   def self.refusal(organization)
-    return STILL_CHARGED if organization.subscription&.live? && organization.subscription.cancel_at.nil?
+    return BillingCheckout::STILL_CHARGED if organization.subscription&.live? && organization.subscription.cancel_at.nil?
     return "Conductor itself runs from this organization." if organization.apps.where(self_managed: true).exists?
     return "A deploy is running. Wait for it to finish." if Deployment.in_progress.where(app_id: organization.apps.select(:id)).exists?
     return "A backup is being brought back. Wait for it to finish." if BackupRestore.active.exists?(organization: organization)

@@ -47,10 +47,19 @@ module Admin
 
     def team
       organization = Organization.find(params[:id])
-      organization.treat_as_team!(by: current_user)
+      # A checkout still open could be paid afterwards, and nobody would look at it any more.
+      # One lock over both, so that no other opens in between.
+      Billing.lock(organization) do
+        BillingCheckout.new(organization).settle! if Billing.applies_to?(organization)
+        organization.treat_as_team!(by: current_user)
+      end
       redirect_to admin_organization_path(organization), notice: "#{organization.name} is now trusted as your own team."
     rescue Organization::SourceChangeRefused => e
       redirect_to admin_organization_path(params[:id]), alert: e.message
+    rescue BillingCheckout::Refused, StripeClient::Error, EdgeLock::Busy => e
+      Rails.logger.warn("[billing] organization #{params[:id]} stays a customer: #{e.message}")
+      redirect_to admin_organization_path(params[:id]), alert: "Nothing was changed, because its billing could not be settled. " \
+                                                               "Cancel its subscription in Stripe, or try again in a minute."
     end
 
     # A plan without Stripe: a pilot customer invoiced by hand, or a gift.

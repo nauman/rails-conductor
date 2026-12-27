@@ -121,14 +121,14 @@ class BackupRestorer
     @restore.update!(previous_database: find_copy) if @restore.previous_database
   end
 
-  # shown: the copy somebody was asked about. When it turns out that another one is kept, this
-  # could be the only one with the data they mean to keep.
-  def delete_copy!(shown = @restore.previous_database)
+  # shown: the copy somebody was asked about (BackupRestore#kept_copy). When it turns out that
+  # another one is kept, this could be the only one with the data they mean to keep.
+  def delete_copy!(shown = @restore.kept_copy)
     claim(:deleting) do |status|
       kept = @restore.previous_database
-      unless kept == shown
-        raise Failed, "The kept copy is now #{kept}, not #{shown.presence || 'the one you saw'}. Nothing was deleted. " \
-                      "Check the app's data before you decide which one can go."
+      unless @restore.kept_copy == shown
+        raise Failed, "The databases were switched since you saw this page, and the kept copy is now #{kept}. Nothing was " \
+                      "deleted. Check the app's data before you decide which one can go."
       end
 
       @client.drop_copy(kept)

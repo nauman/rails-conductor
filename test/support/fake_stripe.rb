@@ -47,7 +47,7 @@ class FakeStripe
     id = "sub_#{subscriptions.size + 1}"
     subscriptions[id] = { "id" => id, "object" => "subscription", "customer" => customer, "status" => status, "metadata" => {},
                           "cancel_at" => nil, "cancel_at_period_end" => false, "ended_at" => nil,
-                          "items" => { "data" => [ { "id" => "si_#{id}", "price" => price, "current_period_end" => 30.days.from_now.to_i } ] } }
+                          "items" => { "data" => [ { "id" => "si_#{id}", "price" => price, "current_period_start" => Time.current.to_i, "current_period_end" => 30.days.from_now.to_i } ] } }
   end
 
   def requests(verb, path) = calls.select { |v, p, _| v == verb && p == path }.map(&:last)

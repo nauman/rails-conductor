@@ -151,6 +151,35 @@ class BillingFlowTest < ActionDispatch::IntegrationTest
     assert_select "a[href='#{billing_path}']", 0
   end
 
+  test "an organization becomes the operator's own only when nothing can be paid for it any more" do
+    admin = User.create!(email: "admin@example.com", admin: true)
+    Organization.create_for(admin, name: "Ours").update!(onboarded_at: Time.current)
+    checkout = -> { BillingCheckout.new(@org.reload).subscribe(Plan.find("starter"), "month", email: "o@example.com", success_url: "a", cancel_url: "b") }
+    FakeStripe.during(@stripe) do
+      checkout.call
+      sign_in(admin)
+      first = @stripe.sessions.values.sole
+      @stripe.down = true
+      post team_admin_organization_path(@org)
+      assert_match(/Nothing was changed/, flash[:alert])
+      assert @org.reload.customer?
+
+      # Paid, and the event about it is still on its way.
+      @stripe.down = false
+      @stripe.pay(first["id"])
+      post team_admin_organization_path(@org)
+      assert_match(/Nothing was changed/, flash[:alert])
+      assert @org.reload.customer?
+
+      @stripe.subscriptions.values.sole.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+      checkout.call
+      post team_admin_organization_path(@org)
+      refute @org.reload.customer?
+      assert_equal %w[complete expired], @stripe.sessions.values.pluck("status")
+      assert_match(/does not need a plan/, assert_raises(BillingCheckout::Refused) { checkout.call }.message)
+    end
+  end
+
   test "an admin gives a plan without Stripe, but not on top of one that is charged" do
     admin = User.create!(email: "admin@example.com", admin: true)
     Organization.create_for(admin, name: "Ours").update!(onboarded_at: Time.current)

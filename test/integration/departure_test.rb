@@ -110,6 +110,14 @@ class DepartureTest < ActionDispatch::IntegrationTest
     assert_no_match(/ghp_t0ken|pa55|pw9/, response.body)
     assert_includes response.body, "https://github.com/x/y.git"
     assert_includes response.body, "psql postgres://db/x"
+    [ %(curl "https://api.example.com?email=a@example.org"), %(curl 'https://example.com#a@b' "https://example.com" "x@y"), "mail https://example.com/a@b" ].each do |command|
+      @org.cron_jobs.first.update_columns(command: command)
+      get export_departure_path
+      assert_equal command, response.parsed_body["scheduled_jobs"].first["command"]
+    end
+    @org.cron_jobs.first.update_columns(command: "psql postgres://u:p@w9@db/x")
+    get export_departure_path
+    assert_equal "psql postgres://db/x", response.parsed_body["scheduled_jobs"].first["command"]
     @org.apps.first.update_columns(repository_url: "git@github.com:x/y.git")
     get export_departure_path
     assert_includes response.body, "git@github.com:x/y.git"

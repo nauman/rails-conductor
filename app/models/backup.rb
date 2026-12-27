@@ -259,13 +259,14 @@ class Backup < ApplicationRecord
   #
   # Not while a restore replaces the database: the dump would be of either one, or of a
   # copy halfway. Under the app's lock, which a restore takes to start (BackupRestorer), so
-  # one of the two always sees the other. False: not now.
-  def begin_run!
-    return update!(status: "running", last_run_at: Time.current) if app.nil?
-
-    app.with_lock do
+  # one of the two always sees the other. The run starts under it as well: another backup of
+  # the same row that ends now says "completed" there. False: not now.
+  def begin_run!(run = nil)
+    # Without an app there is nothing to restore into, and its own row serves as well.
+    (app || self).with_lock do
       next false if being_restored?
 
+      run&.start!
       update!(status: "running", last_run_at: Time.current)
     end
   end

@@ -131,6 +131,18 @@ class BillingTest < ActiveSupport::TestCase
     assert_equal 1, @stripe.sessions.size
   end
 
+  test "a payment that an event told us of is not paid for again while Stripe's list is behind" do
+    subscribe!
+    def @stripe.call(verb, path, params, once = nil) = path == "/v1/subscriptions" ? [ 200, { data: [] }.to_json ] : super
+    assert_match(/already have a subscription/, assert_raises(BillingCheckout::Refused) { subscribe! }.message)
+    assert_equal 1, @stripe.sessions.size
+
+    # Unless it has ended, and only our copy does not know.
+    @stripe.subscriptions.values.sole.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    subscribe!("growth")
+    assert_equal 2, @stripe.sessions.size
+  end
+
   test "somebody with more servers than any plan covers is told whom to ask" do
     @org.stub(:servers, Struct.new(:count).new(31)) do
       paying = BillingCheckout.new(@org, client: @client)
@@ -240,6 +252,31 @@ class BillingTest < ActiveSupport::TestCase
     assert_equal [ true, second["id"] ], [ standing.active?, @org.subscription.stripe_id ]
     sync(first["id"])
     assert_equal [ true, second["id"] ], [ standing.active?, @org.subscription.stripe_id ], "the old one's events change nothing"
+  end
+
+  test "going back to one that was never paid brings no new days of grace" do
+    travel_past_trial
+    first = subscribe!
+    first["status"] = "past_due"
+    first["items"]["data"][0]["current_period_start"] = 40.days.ago.to_i
+    sync(first["id"])
+    @org.subscription.update!(past_due_since: 40.days.ago)
+    second = @stripe.subscribe(@org.stripe_customer_id, @stripe.prices.first)
+    sync(first["id"])
+    assert_equal [ true, second["id"] ], [ standing.active?, @org.subscription.stripe_id ]
+
+    second.merge!("status" => "canceled", "ended_at" => Time.current.to_i)
+    sync(second["id"])
+    assert_equal first["id"], @org.reload.subscription.stripe_id
+    assert standing.locked?
+    refute standing.backups_stopped?, "its backups go on for the days promised"
+    travel(Plan.backup_days_after + 1.minute) { assert standing.backups_stopped? }
+
+    # One that failed only just now has its days.
+    first["items"]["data"][0]["current_period_start"] = 1.hour.ago.to_i
+    @org.subscription.update!(stripe_id: second["id"])
+    sync(first["id"])
+    assert standing.grace?
   end
 
   test "an organization that Stripe charges does not become the operator's own" do
