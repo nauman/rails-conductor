@@ -57,10 +57,11 @@ class BillingCheckout
   end
 
   # Before nobody looks at its billing any more: nothing may be paid after that, and what
-  # Stripe says about a subscription counts, not our copy of it.
+  # Stripe says about a subscription counts, not our copy of it. Also when billing has been
+  # switched off here since: Stripe still takes the money.
   def settle!
     exclusively do
-      next if @organization.stripe_customer_id.blank?
+      next unless anything_at_stripe?
 
       close_open_checkouts
       sync = BillingSync.new(client: @client)
@@ -73,6 +74,14 @@ class BillingCheckout
   end
 
   private
+
+  # Without the key nobody can be asked. A customer on an instance that never sold anything
+  # is a checked card.
+  def anything_at_stripe?
+    return false if @organization.stripe_customer_id.blank? || ENV["STRIPE_SECRET_KEY"].blank?
+
+    Billing.enabled? || @organization.stripe_checkout_session_id.present? || @organization.subscription.present?
+  end
 
   def tax? = ENV["STRIPE_TAX"] == "1"
 
@@ -122,21 +131,26 @@ class BillingCheckout
 
   # A checkout left open in another tab could still be paid. Asked from Stripe: one whose
   # answer got lost is open there, and nobody here ever heard of it. The one we know is looked
-  # at last: paid any earlier than that, it is in no list of open ones.
+  # at last: paid any earlier than that, it is in no list of open ones. And the list can be
+  # behind, so it is closed then if it is still open.
   def close_open_checkouts
     open = @client.get("/v1/checkout/sessions", customer: @organization.stripe_customer_id, status: "open", limit: 100).fetch("data")
-    open.each { |session| @client.post("/v1/checkout/sessions/#{session.fetch('id')}/expire") }
+    open.each { |session| close(session) }
     refuse_while_paying!
   rescue StripeClient::Error
     refuse_while_paying! # it was paid at this very moment
     raise
   end
 
+  def close(session) = @client.post("/v1/checkout/sessions/#{session.fetch("id")}/expire")
+
   # Paid, and the subscription is not in Stripe's list yet.
   def refuse_while_paying!
     previous = @organization.stripe_checkout_session_id or return
 
     session = @client.get("/v1/checkout/sessions/#{previous}")
+    return close(session) if session["status"] == "open"
+
     paid_for = session["subscription"]
     return if session["status"] != "complete" || paid_for.blank? || @organization.subscription&.stripe_id == paid_for || over?(paid_for)
 

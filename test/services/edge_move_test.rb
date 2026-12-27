@@ -10,10 +10,15 @@ class EdgeMoveTest < ActiveSupport::TestCase
     @first, @second = @app.candidate_ports.map { |port| "127.0.0.1:#{port}" }
   end
 
-  def move(host, to: @second)
+  # What `docker ps` says the app's own containers publish; nil when it cannot be asked.
+  Docker = Struct.new(:ports) do
+    def execute_with_status(_) = { success: !ports.nil?, output: ports.to_a.map { |at| "#{at}->3000/tcp, 9000/tcp\n" }.join }
+  end
+
+  def move(host, to: @second, running: [ @first, @second ])
     @server.stub(:ssh_configured?, true) do
       client = CaddyClient.new(@server, ssh_connection: host)
-      EdgeMove.new(@app, ssh: nil, edge: Edge::CaddyAdapter.new(@server, client: client)).to(to)
+      EdgeMove.new(@app, ssh: Docker.new(running), edge: Edge::CaddyAdapter.new(@server, client: client)).to(to)
     end
   end
 
@@ -91,10 +96,43 @@ class EdgeMoveTest < ActiveSupport::TestCase
     assert_equal [ "shop.example.com" ], move(host)
     assert_equal [ [ [ "shop.example.com" ], @second ], [ [ "manual.example.net" ], ninth ] ], table(host)
 
+    # Somebody can have asked Conductor for that route, and its look is an app's then.
+    host = FakeCaddyHost.new("shop.example.com" => @first, "manual.example.net" => "tcp4/#{ninth}", "api.shop.example.com" => ninth)
+    assert_equal [ "shop.example.com" ], move(host)
+    assert_equal [ "tcp4/#{ninth}", ninth ], host.upstreams.values_at("manual.example.net", "api.shop.example.com")
+
     # The fixed port is the app's, also before its domain has a route.
     host = FakeCaddyHost.new
     add(host, by_hand([ "old-name.example.net" ], "localhost:3000"))
     assert_equal %w[old-name.example.net shop.example.com], move(host).sort
+  end
+
+  test "a name the app had before moves with the container it goes to" do
+    host = FakeCaddyHost.new("old-name.example.net" => @first)
+    assert_equal %w[old-name.example.net shop.example.com], move(host).sort
+
+    # Its domain was taken away during the deploy: nothing is added, what it has moves.
+    @app.update_columns(domain: nil)
+    host = FakeCaddyHost.new("old-name.example.net" => @first, "blog.example.com" => "127.0.0.1:4000")
+    move(host)
+    assert_equal({ "old-name.example.net" => @second, "blog.example.com" => "127.0.0.1:4000" }, host.upstreams)
+  end
+
+  test "nothing is moved while Docker does not say which ports are the app's" do
+    host = FakeCaddyHost.new("shop.example.com" => @first)
+    assert_raises(EdgeMove::Unclear) { move(host, running: nil) }
+    assert_equal 0, host.loads
+  end
+
+  test "a hostname with a route on each of two http servers is moved when both are" do
+    host = FakeCaddyHost.new("shop.example.com" => @second)
+    host.config.dig("apps", "http", "servers")["internal"] =
+      { "listen" => [ ":8443" ], "routes" => FakeCaddyHost.new("shop.example.com" => @first).config.dig("apps", "http", "servers", "srv0", "routes") }
+    host.on_load = :refuse
+    assert_raises(EdgeMove::Unclear) { move(host) }
+    host.on_load = nil
+    move(host)
+    assert_equal 2, host.config.to_json.scan(@second).size
   end
 
   # As Caddy stores a site from a Caddyfile: the proxy is in a subroute.
