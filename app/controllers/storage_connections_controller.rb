@@ -35,13 +35,20 @@ class StorageConnectionsController < ApplicationController
     return save_and_test(:edit) unless works && @connection.identity_changed? && @connection.valid?
 
     result = StorageCheck.new(@connection).call
-    return save_and_test(:edit, result) if result.ok?
+    return refuse("this does not work: #{result.message}") unless result.ok?
 
-    flash.now[:alert] = "Nothing was changed, because this does not work: #{result.message}"
-    render :edit, status: :unprocessable_entity
+    # The test takes seconds. Together with what somebody else saved meanwhile, it is untested.
+    @connection.transaction do
+      @connection.as_read? ? save_and_test(:edit, result) : refuse("somebody else changed this connection meanwhile. Open it again.")
+    end
   end
 
   private
+
+  def refuse(reason)
+    flash.now[:alert] = "Nothing was changed, because #{reason}"
+    render :edit, status: :unprocessable_entity
+  end
 
   def connections = current_organization.credentials.where(provider: Credential::STORAGE_PROVIDER)
 
