@@ -1,6 +1,7 @@
 class Invitation < ApplicationRecord
   belongs_to :organization
-  belongs_to :invited_by, class_name: "User"
+  belongs_to :invited_by, class_name: "User", optional: true # nobody: that account is deleted
+  validates :invited_by, presence: true, on: :create
 
   has_secure_token
 

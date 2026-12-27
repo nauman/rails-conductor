@@ -48,6 +48,17 @@ class PublicPagesTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "both pages promise the same refund, and speak of tax only when it is charged" do
+    [ nil, "1" ].each do |tax|
+      with(LEGAL.merge(BILLING).merge("STRIPE_TAX" => tax))
+      [ pricing_path, terms_path ].each do |path|
+        get path
+        assert_match(/within 14 days of your first payment.* we refund it in full/, response.body.squish)
+        assert_equal !tax.nil?, response.body.include?("Tax may be added")
+      end
+    end
+  end
+
   test "without open sign-up, pricing says how to ask" do
     with(LEGAL.merge(BILLING))
     get pricing_path

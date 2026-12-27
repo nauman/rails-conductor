@@ -79,10 +79,13 @@ class User < ApplicationRecord
 
   # Every user belongs to at least one organization. Creates a personal org
   # (owned by the user) if they don't yet belong to any.
-  def ensure_personal_organization!
+  #
+  # Somebody without one is a stranger, whatever they were before: the organization or the
+  # invitation that would tell may be gone. Only an admin who adds them by hand vouches.
+  def ensure_personal_organization!(vouched_for: false)
     return organizations.first if organizations.any?
 
-    Organization.create_for(self, name: email.split("@").first)
+    Organization.create_for(self, name: email.split("@").first, stranger: !vouched_for)
   end
 
   # Which kind of outside org this person is known here through — nil for the
@@ -96,7 +99,10 @@ class User < ApplicationRecord
     return Organization::CUSTOMER if known_through.include?(Organization::CUSTOMER)
 
     # Only the open sign-up path verifies an address for someone who is not an admin.
-    Organization::OPEN_SIGNUP if known_through.include?(Organization::OPEN_SIGNUP) || email_verified_at?
+    return Organization::OPEN_SIGNUP if known_through.include?(Organization::OPEN_SIGNUP) || email_verified_at?
+
+    # In organizations, and none of them is one the operator vouches for today.
+    Organization::CUSTOMER if organizations.any?
   end
 
   has_many :memberships, dependent: :destroy
@@ -118,6 +124,7 @@ class User < ApplicationRecord
   end
   has_many :api_tokens, dependent: :destroy
   has_many :conversations, dependent: :destroy
+  has_many :sent_invitations, class_name: "Invitation", foreign_key: :invited_by_id, inverse_of: :invited_by, dependent: :nullify
 
   def admin? = admin
 

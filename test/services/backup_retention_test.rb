@@ -15,7 +15,8 @@ class BackupRetentionTest < ActiveSupport::TestCase
       @commands = []
     end
 
-    def execute_with_status(cmd)
+    def execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       if cmd.include?("list-objects-v2")
         { success: true, exit_code: 0, output: @listing, stderr: "" }
@@ -127,7 +128,8 @@ class BackupRetentionTest < ActiveSupport::TestCase
   # class of bug as the upload that read an error string as success.
   test "a failed listing prunes nothing" do
     ssh = FakeSsh.new("")
-    def ssh.execute_with_status(cmd)
+    def ssh.execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       { success: false, exit_code: 1, output: "", stderr: "denied" }
     end

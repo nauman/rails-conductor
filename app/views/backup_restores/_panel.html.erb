@@ -24,7 +24,7 @@
               <%= rui_button_to(restore.status == "undone" ? "Switch to the restored data" : "Switch back", switch_backup_restore_path(backup, restore),
                     method: :post, variant: :outline, size: :sm, color: :slate,
                     data: { turbo_confirm: "Switch #{backup.app.name} to the kept copy? What is in use now is kept in its place, and the app restarts." }) %>
-              <%= rui_button_to("Delete the copy", copy_backup_restore_path(backup, restore), method: :delete, variant: :ghost, size: :sm, color: :danger,
+              <%= rui_button_to("Delete the copy", copy_backup_restore_path(backup, restore, copy: restore.previous_database), method: :delete, variant: :ghost, size: :sm, color: :danger,
                     data: { turbo_confirm: "Delete #{restore.previous_database} for good? This cannot be undone." }) %>
             </div>
           <% end %>

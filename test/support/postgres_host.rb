@@ -21,15 +21,19 @@ class PostgresHost
     case "$verb" in
       run)
         while [ "$1" != "--name" ]; do shift; done
-        dir="$HOST_DIR/$2"; mkdir -p "$dir/sock"
+        dir="$HOST_DIR/$2"; mkdir -p "$dir/sock" "$HOST_DIR/volumes/$2" # the image's own, without a name
         cp -R "$FRESH/${NEW_SUPERUSER:-postgres}" "$dir/data" || exit 1
         "$PG_BIN/pg_ctl" -D "$dir/data" -w -l "$dir/log" -o "-c listen_addresses='' -c fsync=off -k $dir/sock" start >/dev/null 2>&1 ;;
       exec)
         while :; do case "$1" in -i) shift ;; -e) export "$2"; shift 2 ;; *) break ;; esac; done
         dir="$HOST_DIR/$1"; shift
+        [ "$1" != pg_isready ] || set -- pg_isready -U postgres # these servers have a socket only
         [ -d "$dir" ] || { echo "No such container" >&2; exit 1; }
         PGHOST="$dir/sock" PGDATA="$dir/data" PATH="$PG_BIN:$PATH" exec "$@" ;;
-      rm) dir="$HOST_DIR/$2"; [ -d "$dir" ] && "$PG_BIN/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1; rm -rf "$dir" ;;
+      rm)
+        for name; do :; done
+        case " $* " in *" -v "*) rm -rf "$HOST_DIR/volumes/$name" ;; esac
+        dir="$HOST_DIR/$name"; [ -d "$dir" ] && "$PG_BIN/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1; rm -rf "$dir" ;;
       inspect) echo postgres:test ;;
     esac
   SH
@@ -61,16 +65,18 @@ class PostgresHost
     end
   end
 
-  def execute_with_status(command)
+  def execute_with_status(command, input: nil)
     before&.call(command)
     commands << command
-    sh(command)
+    sh(command, input: input)
   end
 
-  def sh(command, **env)
+  def volumes = Dir.children("#{dir}/volumes").sort
+
+  def sh(command, input: nil, **env)
     out, err, status = Open3.capture3(
       { "PATH" => "#{dir}:#{ENV['PATH']}", "HOST_DIR" => dir, "PG_BIN" => BIN, "BUCKET" => "#{dir}/bucket", "FRESH" => self.class.fresh, "PGHOST" => nil,
-        "PGPORT" => nil, "PGUSER" => nil, "PGDATABASE" => nil }.merge(env.transform_keys(&:to_s)), "/bin/sh", "-c", command
+        "PGPORT" => nil, "PGUSER" => nil, "PGDATABASE" => nil }.merge(env.transform_keys(&:to_s)), "/bin/sh", "-c", command, stdin_data: input.to_s
     )
     @error = status.success? ? nil : err
     { success: status.success?, stdout: out, stderr: err, output: out.presence || err }

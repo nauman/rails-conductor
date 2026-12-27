@@ -117,6 +117,86 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     refute friend.reload.ensure_personal_organization!.control_plane_execution_allowed?
   end
 
+  test "nobody lands in an operator org because nothing is left that tells where they came from" do
+    nobody = User.create!(email: "nobody@customer.example")
+    converted = Organization.create!(name: "Converted")
+    converted.add_member(User.create!(email: "boss@customer.example"), role: :owner)
+    converted.add_member(nobody)
+    converted.treat_as_customer!(by: @admin)
+    nobody.memberships.sole.destroy!
+
+    assert nobody.reload.ensure_personal_organization!.customer?
+    refute Organization.create_for(nobody, name: "again").control_plane_execution_allowed?
+  end
+
+  test "a new organization asked for while the only one is being deleted is still an outsider's" do
+    person = User.create!(email: "quick@example.com")
+    theirs = Organization.create_for(person, name: "Theirs")
+    theirs.update!(signup_source: "customer", onboarded_at: Time.current)
+    sign_in(person)
+    create = Organization.method(:create_for)
+    gone_first = ->(user, **options) { Membership.where(user_id: user.id).delete_all; create.call(user, **options) }
+    Organization.stub(:create_for, gone_first) { post organizations_path, params: { organization: { name: "Second" } } }
+    assert_equal "customer", Organization.find_by!(name: "Second").signup_source
+  end
+
+  test "someone whose only organization is suspended gets no trusted one beside it" do
+    ours = Organization.create!(name: "Was ours")
+    ours.add_member(mate = User.create!(email: "mate@example.com"), role: :owner)
+    ours.suspend!(by: @admin)
+    refute Organization.create_for(mate, name: "side").control_plane_execution_allowed?
+  end
+
+  test "somebody an admin adds by hand is one of ours" do
+    @admin.organizations.sole.update!(onboarded_at: Time.current)
+    sign_in(@admin)
+    post users_path, params: { email: "mate@example.com" }
+    assert User.find_by!(email: "mate@example.com").organizations.sole.control_plane_execution_allowed?
+  end
+
+  test "an account added by mistake can be removed again, and one in use cannot" do
+    @admin.organizations.sole.update!(onboarded_at: Time.current)
+    sign_in(@admin)
+    post users_path, params: { email: "typo@example.com" }
+    typo = User.find_by!(email: "typo@example.com")
+    assert_difference([ "User.count", "Organization.count" ], -1) { delete user_path(typo) }
+
+    post users_path, params: { email: "mate@example.com" }
+    mate = User.find_by!(email: "mate@example.com")
+    server!(mate.organizations.sole)
+    assert_no_difference([ "User.count", "Organization.count" ]) { delete user_path(mate) }
+    assert_match(/last owner/, flash[:alert])
+  end
+
+  test "an organization that uses the operator's things cannot become a customer until it has its own" do
+    team = Organization.create!(name: "Team")
+    theirs = SshKey.create!(name: "laptop", private_key: valid_private_key)
+    server = server!(team, ssh_key: theirs)
+    ours = Server.create!(name: "ops-box", ip_address: "10.0.0.9", status: "online")
+    app!(team, server: ours)
+    key = Credential.create!(name: "r2", provider: "cloudflare", api_key: "AK", api_secret: "SK", account_id: "acct1")
+    backup = team.backups.create!(provider: "cloudflare_r2", bucket_name: "bucket", credential: key, server: server)
+
+    error = assert_raises(Organization::SourceChangeRefused) { team.treat_as_customer!(by: @admin) }
+    [ "server web-1 (SSH key laptop)", "app a (server)", "backup #{backup.id} (credential)" ].each { |name| assert_includes error.message, name }
+    assert_nil team.reload.signup_source
+
+    server.update!(ssh_key: team.ssh_keys.create!(name: "own", private_key: valid_private_key))
+    team.apps.each(&:destroy!)
+    backup.destroy!
+    team.treat_as_customer!(by: @admin)
+    assert team.customer?
+    assert server.reload.valid?
+  end
+
+  test "an admin's open invitation does not survive the change" do
+    team = Organization.create!(name: "Team")
+    team.invitations.create!(email: @admin.email, invited_by: @owner)
+    kept = team.invitations.create!(email: "colleague@customer.example", invited_by: @owner)
+    team.treat_as_customer!(by: @admin)
+    assert_equal [ kept ], team.invitations.reload.to_a
+  end
+
   test "a sign-up from the open era does not mint an operator org once sign-up closes" do
     user, = signed_up_tenant
 

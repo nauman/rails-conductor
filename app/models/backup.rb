@@ -20,14 +20,18 @@ class Backup < ApplicationRecord
   has_many :runs, class_name: "BackupRun", dependent: :destroy
 
   # A storage connection is one bucket at one vendor, so it answers both questions.
+  # Only for one of the organization's own: this runs before the check that says so, and the
+  # form shows what is filled in here.
   before_validation do
-    if credential&.object_storage?
+    if credential&.object_storage? && credential.organization_id == organization_id
       self.provider = credential.storage_vendor
       self.bucket_name = credential.bucket_name
     end
   end
 
   validates :provider, presence: true, inclusion: { in: PROVIDERS }
+  # When it is chosen. One that failed a later test stays: its next backup is worth trying.
+  validate :storage_connection_was_tested, if: -> { new_record? || will_save_change_to_credential_id? }
   # bucket_name reaches a SHELL on the managed box — the dump path, stat, rm -f,
   # the S3 URI, and the upload confirmation — and it is editable by owners AND
   # editors. It carried only a presence check while six other operator-editable
@@ -81,6 +85,12 @@ class Backup < ApplicationRecord
   scope :for_provider, ->(provider) { where(provider: provider) }
   scope :enabled, -> { where(enabled: true) }
 
+  def storage_connection_was_tested
+    return unless credential&.object_storage? && credential.organization_id == organization_id
+
+    errors.add(:credential, "has not passed its test yet; test the storage connection first") unless credential.verified?
+  end
+
   # True when the credential can sign an S3 upload: an access key and a secret.
   # A Cloudflare API token has a key and no secret.
   def storage_keys? = credential.present? && credential.storage_keys?
@@ -131,6 +141,11 @@ class Backup < ApplicationRecord
   # a backup that keeps dying is not a backup.
   def stuck_running?
     status == "running" && (last_run_at.nil? || last_run_at < STUCK_AFTER.ago)
+  end
+
+  # The runs are asked too: of two at once, the first to end says that this row is done.
+  def being_made?
+    (status == "running" && !stuck_running?) || runs.exists?(status: "running", started_at: STUCK_AFTER.ago..)
   end
 
   def overdue?
@@ -241,9 +256,22 @@ class Backup < ApplicationRecord
   # it: `overdue?` called a nightly-succeeding backup stale, and `Backup.stuck`
   # matched a healthy run the moment it began. "When did this last run" is a
   # question about the attempt, not about whether the attempt worked.
+  #
+  # Not while a restore replaces the database: the dump would be of either one, or of a
+  # copy halfway. Under the app's lock, which a restore takes to start (BackupRestorer), so
+  # one of the two always sees the other. False: not now.
   def begin_run!
-    update!(status: "running", last_run_at: Time.current)
+    return update!(status: "running", last_run_at: Time.current) if app.nil?
+
+    app.with_lock do
+      next false if being_restored?
+
+      update!(status: "running", last_run_at: Time.current)
+    end
   end
+
+  def being_restored? = app_id.present? && BackupRestore.active.exists?(app_id: app_id)
+  RESTORING = "A restore into this app's database is running. The backup can be made when it has finished.".freeze
 
   def mark_completed!(size_bytes: nil)
     attrs = {

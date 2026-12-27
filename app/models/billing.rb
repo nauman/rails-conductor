@@ -9,6 +9,11 @@ module Billing
   # The operator's own organizations never pay.
   def applies_to?(organization) = enabled? && organization.outside_tenant?
 
+  # One conversation with Stripe about an organization at a time: what is read there is
+  # written here before anybody reads again, and two checkouts never open side by side.
+  LOCK_WAIT = 30
+  def lock(organization, &) = EdgeLock.hold_billing(organization, wait: LOCK_WAIT, &)
+
   def standing(organization) = Standing.new(organization)
 
   # Once, for whoever is new here: a sign-up when its card is checked, and an invited
@@ -74,7 +79,7 @@ module Billing
       grace_end = @subscription&.past_due_since && (@subscription.past_due_since + Plan.grace_days)
       return [ :grace, paid_plan, grace_end ] if grace_end&.after?(@now)
       # Not started yet counts as not used up: billing was just switched on, or nobody has joined.
-      return [ :trial, Plan.trial, organization.trial_ends_at ] if organization.trial_ends_at.nil? && @subscription.nil?
+      return [ :trial, Plan.trial, organization.trial_ends_at ] if organization.trial_ends_at.nil? && (@subscription.nil? || @subscription.never_started?)
       return [ :trial, Plan.trial, organization.trial_ends_at ] if organization.trial_ends_at&.after?(@now)
 
       [ :locked, paid_plan, [ grace_end, @subscription&.ended_at, organization.trial_ends_at, given_plan_end ].compact.max || @now ]

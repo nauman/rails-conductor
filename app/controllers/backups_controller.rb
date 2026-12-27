@@ -79,6 +79,8 @@ class BackupsController < ApplicationController
   end
 
   def run
+    return redirect_to @backup, alert: Backup::RESTORING if @backup.being_restored?
+
     run = @backup.record_dispatch!(trigger: "manual")
     BackupJob.perform_later(@backup.id, run.id)
     redirect_to @backup, notice: "Backup started. Check back for status."
@@ -107,6 +109,9 @@ class BackupsController < ApplicationController
     @credentials = BackupDefaults.storage_credentials(current_organization).select do |cred|
       !cred.object_storage? || cred.verified? || cred == @backup.credential
     end
+    # Also one that is switched off or has no keys: without it in the list, the form would
+    # show another one, and saving anything would move the backup there.
+    @credentials |= current_organization.credentials.where(id: @backup.credential_id_was).to_a
     @r2_account = current_organization.credentials.exists?(provider: "cloudflare")
   end
 

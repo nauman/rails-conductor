@@ -1,4 +1,4 @@
-<%= @invitation.invited_by.email %> invited you to join <%= @organization.name %> on Conductor.
+<%= @invitation.invited_by&.email || "Somebody" %> invited you to join <%= @organization.name %> on Conductor.
 
 Accept the invitation:
 <%= @accept_url %>

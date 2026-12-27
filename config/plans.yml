@@ -7,6 +7,7 @@ currency: usd           # amounts below are in its smallest unit (cents)
 trial_days: 14          # no charge follows a trial: the customer picks a plan
 grace_days: 14          # after a failed payment, everything works this long
 backup_days_after: 30   # after that, scheduled backups go on this long
+refund_days: 14         # a first payment is refunded in full when asked for this soon; done by hand in Stripe
 
 # servers / people: how many a plan covers. Empty means no limit.
 plans:

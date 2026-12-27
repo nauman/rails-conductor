@@ -51,8 +51,21 @@ class AppDatabaseProvisioningTest < ActionDispatch::IntegrationTest
     def fake.create_database(**) = { "action" => "created" }
     PostgresClusterClient.stub(:new, fake) { post provision_database_app_path(@target_app) }
 
-    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL SOLID_QUEUE_IN_PUMA], @target_app.env_variables.pluck(:key).sort
+    assert_equal %w[CABLE_DATABASE_URL CACHE_DATABASE_URL DATABASE_URL QUEUE_DATABASE_URL], @target_app.env_variables.pluck(:key).sort
     assert_equal 4, @target_app.env_variables.secrets.count
+
+    # Decided at each deploy, by what the app is then.
+    jobs = -> { App.find(@target_app.id).deploy_env_pairs.to_h["SOLID_QUEUE_IN_PUMA"] }
+    @target_app.update!(deploy_method: "docker")
+    assert_equal "true", jobs.call
+    mine = @target_app.env_variables.create!(key: "SOLID_QUEUE_IN_PUMA", value: "false")
+    assert_nil jobs.call, "Puma takes any value for a yes"
+    mine.destroy!
+    queue = @target_app.env_variables.find_by!(key: "QUEUE_DATABASE_URL")
+    [ "postgres://elsewhere/jobs", "postgres://me:secret@elsewhere/#{queue.value.split("/").last}" ].each do |somewhere_else|
+      queue.update!(value: somewhere_else)
+      assert_nil jobs.call
+    end
 
     kept = @org.apps.create!(name: "Kept", server: @server, deploy_method: "docker")
     kept.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/db")

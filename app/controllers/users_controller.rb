@@ -11,6 +11,7 @@ class UsersController < ApplicationController
     @user = User.new(email: email, admin: params[:admin] == "1")
 
     if @user.save
+      @user.ensure_personal_organization!(vouched_for: true)
       redirect_to users_path, notice: "User #{email} added."
     else
       redirect_to users_path, alert: @user.errors.full_messages.join(", ")
@@ -20,7 +21,7 @@ class UsersController < ApplicationController
   def destroy
     if @user == current_user
       redirect_to users_path, alert: "You cannot remove yourself."
-    elsif @user.destroy
+    elsif remove(@user)
       redirect_to users_path, notice: "User removed."
     else
       # User refuses to be deleted while it is the last owner of an org —
@@ -43,5 +44,17 @@ class UsersController < ApplicationController
 
   def set_user
     @user = User.find(params[:id])
+  end
+
+  # An added account gets an organization with it. While nobody has used that, it goes with
+  # the account: a mistyped address must not be there for ever as the last owner of nothing.
+  def remove(user)
+    User.transaction do
+      user.orphaned_organizations.select(&:never_used?).each(&:destroy!)
+      user.reload.destroy || raise(ActiveRecord::Rollback)
+    end
+  rescue ActiveRecord::InvalidForeignKey
+    user.errors.add(:base, "This account is still used by something, so it was not removed")
+    false
   end
 end

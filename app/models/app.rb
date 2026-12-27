@@ -491,7 +491,7 @@ class App < ApplicationRecord
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
     derived = derived_database_urls(server: server)
     pairs.concat(derived.to_a)
-    if derived.key?("QUEUE_DATABASE_URL") && docker?
+    if docker? && queue_from_conductor?(derived)
       pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
       # config/puma.rb asks only whether it is set, so "false" has to mean absent.
       pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
@@ -586,6 +586,19 @@ class App < ApplicationRecord
   # Rails' own single-server deploy.yml sets it.
   RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
 
+  # Conductor made the queue's database: next to the app's own, or on a shared cluster,
+  # where its URL is one of the app's variables until somebody puts another one there. The
+  # password tells: a database somewhere else can have the same name.
+  def queue_from_conductor?(derived)
+    return true if derived.key?("QUEUE_DATABASE_URL")
+
+    url = env_variables.find { |v| v.key == "QUEUE_DATABASE_URL" }&.value.to_s
+    databases.any? do |db|
+      db.companions.include?("queue") && url.start_with?("postgres://#{db.username}:#{db.password}@") &&
+        url.end_with?("/#{db.companion_name("queue")}")
+    end
+  end
+
   def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
 
   # That URL and those of the databases next to it. A URL the operator set wins, and
@@ -663,6 +676,8 @@ class App < ApplicationRecord
             allow_blank: true
   validates :repository_url, format: { with: %r{\A(https://|git@)[\w.@:/~\-]+\z}, message: "must be an https:// or git@ URL" },
             allow_blank: true
+  # A form field that was emptied means the usual place, not a file with no name.
+  normalizes :dockerfile_path, with: ->(value) { value.to_s.strip.presence }
   validates :dockerfile_path, format: { with: %r{\A[\w.\-/]+\z}, message: "may contain only letters, digits, dot, dash, underscore and slash" },
             allow_blank: true
   validates :image_name, format: { with: %r{\A[a-z0-9][a-z0-9._\-/]*\z}, message: "may contain only lowercase letters, digits, dot, dash, underscore and slash" },
@@ -692,7 +707,7 @@ class App < ApplicationRecord
   validates :domain, format: { with: /\A(\*\.)?#{DOMAIN_LABEL}(\.#{DOMAIN_LABEL})*\z/, message: "must be a hostname, such as shop.example.com" },
             allow_blank: true, if: :new_domain?
   # The web proxy sends a hostname to one app. A second one would take it over.
-  validate :domain_is_free_on_this_server, if: :new_domain?
+  validate :domain_is_free_on_this_server, if: -> { new_domain? || will_save_change_to_server_id? }
   validates :health_check_path, format: { with: %r{\A/[\w.\-/]*\z}, message: "must be a path starting with /" },
             allow_blank: true
   validates :database_mode, inclusion: { in: DATABASE_MODES }
@@ -760,9 +775,19 @@ class App < ApplicationRecord
   # Not through a save: what a server answered must be recorded even for an app whose
   # other settings no longer validate.
   def record_route(status:, detail: nil, **values)
-    update_columns(route_status: status, route_detail: detail, route_checked_at: Time.current, **values)
+    now = Time.current
+    # An answer about one domain is not written onto another that was saved meanwhile.
+    values = { route_status: status, route_detail: detail, route_checked_at: now, **values }
+    return unless while_domain_is(domain).update_all(values) == 1
+
+    values.each { |name, value| self[name] = value }
+    clear_attribute_changes(values.keys)
     broadcast_route
   end
+
+  # As it is stored: a condition on the attribute itself would be tidied up first, and not
+  # find an older record.
+  def while_domain_is(name) = App.where(id: id).where("domain IS NOT DISTINCT FROM ?", name)
 
   def broadcast_route
     broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
@@ -775,15 +800,30 @@ class App < ApplicationRecord
     domain_changed? && domain != self.class.normalize_value_for(:domain, domain_in_database)
   end
 
+  # Every hostname that has, or may have, a route to this app. It is more than one while
+  # an older one waits to be taken away. A comma cannot be part of a hostname.
+  def routed_domains = routed_domain.to_s.downcase.split(",")
+  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.map(&:downcase).uniq.join(",").presence
+
   def remember_routed_domain
-    self.routed_domain = domain_in_database if routed_domain.blank?
+    self.routed_domain = self.class.routed_domain_list(routed_domains, domain_in_database)
   end
 
   def domain_is_free_on_this_server
+    taken = domain_taken_on(server_id)
+    errors.add(:domain, taken) if taken
+  end
+
+  # Why this app's domain cannot be used on that server, or nil.
+  def domain_taken_on(server_id)
     return if domain.blank? || server_id.blank?
 
-    other = App.where(server_id: server_id, domain: domain).where.not(id: id).first
-    errors.add(:domain, "is already used by #{other.name} on this server") if other
+    # Older records may have capitals in it.
+    other = App.where(server_id: server_id).where("lower(domain) = ?", domain.downcase).where.not(id: id).first
+    return unless other
+
+    name = other.organization_id == organization_id ? other.name : "another app"
+    "is already used by #{name} on this server"
   end
 
   def status_relevantly_changed?

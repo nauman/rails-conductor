@@ -29,6 +29,7 @@ class DepartureTest < ActionDispatch::IntegrationTest
     cluster = org.database_clusters.create!(name: "c", container_name: "c", server: server, admin_username: "conductor", admin_password: "pw", port: 5432)
     database = cluster.databases.create!(organization: org, app: app, name: "shop", username: "shop", password: "pw", status: "active")
     credential = org.credentials.create!(name: "s", provider: "object_storage", storage_vendor: "wasabi", region: "us-east-1", bucket_name: "acme-backups", api_key: "K", api_secret: "S3CRET")
+    credential.update_columns(verified_at: Time.current)
     backup = org.backups.create!(app: app, server: server, credential: credential)
     run = backup.runs.create!(trigger: "manual", status: "completed", dispatched_at: Time.current, object_key: "shop/1.sql.gz")
     BackupRestore.create!(organization: org, app: app, backup: backup, backup_run: run, database: database, user: user, status: "completed")
@@ -71,6 +72,104 @@ class DepartureTest < ActionDispatch::IntegrationTest
     refute User.exists?(@owner.id)
     get dashboard_path
     assert_redirected_to user_sign_in_path
+  end
+
+  test "it waits for a backup that is being made" do
+    run = @org.backups.first.runs.create!(trigger: "manual", status: "running", dispatched_at: Time.current, started_at: Time.current)
+    delete departure_path, params: { confirm_name: "Acme" }
+    assert_match(/backup is being made/, flash[:alert])
+    assert Organization.exists?(@org.id)
+    run.update!(status: "completed")
+    delete departure_path, params: { confirm_name: "Acme" }
+    refute Organization.exists?(@org.id)
+  end
+
+  test "every subscription that Stripe goes on charging has to be cancelled first" do
+    ENV["STRIPE_SECRET_KEY"], ENV["STRIPE_WEBHOOK_SECRET"] = "sk_test_x", "whsec_x"
+    FakeStripe.during do |stripe|
+      stripe.set_up!
+      ending, other = Array.new(2) { stripe.subscribe("cus_1", stripe.prices.first) }
+      ending.merge!("cancel_at_period_end" => true)
+      delete departure_path, params: { confirm_name: "Acme" }
+      assert_match(/Cancel the subscription/, flash[:alert])
+      assert Organization.exists?(@org.id)
+
+      other.merge!("cancel_at" => 20.days.from_now.to_i)
+      delete departure_path, params: { confirm_name: "Acme" }
+      refute Organization.exists?(@org.id)
+    end
+  ensure
+    ENV.delete("STRIPE_SECRET_KEY")
+    ENV.delete("STRIPE_WEBHOOK_SECRET")
+  end
+
+  test "the export leaves out a login that is part of an address" do
+    @org.apps.first.update_columns(repository_url: "https://me:ghp_t0ken@github.com/x/y.git")
+    @org.cron_jobs.first.update_columns(command: "curl https://me:pa55@example.com/ping && psql postgres://u:pw9@db/x")
+    get export_departure_path
+    assert_no_match(/ghp_t0ken|pa55|pw9/, response.body)
+    assert_includes response.body, "https://github.com/x/y.git"
+    assert_includes response.body, "psql postgres://db/x"
+    @org.apps.first.update_columns(repository_url: "git@github.com:x/y.git")
+    get export_departure_path
+    assert_includes response.body, "git@github.com:x/y.git"
+  end
+
+  test "a customer who deletes their organization stays a customer, whoever they are to it" do
+    colleague, invited, removed = %w[colleague guest removed].map { |name| User.create!(email: "#{name}@example.com") }
+    [ colleague, removed ].each { |user| @org.add_member(user) }
+    @org.memberships.find_by!(user: removed).destroy!
+    ours = User.create!(email: "ours@example.com")
+    Organization.create!(name: "Ours").add_member(ours, role: :owner)
+    @org.add_member(ours)
+    delete departure_path, params: { confirm_name: "Acme" }
+    refute Organization.exists?(@org.id)
+
+    [ @owner, colleague, invited, removed ].each do |user|
+      fresh = User.find(user.id).ensure_personal_organization!
+      assert_equal [ user.email, "customer", false ], [ user.email, fresh.signup_source, fresh.control_plane_execution_allowed? ]
+    end
+    assert_nil ours.reload.outside_source
+    assert Organization.create_for(ours, name: "side").control_plane_execution_allowed?
+  end
+
+  test "the account goes with everything that points at it" do
+    SignupIntent.start!(email: @owner.email, ip: "203.0.113.5")
+    invitation = @other.invitations.create!(email: "friend@example.com", invited_by: @owner)
+    @other.apps.first.deployments.update_all(user_id: @owner.id)
+    delete departure_path, params: { confirm_name: "Acme", account: "1" }
+    refute User.exists?(@owner.id)
+    assert_empty SignupIntent.where(email_digest: SignupIntent.email_digest("owner@example.com"))
+    assert_nil invitation.reload.invited_by
+    assert_includes InvitationMailer.invite(invitation).text_part.body.to_s, "Somebody invited you"
+    invitation.accept!(User.create!(email: "friend@example.com"))
+  end
+
+  test "it waits for a checkout that is being opened, and nothing opens for it afterwards" do
+    ENV["STRIPE_SECRET_KEY"], ENV["STRIPE_WEBHOOK_SECRET"] = "sk_test_x", "whsec_x"
+    wait = Billing::LOCK_WAIT
+    silence_warnings { Billing.const_set(:LOCK_WAIT, 0) }
+    session = PG.connect(Organization.connection.raw_connection.conninfo_hash.compact)
+    session.exec("SELECT pg_advisory_lock(#{EdgeLock::BILLING_NAMESPACE}, #{@org.id})")
+    FakeStripe.during do |stripe|
+      stripe.set_up!
+      delete departure_path, params: { confirm_name: "Acme" }
+      assert_match(/try again in a minute/, flash[:alert])
+      assert Organization.exists?(@org.id)
+      session.close
+
+      late = BillingCheckout.new(Organization.find(@org.id))
+      delete departure_path, params: { confirm_name: "Acme" }
+      refute Organization.exists?(@org.id)
+      error = assert_raises(BillingCheckout::Refused) { late.subscribe(Plan.trial, "month", email: "o@example.com", success_url: "a", cancel_url: "b") }
+      assert_match(/has been deleted/, error.message)
+      assert_empty stripe.sessions
+    end
+  ensure
+    session.close unless session.nil? || session.finished?
+    silence_warnings { Billing.const_set(:LOCK_WAIT, wait) }
+    ENV.delete("STRIPE_SECRET_KEY")
+    ENV.delete("STRIPE_WEBHOOK_SECRET")
   end
 
   test "the account stays when it was not asked for, or belongs to another organization too" do

@@ -430,7 +430,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_070000) do
     t.datetime "accepted_at"
     t.datetime "created_at", null: false
     t.string "email", null: false
-    t.bigint "invited_by_id", null: false
+    t.bigint "invited_by_id"
     t.bigint "organization_id", null: false
     t.integer "role", default: 0, null: false
     t.string "token", null: false

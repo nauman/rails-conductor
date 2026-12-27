@@ -2,7 +2,7 @@
 # reached; the daily sweep covers whatever is still missed.
 class BillingEventJob < ApplicationJob
   queue_as :default
-  retry_on StripeClient::Error, wait: :polynomially_longer, attempts: 8
+  retry_on StripeClient::Error, EdgeLock::Busy, wait: :polynomially_longer, attempts: 8
 
   def perform(id)
     event = BillingEvent.find_by(id: id)

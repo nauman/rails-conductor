@@ -317,7 +317,7 @@ class AppDeployer
     record_target_build
     deployment.mark_deploying!
 
-    dockerfile = app.dockerfile_path || "Dockerfile"
+    dockerfile = app.dockerfile_path.presence || "Dockerfile"
     tags = [ "-t #{esc(image_ref(release_tag))}" ]
     tags << "-t #{esc("#{app.image_name}:latest")}"
     unless run("cd #{esc(app_dir)} && test -f #{esc(dockerfile)}")

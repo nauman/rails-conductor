@@ -14,9 +14,10 @@ class BackupRestorer
   class Failed < StandardError; end
 
   # Free space asked for before anything is written. The dump is rebuilt twice (throwaway,
-  # then beside the live one), and filling the disk would stop the live database.
+  # then beside the live one), and filling the disk would stop the live database. The margin
+  # is for the log Postgres writes meanwhile, a gigabyte before it starts to reuse it.
   COMPRESSION = 8
-  MARGIN = 500.megabytes
+  MARGIN = 1500.megabytes
 
   # Why this app's backups cannot be brought back with a button, or nil.
   def self.refusal(app)
@@ -35,19 +36,25 @@ class BackupRestorer
     BackupRestore.reap_stale
     return "A restore of #{app.name} is already running." if BackupRestore.active.exists?(app: app)
     return "#{app.name} is being deployed. Wait for that to finish." if app.deployments.in_progress.any?
-    return "A backup of #{app.name} is being made. Wait for that to finish." if app.backups.any? { |b| b.status == "running" && !b.stuck_running? }
+    return "A backup of #{app.name} is being made. Wait for that to finish." if app.backups.any?(&:being_made?)
 
     nil
   end
 
   def self.start!(run, user:)
     app = run.backup.app
-    problem = refusal(app) || busy(app)
+    problem = refusal(app)
     raise Failed, problem if problem
-    raise Failed, "That dump is not one that can be restored." unless restorable(run.backup).include?(run)
 
-    restore = BackupRestore.create!(organization: app.organization, app: app, backup: run.backup, backup_run: run,
-                                    database: app.dedicated_database, user: user)
+    # Under the app's lock, as the start of a backup is (Backup#begin_run!).
+    restore = app.with_lock do
+      problem = busy(app)
+      raise Failed, problem if problem
+      raise Failed, "That dump is not one that can be restored." unless restorable(run.backup).include?(run)
+
+      BackupRestore.create!(organization: app.organization, app: app, backup: run.backup, backup_run: run,
+                            database: app.dedicated_database, user: user)
+    end
     BackupRestoreJob.perform_later(restore.id)
     restore
   rescue ActiveRecord::RecordNotUnique
@@ -91,18 +98,19 @@ class BackupRestorer
   # this can be undone in turn. Any kept copy will do, not only the last: after two wrong
   # restores the first copy is the one with the data.
   def switch_to_copy!
-    raise Failed, "There is no copy to switch to." unless @restore.switchable?
-
-    problem = self.class.busy(@app)
-    raise Failed, problem if problem
-
-    aside = @restore.aside_name
-    @client.swap_databases(current: @database.name, incoming: @restore.previous_database, aside: aside)
-    @restore.finish(@restore.status == "undone" ? "completed" : "undone",
-                    "Switched to the kept copy. What it replaced is kept as #{aside}.", previous_database: aside)
+    claim(:switching) do
+      copy = @restore.previous_database
+      aside = @restore.aside_name
+      begin
+        @client.swap_databases(current: @database.name, incoming: copy, aside: aside)
+      rescue PostgresClusterClient::Error
+        # An error does not say whether the switch was made. Postgres does.
+        raise unless find_copy == aside
+      end
+      @restore.finish(@restore.status_with(aside), "Switched to the kept copy. What it replaced is kept as #{aside}.",
+                      previous_database: aside)
+    end
     restart_app
-  rescue PostgresClusterClient::Error => e
-    raise Failed, "Could not switch: #{e.message.truncate(200)}. Reload the page and check the app before you try again."
   end
 
   # What an interrupted attempt left on the server. A finished switch renamed its new
@@ -110,18 +118,59 @@ class BackupRestorer
   def sweep!
     @scratch.discard(force: true)
     @client.drop_copy(@restore.incoming_name)
+    @restore.update!(previous_database: find_copy) if @restore.previous_database
   end
 
-  def delete_copy!
-    raise Failed, "There is no copy to delete." unless @restore.switchable?
+  # shown: the copy somebody was asked about. When it turns out that another one is kept, this
+  # could be the only one with the data they mean to keep.
+  def delete_copy!(shown = @restore.previous_database)
+    claim(:deleting) do |status|
+      kept = @restore.previous_database
+      unless kept == shown
+        raise Failed, "The kept copy is now #{kept}, not #{shown.presence || 'the one you saw'}. Nothing was deleted. " \
+                      "Check the app's data before you decide which one can go."
+      end
 
-    @client.drop_copy(@restore.previous_database)
-    @restore.update!(previous_database: nil)
-  rescue PostgresClusterClient::Error => e
-    raise Failed, "Could not delete the copy: #{e.message.truncate(200)}"
+      @client.drop_copy(kept)
+      @restore.finish(status, @restore.detail, previous_database: nil)
+    end
   end
 
   private
+
+  # One change to the app's databases at a time, also of two clicks on the same button. What
+  # is kept is asked of Postgres and not of the record: an answer lost earlier can have left
+  # the wrong one of its two names there.
+  def claim(step)
+    status = @app.with_lock do
+      @restore.reload
+      raise Failed, "There is no kept copy." unless @restore.switchable?
+      problem = self.class.busy(@app)
+      raise Failed, problem if problem
+
+      @restore.status.tap { @restore.at_step(BackupRestore::QUICK_STEPS.fetch(step)) }
+    end
+    begin
+      @restore.previous_database = find_copy
+      if @restore.previous_database.nil?
+        # The switch that would have made it never happened, and nobody could be asked then.
+        @client.drop_copy(@restore.incoming_name)
+        raise Failed, "There is no kept copy on the server any more."
+      end
+
+      status = @restore.status_with(@restore.previous_database) unless status == "failed"
+      yield status
+    rescue StandardError => e
+      @restore.finish(status, @restore.detail)
+      raise if e.is_a?(Failed)
+
+      raise Failed, "This did not work: #{e.message.truncate(200)}. Reload the page and check the app before you try again."
+    end
+  end
+
+  # The copy this attempt keeps, by the name it has now. Both at once cannot be: a switch
+  # gives the one it brings in the name of the database in use.
+  def find_copy = (@client.database_names & @restore.kept_names).first
 
   def check_space
     @restore.at_step("checking the server")
@@ -142,7 +191,7 @@ class BackupRestorer
 
     @restore.at_step("rebuilding it in an empty Postgres")
     raise Failed, "An empty Postgres could not be started: #{@scratch.last_error}" unless @scratch.start
-    raise Failed, "The backup does not load: #{@scratch.last_error}" unless @scratch.load
+    raise Failed, "The backup does not load: #{@scratch.last_error}" unless @scratch.load(strict: true)
     raise Failed, "The backup does not hold #{@database.name}, only #{@scratch.database}." unless @scratch.database == @database.name
 
     @scratch.tables.tap { |count| raise Failed, "The backup holds no tables." unless count.positive? }
@@ -166,7 +215,7 @@ class BackupRestorer
     raise Failed, "#{@app.name} started a deploy meanwhile. Try again when it is done." if @app.deployments.in_progress.any?
 
     aside = @restore.aside_name
-    @restore.update!(step: "switching databases", previous_database: aside)
+    @restore.update!(step: BackupRestore::QUICK_STEPS[:switching], previous_database: aside)
     @client.swap_databases(current: @database.name, incoming: @restore.incoming_name, aside: aside)
   rescue StandardError => e
     raise if aside.nil?

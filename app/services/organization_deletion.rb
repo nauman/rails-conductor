@@ -5,13 +5,14 @@
 class OrganizationDeletion
   class Refused < StandardError; end
 
+  STILL_CHARGED = "Cancel the subscription on the Billing page first, so that you are not charged again.".freeze
+
   def self.refusal(organization)
-    if organization.subscription&.live? && organization.subscription.cancel_at.nil?
-      return "Cancel the subscription on the Billing page first, so that you are not charged again."
-    end
+    return STILL_CHARGED if organization.subscription&.live? && organization.subscription.cancel_at.nil?
     return "Conductor itself runs from this organization." if organization.apps.where(self_managed: true).exists?
     return "A deploy is running. Wait for it to finish." if Deployment.in_progress.where(app_id: organization.apps.select(:id)).exists?
     return "A backup is being brought back. Wait for it to finish." if BackupRestore.active.exists?(organization: organization)
+    return "A backup is being made. Wait for it to finish." if organization.backups.any?(&:being_made?)
 
     nil
   end
@@ -70,7 +71,7 @@ class OrganizationDeletion
     Doorkeeper::AccessGrant.where(resource_owner_id: user.id).delete_all
     Doorkeeper::AccessToken.where(resource_owner_id: user.id).delete_all
     Passwordless::Session.where(authenticatable: user).delete_all
-    SignupIntent.where(email: user.email).delete_all
+    SignupIntent.where(email_digest: SignupIntent.email_digest(user.email)).delete_all
     [ Deployment, DatabasePull, InfraRevision, McpCall, TrustEvent, ScriptRun, SiteCheck, SeedApplication ].each do |model|
       model.where(user_id: user.id).update_all(user_id: nil) if model.column_names.include?("user_id")
     end

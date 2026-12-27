@@ -7,13 +7,26 @@ class BillingSync
   end
 
   # Returns the outcome in a few words, for the event log.
+  #
+  # Stripe is asked with the lock held. Asked before it, an answer could wait while a newer
+  # one is written, and then overwrite that.
   def call(organization, stripe_id)
-    found = @client.get("/v1/subscriptions/#{stripe_id}")
-    return "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
+    under_lock(organization) do
+      found = @client.get("/v1/subscriptions/#{stripe_id}")
+      next "belongs to another customer" unless found["customer"] == organization.stripe_customer_id
 
-    outcome = organization.with_lock { store(organization, found) }
-    BillingNotices.new(organization.reload).deliver_due
-    outcome
+      outcome = store(organization, found)
+      organization.subscription.paid? ? outcome : [ outcome, take_up_another(organization) ].compact.join(", ")
+    end
+  end
+
+  # What the daily sweep does: the subscription we know of, and one we may not know of. An
+  # organization must not stay locked while Stripe charges it.
+  def refresh(organization)
+    known = organization.subscription&.stripe_id
+    return call(organization, known) if known
+
+    under_lock(organization) { take_up_another(organization) || "no subscription" }
   end
 
   # Subscriptions Stripe has for this organization that it would charge for.
@@ -26,21 +39,47 @@ class BillingSync
 
   private
 
+  def under_lock(organization, &work)
+    outcome = Billing.lock(organization) { organization.reload && work.call }
+    BillingNotices.new(organization.reload).deliver_due
+    outcome
+  end
+
+  # Any that is live in place of one that ended, but only a paid one in place of one that has
+  # not: that one's days of grace are still running.
+  def take_up_another(organization)
+    known = organization.subscription
+    others = live(organization).reject { |found| found["id"] == known&.stripe_id }
+    others.select! { |found| Subscription::PAID.include?(found["status"]) } if known&.live?
+    other = others.first or return
+    "now #{other['id']}: #{store(organization, other)}"
+  end
+
   def store(organization, found)
     subscription = organization.subscription || organization.build_subscription
     if subscription.stripe_id.present? && subscription.stripe_id != found["id"]
       # An old subscription's last events must not overwrite the one in use.
       return "older subscription, ignored" unless Subscription::LIVE.include?(found["status"])
 
-      if subscription.live?
+      in_use = (status_of(subscription.stripe_id) if subscription.live?)
+      if Subscription::LIVE.include?(in_use)
         Rails.logger.error("[billing] organization #{organization.id} has two live subscriptions: #{subscription.stripe_id}, #{found['id']}")
-        return "second live subscription: refund and cancel one in Stripe"
+        replaces = Subscription::PAID.include?(found["status"]) && !Subscription::PAID.include?(in_use)
+        return "second live subscription: refund and cancel one in Stripe" unless replaces
       end
       subscription.past_due_since = subscription.ended_at = nil
     end
 
     subscription.update!(attributes(subscription, found))
     subscription.status
+  end
+
+  # Our copy says so. The event that it ended may still be on its way, or lost.
+  def status_of(stripe_id)
+    @client.get("/v1/subscriptions/#{stripe_id}")["status"]
+  rescue StripeClient::Error => e
+    raise unless e.code == "resource_missing"
+    nil
   end
 
   def attributes(subscription, found)

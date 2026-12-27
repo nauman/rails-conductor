@@ -30,6 +30,14 @@ class BillingFlowTest < ActionDispatch::IntegrationTest
     post stripe_webhook_path, params: body, headers: { "Content-Type" => "application/json", "Stripe-Signature" => signature || signed(body) }
   end
 
+  test "an invitation the plan does not cover is an answer, not an error page" do
+    @org.update!(trial_ends_at: 1.day.ago)
+    assert_no_difference("Invitation.count") { post invitations_path, params: { invitation: { email: "x@example.com", role: "member" } } }
+    assert_redirected_to members_path
+    follow_redirect!
+    assert_match "no active plan", response.body
+  end
+
   test "from choosing a plan to paying for it, and the webhook that says so" do
     FakeStripe.during(@stripe) do
       get billing_path

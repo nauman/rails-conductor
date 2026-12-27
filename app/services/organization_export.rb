@@ -16,7 +16,7 @@ class OrganizationExport
         database.slice(:name, :username).merge(container: database.database_cluster&.container_name)
       },
       backups: @organization.backups.includes(:app, :credential).order(:id).map { |backup| backup_row(backup) },
-      scheduled_jobs: @organization.cron_jobs.includes(:server).order(:id).map { |job| job.slice(:name, :command, :cron_expression).merge(server: job.server.name) },
+      scheduled_jobs: @organization.cron_jobs.includes(:server).order(:id).map { |job| job.slice(:name, :cron_expression).merge(command: without_logins(job.command), server: job.server.name) },
       stored_credentials: @organization.credentials.order(:id).map { |credential| credential.slice(:name, :provider) },
       ssh_keys: @organization.ssh_keys.order(:id).map { |key| key.slice(:name, :public_key) }
     }
@@ -24,9 +24,12 @@ class OrganizationExport
 
   private
 
+  # https://name:token@host is a secret in the middle of something that is none.
+  def without_logins(text) = text&.gsub(%r{(\w+://)[^/@\s]+@}, '\1')
+
   def app_row(app)
-    app.slice(:name, :repository_url, :source_image, :volumes, :memory_limit, :cpu_limit, :pids_limit, :branch, :deploy_method, :app_type, :domain, :health_check_path)
-       .merge(server: app.server&.name, setting_names: app.env_variables.order(:key).pluck(:key),
+    app.slice(:name, :source_image, :volumes, :memory_limit, :cpu_limit, :pids_limit, :branch, :deploy_method, :app_type, :domain, :health_check_path)
+       .merge(repository_url: without_logins(app.repository_url), server: app.server&.name, setting_names: app.env_variables.order(:key).pluck(:key),
               last_deployed_commit: app.deployments.successful.order(:id).last&.commit_sha)
   end
 

@@ -20,7 +20,7 @@ class UpdateAppTool
         domain:         { type: 'string',  description: "Public domain. On a server with kamal-proxy, a running docker app is reachable there over HTTPS shortly after; send the same domain again to retry. `route` in the answer, and app_detail, say how it went." },
         port:           { type: 'integer', description: 'App port' },
         notes:          { type: 'string',  description: 'Free-form deploy notes (surfaced in fleet_status + API)' },
-        app_type:       { type: 'string', enum: AppType::KEYS, description: 'What the app is. Changing it does not change its other settings.' },
+        app_type:       { type: 'string', enum: AppType::KEYS, description: 'What the app is. Changing it does not change its other settings: when it stops being rails, send migrates and health_check_path too.' },
         health_check_path: { type: 'string', description: 'Path that answers 200 when the app is up' },
         dockerfile_path: { type: 'string', description: 'Dockerfile, relative to the repository root' },
         source_image:      { type: 'string',  description: "An image somebody publishes, with its tag or digest (ghcr.io/acme/shop:v1.2.0), instead of building a repository. Docker apps only. Set PORT in the app's environment to the port the image listens on." },
