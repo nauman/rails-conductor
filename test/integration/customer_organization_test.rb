@@ -168,6 +168,33 @@ class CustomerOrganizationTest < ActionDispatch::IntegrationTest
     assert_match(/last owner/, flash[:alert])
   end
 
+  test "an account does not take along what an admin noted about its organization, or one being set up" do
+    @admin.organizations.sole.update!(onboarded_at: Time.current)
+    sign_in(@admin)
+    stopped, flagged, starting = %w[stopped flagged starting].map do |name|
+      post users_path, params: { email: "#{name}@example.com" }
+      User.find_by!(email: "#{name}@example.com")
+    end
+    stopped.organizations.sole.suspend!(by: @admin, reason: "admin")
+    flagged.organizations.sole.flag_abuse!(:api_throttle, "over the limit")
+    [ stopped, flagged ].each do |user|
+      assert_no_difference([ "User.count", "Organization.count", "TrustEvent.count", "AbuseFlag.count" ]) { delete user_path(user) }
+      assert_match(/last owner/, flash[:alert])
+    end
+
+    # Its owner finishes the setup after the list of organizations was read.
+    theirs = starting.organizations.sole
+    finish = lambda do |*, payload|
+      next if theirs.nil? || !payload[:sql].match?(/FROM "memberships".*"role"/)
+      done, theirs = theirs, nil
+      Organization.where(id: done.id).update_all(onboarded_at: Time.current)
+    end
+    ActiveSupport::Notifications.subscribed(finish, "sql.active_record") do
+      assert_no_difference([ "User.count", "Organization.count" ]) { delete user_path(starting) }
+    end
+    assert_nil theirs, "the setup was finished during the removal"
+  end
+
   test "an organization that uses the operator's things cannot become a customer until it has its own" do
     team = Organization.create!(name: "Team")
     theirs = SshKey.create!(name: "laptop", private_key: valid_private_key)
