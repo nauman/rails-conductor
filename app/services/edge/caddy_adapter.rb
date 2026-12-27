@@ -16,6 +16,8 @@ class Edge
     # or none does. Answers with the hostnames.
     def move_app(**where) = @client.move_app(**where)
 
+    def app_now(**where) = @client.app_now(**where)
+
     def domains_on(upstream) = @client.domains_on(upstream)
 
     def unpublish(domain:)
