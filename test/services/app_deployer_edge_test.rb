@@ -81,6 +81,14 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     assert republish(ssh)
     assert_equal [ "new.example.com" ], ssh.commands.grep(/kamal-proxy deploy/).map { |cmd| cmd[/--host (\S+)/, 1] }
 
+    # It is another site's, and the job that would have said so waits for this deploy.
+    App.find(@app.id).update_columns(domain: "other.example.com", route_status: "pending", routed_domain: "new.example.com")
+    ssh = FakeSsh.new(list_output: "other-web  other.example.com   15c72f2e2f9e:3000  running  yes\n")
+    assert_not republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+    assert_match(/other\.example\.com is already used/, @deployment.reload.log)
+    assert_equal [ "new.example.com" ], @app.routed_domains, "what was remembered meanwhile is not lost"
+
     App.find(@app.id).update_columns(domain: nil)
     ssh = FakeSsh.new
     assert republish(ssh)

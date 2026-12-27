@@ -745,11 +745,9 @@ class App < ApplicationRecord
   # The domain as it is saved now, for work that began a while ago: the one it began with
   # can be another app's by now.
   def reread_domain
-    saved = App.where(id: id).pick(:domain)
-    return if saved == domain
-
-    self.domain = saved
-    clear_attribute_changes([ :domain ])
+    saved, self.routed_domain = App.where(id: id).pick(:domain, :routed_domain)
+    self.domain = saved if saved != domain
+    clear_attribute_changes(%i[domain routed_domain])
   end
 
   # Not through a save: what a server answered must be recorded even for an app whose

@@ -16,9 +16,12 @@ require "shellwords"
 class EdgeMove
   class Unclear < StandardError; end
 
-  def initialize(app, ssh:, edge: nil)
+  # allowed: on kamal-proxy, the route that the caller asked about before it removed the
+  # container behind it. It is the app's still: with that container gone it is nobody's.
+  def initialize(app, ssh:, edge: nil, allowed: nil)
     @app = app
     @ssh = ssh
+    @allowed = allowed
     @edge = edge || (container_edge? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server))
   end
 
@@ -48,7 +51,7 @@ class EdgeMove
 
     # Only kamal-proxy checks a target before it uses it.
     edge.publish(domain: domain, upstream: upstream, health_check_path: app.health_check_path) do |route|
-      DomainRoute.may_take?(app, route, ssh: @ssh)
+      route == @allowed || DomainRoute.may_take?(app, route, ssh: @ssh)
     end
     [ domain ]
   end
