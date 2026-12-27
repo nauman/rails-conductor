@@ -78,6 +78,29 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/Nothing was stopped/, @deployment.reload.log.to_s)
   end
 
+  # The hostname before this one still works, by way of the container that would go.
+  test "stops nothing when the domain is another app's, or the proxy cannot be asked" do
+    @org.apps.create!(name: "Other", server: @server, deploy_method: "docker", container_id: "ffffffffffff")
+    @deployment.update!(status: "failed")
+    { { success: true, output: "blog-web  shop.example.com  ffffffffffff:80  running  yes\n", stderr: "" } => /already used by something else/,
+      { success: false, output: "", stderr: "gone" } => /could not read the current routes/i }.each do |answer, said|
+      deployment = @app.deployments.create!(status: "pending")
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) { |cmd| cmd.include?("kamal-proxy ls") ? answer : super(cmd) }
+      assert_not DockerRollback.new(@app, deployment, ssh: ssh).rollback!("abc1234")
+      assert_empty ssh.commands.grep(/docker (stop|rm|run)/)
+      assert_match said, deployment.reload.log
+      assert_match(/Nothing was stopped/, deployment.log)
+    end
+  end
+
+  test "a domain saved while the rollback waited for its turn is the one that is routed" do
+    ssh = FakeSsh.new
+    waited = ->(*, **, &work) { App.find(@app.id).update_columns(domain: "new.example.com"); work.call }
+    EdgeLock.stub(:hold, waited) { assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234") }
+    assert_match(/--host new\.example\.com/, ssh.commands.grep(/kamal-proxy deploy/).sole)
+  end
+
   # The older release may not have the path the app is checked at today.
   test "an older release that only answers at /up is routed all the same" do
     @app.update!(health_check_path: "/healthz")

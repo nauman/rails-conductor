@@ -49,6 +49,9 @@ class DockerRollback
   private
 
   def move_to(version)
+    app.reread_domain
+    return false unless domain_allowed?
+
     @previous_edge_upstream = current_edge_upstream
     return false unless swap_to(version)
 
@@ -63,6 +66,18 @@ class DockerRollback
     end
 
     true
+  end
+
+  # A domain that something else has would be refused after the container is gone, and with
+  # that container goes the hostname that still works.
+  def domain_allowed?
+    return true if app.domain.blank? || app.server.edge_type != "kamal_proxy"
+
+    Edge.for(app.server, ssh: @ssh).check!(domain: app.domain) { |route| DomainRoute.may_take?(app, route, ssh: @ssh) }
+    true
+  rescue Edge::KamalProxyAdapter::Error => e
+    fail_with("#{e.message.upcase_first}#{"." unless e.message.end_with?(".")} Nothing was stopped, the running container is untouched.")
+    false
   end
 
   # Fail before touching the running container: a rollback that stops the app and
