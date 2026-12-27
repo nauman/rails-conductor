@@ -60,7 +60,7 @@ class AppDeployerTest < ActiveSupport::TestCase
       ssh = FakeSsh.new { |cmd| result(success: cmd.include?("docker build") || run_shell(cmd).last.zero?) }
       deployer = deployer_with(ssh)
       deployer.stub(:app_dir, "#{dir}/app") do
-        { "docker/Dockerfile" => true, "#{dir}/Shared.Dockerfile" => true, nil => false, "/no/Dockerfile" => false }.each do |path, found|
+        { "docker/Dockerfile" => true, "gone/../docker/Dockerfile" => true, "#{dir}/Shared.Dockerfile" => true, nil => false, "/no/Dockerfile" => false }.each do |path, found|
           deployer.app.update!(dockerfile_path: path)
           assert_equal found, !!deployer.send(:build_image), path.inspect
         end

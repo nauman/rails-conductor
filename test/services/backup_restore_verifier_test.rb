@@ -257,10 +257,25 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
       [ "oldshop_production_queue", Database::RAILS_COMPANIONS ] ].each do |held, companions|
       @org.database_clusters.destroy_all
       give_the_app_its_own_postgres(made: 1.minute.from_now, companions: companions)
-      result, = verify(healthy_responses.merge("pg_database" => held, "psql -U postgres -d postgres -tAc" => "0"))
+      result, = verify(healthy_responses.merge("pg_database" => held, of_an_app => "0"))
 
       assert_equal "failed", result.status, held
     end
+  end
+
+  # What the count that leaves out a cache's or queue's own tables is known by.
+  def of_an_app = Shellwords.escape(BackupRestoreVerifier::NO_DATA)
+
+  # An app about work may well call its database that.
+  test "a dump from before that whose only database is called like a queue counts what is in it" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "work_queue", of_an_app => "12"))
+    assert_equal [ "verified", 12 ], [ result.status, result.tables ]
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d work_queue ") }
+
+    result, ssh = verify(healthy_responses.merge("pg_database" => "work_queue\nwork"))
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d work ") && cmd.exclude?("solid_") }
   end
 
   test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do
