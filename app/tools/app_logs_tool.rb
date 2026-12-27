@@ -175,7 +175,8 @@ class AppLogsTool
       ALL=$(printf '%s\n' "$ALL" | grep -v '_replaced_' || true)
       [ -z "$ALL" ] && { echo #{NO_CONTAINER}; exit 0; }
       #{selection_for(slug, wanted)}
-      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | head -1)' if [ nil, "web" ].include?(wanted)}
+      # During a deploy there are two, newest first: the older one has the visitors.
+      #{'[ -z "$C" ] && C=$(printf \'%s\\n\' "$OWN" | tail -1)' if [ nil, "web" ].include?(wanted)}
       [ -z "$C" ] && { echo #{NO_MATCH}; echo "$ALL"; exit 0; }
       echo "$C"
       echo #{CONTAINERS}

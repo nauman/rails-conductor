@@ -78,6 +78,29 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/Nothing was stopped/, @deployment.reload.log.to_s)
   end
 
+  # The hostname before this one still works, by way of the container that would go.
+  test "stops nothing when the domain is another app's, or the proxy cannot be asked" do
+    @org.apps.create!(name: "Other", server: @server, deploy_method: "docker", container_id: "ffffffffffff")
+    @deployment.update!(status: "failed")
+    { { success: true, output: "blog-web  shop.example.com  ffffffffffff:80  running  yes\n", stderr: "" } => /already used by something else/,
+      { success: false, output: "", stderr: "gone" } => /could not read the current routes/i }.each do |answer, said|
+      deployment = @app.deployments.create!(status: "pending")
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) { |cmd| cmd.include?("kamal-proxy ls") ? answer : super(cmd) }
+      assert_not DockerRollback.new(@app, deployment, ssh: ssh).rollback!("abc1234")
+      assert_empty ssh.commands.grep(/docker (stop|rm|run)/)
+      assert_match said, deployment.reload.log
+      assert_match(/Nothing was stopped/, deployment.log)
+    end
+  end
+
+  test "a domain saved while the rollback waited for its turn is the one that is routed" do
+    ssh = FakeSsh.new
+    waited = ->(*, **, &work) { App.find(@app.id).update_columns(domain: "new.example.com"); work.call }
+    EdgeLock.stub(:hold, waited) { assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234") }
+    assert_match(/--host new\.example\.com/, ssh.commands.grep(/kamal-proxy deploy/).sole)
+  end
+
   # The older release may not have the path the app is checked at today.
   test "an older release that only answers at /up is routed all the same" do
     @app.update!(health_check_path: "/healthz")
@@ -140,6 +163,20 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_equal [ "127.0.0.1:3000" ], host.upstreams.values.uniq, "every hostname must follow the rollback"
   end
 
+  # Only the container that goes says whose that port is.
+  test "a name the app had before follows a caddy rollback too" do
+    @app.server.update!(edge_type: "caddy")
+    release = "127.0.0.1:#{@app.candidate_ports.first}"
+    host = FakeCaddyHost.new("old-name.example.net" => release)
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      next super(cmd) unless cmd.include?("{{.Ports}}")
+      { success: true, output: (commands.grep(/docker rm/).empty? ? "#{release}->3000/tcp\n" : "0.0.0.0:3000->3000/tcp\n"), stderr: "" }
+    end
+    roll_back_behind(host, ssh: ssh)
+    assert_equal "127.0.0.1:3000", host.upstreams["old-name.example.net"]
+  end
+
   test "a caddy rollback publishes the host port to the Rails runtime port" do
     @app.server.update!(edge_type: "caddy")
     @app.update!(port: 9080)
@@ -152,8 +189,7 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_equal({ @app.domain => "127.0.0.1:9080" }, host.upstreams)
   end
 
-  def roll_back_behind(host)
-    ssh = FakeSsh.new
+  def roll_back_behind(host, ssh: FakeSsh.new)
     @app.server.stub(:ssh_configured?, true) do
       edge = Edge::CaddyAdapter.new(@app.server, client: CaddyClient.new(@app.server, ssh_connection: host))
       Edge.stub(:for, ->(*, **) { edge }) { DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234") }

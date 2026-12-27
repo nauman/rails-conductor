@@ -32,15 +32,21 @@ class StorageConnectionsController < ApplicationController
     find_connection
     works = @connection.verified?
     @connection.assign_attributes(connection_params)
-    return save_and_test(:edit) unless works && @connection.identity_changed? && @connection.valid?
+    return save_and_test(:edit) unless @connection.identity_changed? && @connection.valid?
 
-    result = StorageCheck.new(@connection).call
-    return refuse("this does not work: #{result.message}") unless result.ok?
-
-    # The test takes seconds. Together with what somebody else saved meanwhile, it is untested.
-    @connection.transaction do
-      @connection.as_read? ? save_and_test(:edit, result) : refuse("somebody else changed this connection meanwhile. Open it again.")
+    if works
+      result = StorageCheck.new(@connection).call
+      return refuse("this does not work: #{result.message}") unless result.ok?
     end
+
+    # The test takes seconds. Together with what somebody else saved meanwhile, it is
+    # untested. And what did not work when it was opened can work by now.
+    @connection.transaction do
+      next refuse("somebody else changed or tested this connection meanwhile. Open it again.") unless @connection.as_read?("verified_at")
+
+      works ? save_and_test(:edit, result) : @connection.save!
+    end
+    save_and_test(:edit) unless performed?
   end
 
   private

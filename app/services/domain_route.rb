@@ -52,6 +52,14 @@ class DomainRoute
   # known to be another app's, or one that was refused when the domain was saved.
   def self.may_take?(app, route, ssh:) = new(app, ssh: ssh).may_take?(route)
 
+  # That the domain belongs to something else, if that was the last answer about it. It
+  # stands until there is another one, also while that is being asked for ("pending").
+  # Asked anew: a deploy may have loaded the app before the answer was there.
+  def self.refusal(app)
+    status, detail = App.where(id: app.id).pick(:route_status, :route_detail)
+    detail if %w[failed pending].include?(status) && detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
+  end
+
   # After a deploy: does the domain exist at all? One that points somewhere else is not
   # mentioned here. Behind a proxy that is right, and it would be said on every deploy.
   def self.note_missing_dns(app, dns: method(:dns_hint))
@@ -74,7 +82,7 @@ class DomainRoute
 
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
-    return false if refused?
+    return false if refusal
 
     others = others_containers
     route.targets.none? do |target|
@@ -118,14 +126,11 @@ class DomainRoute
   rescue Edge::KamalProxyAdapter::NotAllowed => e
     record(:failed, e.message)
   rescue Edge::KamalProxyAdapter::Error, SshConnection::Refused => e
-    record(:failed, explain(e.message))
+    # A server that did not answer has not taken its refusal back.
+    record(:failed, refusal || explain(e.message))
   end
 
-  # Asked anew: the deploy may have loaded the app before the answer was there.
-  def refused?
-    status, detail = App.where(id: @app.id).pick(:route_status, :route_detail)
-    status == "failed" && detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
-  end
+  def refusal = self.class.refusal(@app)
 
   # Holding the lock. A deploy that exists by the time the container was looked at may
   # have been replacing it, so what was seen then says nothing: that look comes last.
