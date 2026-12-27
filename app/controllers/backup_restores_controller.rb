@@ -30,7 +30,7 @@ class BackupRestoresController < ApplicationController
   end
 
   def copy
-    BackupRestorer.new(@restore).delete_copy!
+    BackupRestorer.new(@restore).delete_copy!(params[:copy])
     redirect_to @backup, notice: "The kept copy is deleted."
   end
 

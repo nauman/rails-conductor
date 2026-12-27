@@ -7,11 +7,16 @@ class DatabaseBackup
 
   attr_reader :backup, :error, :run
 
+  # A restore was in the way, and whoever asked can come back later.
+  def postponed? = @postponed
+
   # `run` is the BackupRun the dispatcher already created. Manual paths pass
   # nothing and get one here, so every attempt lands in history no matter how it
   # was triggered.
-  def initialize(backup, run: nil, ssh: nil)
+  # may_wait: a restore in the way is then no failure of this run (see #postponed?).
+  def initialize(backup, run: nil, ssh: nil, may_wait: false)
     @backup = backup
+    @may_wait = may_wait
     @run = run
     @injected_ssh = ssh
   end
@@ -21,7 +26,8 @@ class DatabaseBackup
     # Stamps last_run_at as well — see Backup#begin_run!.
     unless backup.begin_run!
       @error = Backup::RESTORING
-      @run.fail!(@error)
+      @postponed = @may_wait
+      @run.fail!(@error) unless @postponed
       return false
     end
     @run.start!

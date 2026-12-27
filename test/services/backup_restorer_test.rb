@@ -66,6 +66,7 @@ class BackupRestorerTest < ActiveSupport::TestCase
     assert_equal 3, orders
     assert_equal %w[shop_production shop_production_queue], databases
     assert_equal [ @live ], @host.containers, "the throwaway Postgres is gone"
+    assert_equal [ @live ], @host.volumes, "and so is its copy of the data"
     assert_empty Dir["/tmp/conductor-restore-#{restore.id}*"]
   end
 
@@ -183,6 +184,27 @@ class BackupRestorerTest < ActiveSupport::TestCase
     assert_equal [ "undone", 3 ], [ restore.reload.status, orders ]
   end
 
+  test "a kept copy that is not the one somebody was shown is not deleted" do
+    restore = restored
+    BackupRestorer.new(restore, ssh: @host).switch_to_copy!
+    # Switched again, and nobody heard of it: the copy with the three orders has the other name.
+    lost = client_whose(:swap_databases) { |real| real.call; raise PostgresClusterClient::Error, "connection lost" }
+    def lost.database_names = @asked ? raise(PostgresClusterClient::Error, "no answer") : (@asked = true; super)
+    assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host, client: lost).switch_to_copy! }
+    shown = restore.reload.previous_database
+
+    error = assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host).delete_copy!(shown) }
+    assert_match(/Nothing was deleted/, error.message)
+    kept = "shop_production_before_#{restore.id}"
+    assert_equal [ "completed", kept ], [ restore.reload.status, restore.previous_database ]
+    assert_includes databases, kept
+
+    # A page from before somebody else's switch.
+    assert_raises(BackupRestorer::Failed) { BackupRestorer.new(restore, ssh: @host).delete_copy!(shown) }
+    BackupRestorer.new(restore, ssh: @host).delete_copy!(kept)
+    assert_equal %w[shop_production shop_production_queue], databases
+  end
+
   test "a switch or a deletion holds off everything else, and one that fails gives way again" do
     restore = restored
     meanwhile = []
@@ -221,6 +243,14 @@ class BackupRestorerTest < ActiveSupport::TestCase
     assert_enqueued_with(job: BackupJob, args: [ @backup.id, waiting.id ]) { BackupJob.perform_now(@backup.id, waiting.id) }
     assert_equal "dispatched", waiting.reload.status
 
+    # The restore can also begin after the job looked.
+    looked = BackupRestore.method(:active)
+    first = true
+    BackupRestore.stub(:active, -> { first ? (first = false) || BackupRestore.none : looked.call }) do
+      assert_enqueued_with(job: BackupJob, args: [ @backup.id, waiting.id ]) { BackupJob.perform_now(@backup.id, waiting.id) }
+    end
+    assert_equal [ "dispatched", "pending" ], [ waiting.reload.status, @backup.reload.status ]
+
     backup = DatabaseBackup.new(@backup, run: waiting, ssh: @host)
     assert_not backup.run!
     assert_match(/restore .* is running/i, waiting.reload.error_message)
@@ -257,6 +287,29 @@ class BackupRestorerTest < ActiveSupport::TestCase
 
     @backup.update!(status: "running", last_run_at: Time.current)
     assert_match(/being made/, assert_raises(BackupRestorer::Failed) { BackupRestorer.start!(@run, user: nil) }.message)
+
+    # Two at once share that status, and the first one to end it says completed.
+    @backup.update!(status: "completed")
+    second = @backup.runs.create!(trigger: "manual", status: "running", dispatched_at: Time.current, started_at: 1.minute.ago)
+    assert_match(/being made/, assert_raises(BackupRestorer::Failed) { BackupRestorer.start!(@run, user: nil) }.message)
+    second.update!(started_at: 2.hours.ago)
+    assert BackupRestorer.start!(@run, user: nil), "its process is gone"
+  end
+
+  test "the room it asks for counts the databases beside the main one" do
+    start_shop
+    before = PostgresClusterClient.new(@db.database_cluster, ssh_connection: @host).sizes("shop_production")
+    sql "shop_production_queue", "CREATE TABLE big AS SELECT repeat(md5(g::text), 40) AS filler FROM generate_series(1, 5000) g", user: "shop"
+    after = PostgresClusterClient.new(@db.database_cluster, ssh_connection: @host).sizes("shop_production")
+    assert_operator after.first - before.first, :>, 1.megabyte
+    assert_kind_of Integer, after.second
+  end
+
+  test "a check of the load that could not be made is not a clean load" do
+    start_shop
+    File.write("#{@host.dir}/grep", "#!/bin/sh\nexit 2\n")
+    File.chmod(0o755, "#{@host.dir}/grep")
+    assert_untouched restore!
   end
 
   test "an interrupted one is cleared from the server and stops blocking" do

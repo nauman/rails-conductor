@@ -143,6 +143,11 @@ class Backup < ApplicationRecord
     status == "running" && (last_run_at.nil? || last_run_at < STUCK_AFTER.ago)
   end
 
+  # The runs are asked too: of two at once, the first to end says that this row is done.
+  def being_made?
+    (status == "running" && !stuck_running?) || runs.exists?(status: "running", started_at: STUCK_AFTER.ago..)
+  end
+
   def overdue?
     return false unless enabled? && last_run_at.present?
 
