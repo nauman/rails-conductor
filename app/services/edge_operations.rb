@@ -7,6 +7,9 @@ require "shellwords"
 class EdgeOperations
   class UnsupportedOperation < StandardError; end
 
+  # Somebody is waiting for the page.
+  EDGE_WAIT = 10
+
   def initialize(app, caddy_client: nil, kamal_edge: nil, health_check: nil, user: nil, force: false, ssh: nil)
     @app = app
     @caddy = caddy_client
@@ -72,15 +75,22 @@ class EdgeOperations
   def live!
     ensure_domain!
     if edge == "caddy"
-      raise UnsupportedOperation, "refusing to restore #{@app.name}: app health is not current" unless healthy_for_edge?
+      # The port is looked up with the lock held: a deploy could move the app in between,
+      # and this would send the domain back to the container it removed.
+      result = EdgeLock.hold(@app, wait: EDGE_WAIT) do
+        @app.reload
+        raise UnsupportedOperation, "refusing to restore #{@app.name}: app health is not current" unless healthy_for_edge?
 
-      result = caddy.live(domain: @app.domain, upstream: caddy_upstream)
+        caddy.live(domain: @app.domain, upstream: caddy_upstream)
+      end
     else
       result = require_kamal.live
     end
 
     @app.update!(maintenance_mode: false, maintenance_message: nil)
     result
+  rescue EdgeLock::Busy => e
+    raise UnsupportedOperation, "#{e.message}; try again in a minute"
   end
 
   private

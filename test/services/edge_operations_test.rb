@@ -93,6 +93,27 @@ class EdgeOperationsTest < ActiveSupport::TestCase
     assert_equal 1, caddy.calls.size
   end
 
+  # A deploy that ends while this waits has moved the app to another container.
+  test "Caddy live looks for the port with the route in its hands" do
+    @app.update_columns(deploy_method: "docker", container_id: "abc123abc123")
+    ssh = Object.new
+    ssh.define_singleton_method(:execute_with_status) do |command|
+      { success: true, output: command.include?("def456") ? "127.0.0.1:20012\n" : "127.0.0.1:20011\n" }
+    end
+    caddy = FakeCaddy.new
+    deploy_ends = lambda do |app, wait:, &work|
+      App.find(app.id).update_columns(container_id: "def456def456")
+      work.call
+    end
+    EdgeLock.stub(:hold, deploy_ends) { EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh).live! }
+    assert_equal [ [ :live, "app.example.com", "127.0.0.1:20012" ] ], caddy.calls
+
+    EdgeLock.stub(:hold, ->(*, **) { raise EdgeLock::Busy, "another change to the route of App is still running" }) do
+      assert_raises(EdgeOperations::UnsupportedOperation) { EdgeOperations.new(@app, caddy_client: caddy, ssh: ssh).live! }
+    end
+    assert_equal 1, caddy.calls.size
+  end
+
   test "Caddy live refuses to invent a host upstream from the runtime port" do
     @app.update_column(:port, nil)
     caddy = FakeCaddy.new

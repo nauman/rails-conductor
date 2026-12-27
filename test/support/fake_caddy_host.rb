@@ -6,6 +6,7 @@ require "shellwords"
 class FakeCaddyHost
   attr_reader :config, :loads, :commands, :error
   # :refuse — nothing changes. :lose_reply — it changes, and the caller hears an error.
+  # :go_blank — it changes, and from then on every answer is empty, but not an error.
   attr_accessor :on_load, :readable
 
   def initialize(routes = {})
@@ -26,6 +27,7 @@ class FakeCaddyHost
     @commands << command
     words = Shellwords.split(command)
     return { success: true, output: "" } unless words.first == "curl"
+    return answer(true) if words.include?("GET") && @blank
     return answer(readable, JSON.generate(config)) if words.include?("GET")
 
     @loads += 1
@@ -33,6 +35,7 @@ class FakeCaddyHost
 
     @config = JSON.parse(words.last)
     @readable = false if on_load == :go_dark
+    @blank = on_load == :go_blank
     answer(on_load.nil?)
   end
 
