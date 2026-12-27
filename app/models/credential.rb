@@ -148,8 +148,10 @@ class Credential < ApplicationRecord
 
   def invalidate_verification
     # account_id is part of the identity, so only clear what Verify derived:
-    # the timestamp and the cached zone list.
+    # the timestamp and the cached zone list. Written even when it was empty here:
+    # somebody else can have verified the old values since this was loaded.
     self.verified_at = nil
+    verified_at_will_change!
     self.zones = nil
   end
 
@@ -168,16 +170,18 @@ class Credential < ApplicationRecord
     transaction do
       next "Somebody else changed this connection meanwhile. Test it again." unless as_read?
 
-      update!(verified_at: result.ok? ? Time.current : nil)
+      self.verified_at = result.ok? ? Time.current : nil
+      verified_at_will_change!
+      save!
       result.ok? ? nil : result.message
     end
   end
 
   # Whether its keys and settings are still those this object was loaded with, or saved. Locks
   # the row, so that they stay so until the end of the transaction.
-  def as_read?
+  def as_read?(*also)
     stored = self.class.lock.find(id)
-    STORAGE_IDENTITY_FIELDS.all? { |field| stored[field] == attribute_in_database(field) }
+    (STORAGE_IDENTITY_FIELDS + also).all? { |field| stored[field] == attribute_in_database(field) }
   end
 
   # Amazon SES (SMTP): api_key = SMTP username, api_secret = SMTP password, region →
