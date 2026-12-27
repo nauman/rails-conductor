@@ -152,10 +152,32 @@ class ThirdPartyAppToolsTest < ActiveSupport::TestCase
       File.write("#{dir}/docker", %(#!/bin/sh\necho "$*" >> #{dir}/log\n))
       File.chmod(0o755, "#{dir}/docker")
       assert_equal 0, run_shell(seen, env: { "PATH" => dir }).last
-      assert_equal [ "label=service=app-#{app.id}", "label=service=shop", "name=^/conductor-shop$", "name=^/app-#{app.id}-db$", "name=^/shop-db$" ].map { |f| "ps -aq -f #{f}" }, File.readlines("#{dir}/log", chomp: true)
+      assert_equal [ "label=service=app-#{app.id}", "label=service=shop", "name=^/conductor-shop$", "name=^/app-#{app.id}-db$", "name=^/shop-db$" ].map { |f| "ps -aq -f #{f}" } + [ "ps -a --format {{.ID}}|{{.Names}}|{{.Image}}" ], File.readlines("#{dir}/log", chomp: true)
       File.write("#{dir}/docker", "#!/bin/sh\nexit 1\n")
       refute_equal 0, run_shell(seen, env: { "PATH" => dir }).last, "a docker that fails is not a server without containers"
     end
+  end
+
+  test "delete sees a release nobody labelled, and leaves other apps' containers out of it" do
+    app = make_app
+    make_app(name: "Shop Admin")
+    others = "c1|shop-admin-web|conductor/shop-admin:1\nc2|proxy|caddy:2\n"
+    with_containers(others) { assert app_tool(action: "delete", app_id: app.id).success? }
+    [ "c3|shop-web-abc123|conductor/shop:abc1234", "c3|shop-db|postgres:17" ].each do |mine|
+      with_containers("#{others}#{mine}\n") { assert_match(/still has 1 container on box/, app_tool(action: "delete", app_id: app.id, confirm: true).error) }
+    end
+    assert App.exists?(app.id)
+  end
+
+  test "delete refuses when a deploy ran while it looked at the server" do
+    app = make_app
+    ssh = Object.new
+    ssh.define_singleton_method(:execute_with_status) do |_|
+      app.deployments.create!(status: "succeeded")
+      { success: true, stdout: "" }
+    end
+    SshConnection.stub(:new, ssh) { assert_match(/was deployed while/, app_tool(action: "delete", app_id: app.id, confirm: true).error) }
+    assert App.exists?(app.id)
   end
 
   test "sync says a container that is up is up, whoever started it" do

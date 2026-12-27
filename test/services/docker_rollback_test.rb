@@ -131,6 +131,40 @@ class DockerRollbackTest < ActiveSupport::TestCase
            "must stop the live release container, not just the legacy name"
   end
 
+  test "every release an interrupted cutover left is stopped, and one that will not stop ends the rollback" do
+    two = Class.new(FakeSsh) do
+      attr_accessor :stuck
+      def execute_with_status(cmd)
+        return super.merge(success: cmd.exclude?(stuck.to_s)) if stuck && cmd.start_with?("docker stop")
+
+        cmd.include?("label=service=") ? super.merge(output: "cid1\ncid2\n") : super
+      end
+    end
+
+    ssh = two.new
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    %w[cid1 cid2].each { |cid| assert ssh.commands.any? { |c| c.start_with?("docker stop #{cid}") }, cid }
+
+    ssh = two.new.tap { |s| s.stuck = "cid2" }
+    rollback = DockerRollback.new(@app, @app.deployments.create!(status: "pending"), ssh: ssh)
+    refute rollback.rollback!("abc1234")
+    assert_match(/cid2.*could not be stopped/, rollback.error)
+    assert ssh.commands.none? { |c| c.start_with?("docker run") }
+  end
+
+  test "the command that stops a release says whether it is gone" do
+    ssh = FakeSsh.new
+    DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    stop = ssh.commands.find { |c| c.start_with?("docker stop livecid777") }
+    in_a_sandbox do |dir|
+      { "" => 0, "echo livecid777" => 1, "exit 1" => 1 }.each do |answer, status|
+        File.write("#{dir}/docker", "#!/bin/sh\n[ \"$1\" = ps ] || exit 1\n#{answer}\n")
+        File.chmod(0o755, "#{dir}/docker")
+        assert_equal status, run_shell(stop, env: { "PATH" => dir }).last, answer
+      end
+    end
+  end
+
   test "a caddy edge is repointed too — it pointed at the container we removed" do
     @app.server.update!(edge_type: "caddy")
     release = "127.0.0.1:#{@app.candidate_ports.first}"

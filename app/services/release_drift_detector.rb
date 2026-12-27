@@ -62,6 +62,11 @@ class ReleaseDriftDetector
     unknown("could not inspect #{@app.server&.name}: #{e.message}")
   end
 
+  # Whether a container nobody labelled is this app's: a release or its datastore.
+  def looks_like_ours?(name, image)
+    ours?(name) && (release_repo?(repo_of(image)) || accessory?({ name: name }))
+  end
+
   private
 
   def compare(running)

@@ -67,7 +67,7 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
     assert_equal "succeeded", deployment.status, deployment.log
     assert_equal "ab12ab12ab12", deployment.release_version
     assert_includes commands, "docker pull ghcr.io/acme/shop:v1.2.0"
-    assert_includes commands, "docker tag ghcr.io/acme/shop:v1.2.0 conductor/shop:ab12ab12ab12"
+    assert_includes commands, "docker tag #{IMAGE_ID} conductor/shop:ab12ab12ab12"
     assert_match(/conductor\/shop:ab12ab12ab12\z/, commands.find { |c| c.start_with?("docker run -d") })
     assert commands.none? { |c| c.match?(/git |docker build|bin\/rails/) }, commands.join("\n")
   end
@@ -219,6 +219,14 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
       app.update!(branch: "no-such-name")
       refute checkout(app, dir).first
       assert_equal first, git("#{dir}/app", "rev-parse HEAD"), "a name that is not there leaves the checkout alone"
+
+      git("#{dir}/origin", "branch gone")
+      %w[v1 gone].each do |name|
+        app.update!(branch: name)
+        assert checkout(app, dir).first
+        git("#{dir}/origin", name == "v1" ? "tag -d v1" : "branch -D gone")
+        refute checkout(app, dir).first, "#{name} was deleted there, and must not go on deploying from here"
+      end
     end
   end
 
@@ -238,6 +246,10 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
     (AppDeployer::RETAINED_RELEASES + 1).times { app.deployments.create!(status: "succeeded", deploy_method: "docker", release_version: "bbbbbbbbbbbb") }
     assert_equal %w[bbbbbbbbbbbb aaaaaaaaaaaa], Deployment.rollback_releases(app).map(&:release_version)
     assert_equal "aaaaaaaaaaaa", RollbackAppTool.new(user: nil).send(:target_deployment, app, nil).release_version
+
+    row = { app_id: app.id, status: "succeeded", deploy_method: "docker", release_version: "bbbbbbbbbbbb" }
+    Deployment.insert_all!((1..220).map { |n| row.merge(app_sequence: 1000 + n) })
+    assert_equal %w[bbbbbbbbbbbb aaaaaaaaaaaa], Deployment.rollback_releases(app).map(&:release_version), "however many times over"
 
     _, commands, = deploy(app)
     assert_match(/aaaaaaaaaaaa/, commands.find { |c| c.include?("docker rmi") })
@@ -270,6 +282,11 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
       refute ok
       assert_match(/is not a checkout Conductor made.*move that folder away/m, deployer.error)
       assert_equal "SECRET=1", File.read("#{dir}/app/.env")
+
+      File.chmod(0o300, "#{dir}/app")
+      refute checkout(make_app(name: "Unreadable", repository_url: "https://github.com/x/y.git"), dir).first
+      File.chmod(0o700, "#{dir}/app")
+      assert_equal "SECRET=1", File.read("#{dir}/app/.env"), "a folder that cannot be listed is not an empty one"
     end
   end
 end

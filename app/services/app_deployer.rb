@@ -228,14 +228,16 @@ class AppDeployer
 
     # Probe existence with a command that always exits 0 (a missing checkout is
     # not a failure), then branch on the output.
-    # Files that are not a checkout were put there by somebody, and cloning deletes them.
-    # A probe that did not answer says nothing about what is there.
-    return false unless run(%(if test -d #{esc(app_dir)}/.git; then echo exists; elif [ -n "$(ls -A #{esc(app_dir)})" ]; then echo occupied; else echo missing; fi))
+    # Files that are not a checkout were put there by somebody. A probe that did not
+    # answer says nothing about what is there, and a folder that cannot be listed is not
+    # an empty one.
+    return false unless run(%(if test -d #{esc(app_dir)}/.git; then echo exists; elif entries=$(ls -A #{esc(app_dir)}) && [ -z "$entries" ]; then echo missing; else echo occupied; fi))
 
     ok =
       if ssh.output.to_s.include?("exists")
         # The branch setting may name a tag, which `git clone --branch` accepts too. It
-        # has no origin/<name>, and it can have moved since the last deploy.
+        # has no origin/<name>, and it can have moved since the last deploy, or be gone:
+        # without pruning, a name deleted there would go on deploying from the copy here.
         reset = if target
           "git reset --hard #{esc(target)}"
         else
@@ -243,15 +245,16 @@ class AppDeployer
           lookups = names.map { |name| "git rev-parse -q --verify #{esc("#{name}^{commit}")}" }.join(" || ")
           "commit=$(#{lookups}) && git reset --hard \"$commit\""
         end
-        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch --tags --force origin && #{reset}")
+        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch --prune --prune-tags --tags --force origin && #{reset}")
       elsif ssh.output.to_s.include?("occupied")
-        return fail_with("#{app_dir} on #{app.server.name} has files in it and is not a checkout Conductor made. " \
+        return fail_with("#{app_dir} on #{app.server.name} has files in it, or cannot be read, and is not a checkout Conductor made. " \
                          "Nothing was changed: move that folder away, then deploy again.")
       else
         # Return the CLONE's real result — never leak the `nil` from a trailing
         # `... if commit_sha.present?` on a first deploy (commit_sha is null then),
         # which is what falsely failed the step even though the clone succeeded.
-        run("rm -rf #{esc(app_dir)} && #{git_prefix}git clone --branch #{esc(app.branch)} #{esc(repository_url)} #{esc(app_dir)}") &&
+        # Nothing is removed to make room: git takes an empty folder and refuses any other.
+        run("#{git_prefix}git clone --branch #{esc(app.branch)} #{esc(repository_url)} #{esc(app_dir)}") &&
           (deployment.commit_sha.present? ? run("cd #{esc(app_dir)} && git reset --hard #{esc(target)}") : true)
       end
 
@@ -331,13 +334,16 @@ class AppDeployer
     return fail_with("Could not pull #{source} on #{app.server.name}. Check the name and the tag, and that it can be pulled without a login.") unless run_streamed("docker pull #{esc(source)}")
     return false unless run("docker image inspect -f '{{.Id}}' #{esc(source)}")
 
-    @image_release = ssh.output.to_s[/sha256:(\h{12})/, 1]
-    return fail_with("Docker on #{app.server.name} did not say which image #{source} is") if @image_release.blank?
+    image_id = ssh.output.to_s[/sha256:\h{64}/]
+    return fail_with("Docker on #{app.server.name} did not say which image #{source} is") if image_id.blank?
+
+    @image_release = image_id.delete_prefix("sha256:").first(12)
 
     log "#{source} is image #{@image_release}"
     # A commit the deploy was started with is not what this release is.
     deployment.update!(commit_sha: nil) if deployment.commit_sha.present?
-    run("docker tag #{esc(source)} #{esc(image_ref(release_tag))}")
+    # By id: another app on this server may have pulled a newer image under the same name.
+    run("docker tag #{esc(image_id)} #{esc(image_ref(release_tag))}")
   end
 
   # The immutable tag for this release. Falls back to the deployment id when no

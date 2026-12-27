@@ -131,10 +131,15 @@ class DockerRollback
       return false
     end
 
-    live = live_container
-    if live.present?
-      @ssh.execute_with_status("docker stop #{esc(live)} 2>/dev/null || true")
-      @ssh.execute_with_status("docker rm #{esc(live)} 2>/dev/null || true")
+    # All of them: an interrupted cutover leaves two, and one left running would share
+    # the rolled-back release's volumes and work its jobs a second time.
+    live_containers.each do |cid|
+      gone = @ssh.execute_with_status("docker stop #{esc(cid)} >/dev/null 2>&1; docker rm #{esc(cid)} >/dev/null 2>&1; " +
+                                      %(left=$(docker ps -q -f id=#{esc(cid)}) && [ -z "$left" ]))
+      next if gone[:success]
+
+      fail_with("Container #{cid} of #{app.name} could not be stopped on #{app.server.name}, so #{ref(version)} was not started next to it")
+      return false
     end
     @ssh.execute_with_status("docker stop #{esc(app.container_name)} 2>/dev/null || true")
     @ssh.execute_with_status("docker rm #{esc(app.container_name)} 2>/dev/null || true")
@@ -204,9 +209,9 @@ class DockerRollback
   end
 
   # What is serving now, by the stable service label (ADR 0003/0004).
-  def live_container
-    res = @ssh.execute_with_status(%(docker ps -q -f "label=service=#{esc(app.resource_key)}" | head -n1))
-    res[:output].to_s.strip
+  def live_containers
+    res = @ssh.execute_with_status(%(docker ps -q -f "label=service=#{esc(app.resource_key)}"))
+    res[:output].to_s.split
   end
 
   def ref(version) = "#{app.image_name}:#{version}"

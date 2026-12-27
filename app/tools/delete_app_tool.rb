@@ -30,6 +30,7 @@ class DeleteAppTool
     return Result.fail("App not found: #{input['app_id'] || input['app_name']}") unless app
     return Result.fail("#{app.name} is Conductor itself.") if app.self_managed?
     return Result.fail("#{app.name} has a deploy in progress. Cancel it or let it finish first.") if app.deployments.in_progress.exists?
+    last_deploy = app.deployments.maximum(:id)
     if (reason = still_needed(app) || still_on_a_server(app))
       return Result.fail(reason)
     end
@@ -42,7 +43,14 @@ class DeleteAppTool
     unless input["confirm"] == true
       return Result.ok(report.merge(deleted: false, message: "Nothing was deleted. confirm: true deletes this record, its #{report[:env_variables]} environment variables and #{report[:deployments]} deploys from Conductor. It cannot be undone."))
     end
-    return Result.fail(app.errors.full_messages.to_sentence.presence || "#{app.name} could not be deleted") unless app.destroy
+    # A deployment takes this lock before it is written, so none can begin between the
+    # look at the server and the deletion without being seen here.
+    refusal = app.with_lock do
+      next "#{app.name} was deployed while Conductor looked at its server, so nothing was deleted." if app.deployments.maximum(:id) != last_deploy
+
+      app.errors.full_messages.to_sentence.presence || "#{app.name} could not be deleted" unless app.destroy
+    end
+    return Result.fail(refusal) if refusal
 
     Result.ok(report.merge(deleted: true, message: "#{app.name} was deleted from Conductor. Nothing on a server was changed."))
   end
@@ -84,7 +92,16 @@ class DeleteAppTool
     # -a: a stopped container still holds the app's name and its data.
     labels = ([ app.resource_key ] + app.kamal_service_candidates).uniq.map { |key| "label=service=#{key}" }
     names = [ app.container_name, *app.dedicated_db_container_candidates ].uniq.map { |name| "name=^/#{name}$" }
-    res = SshConnection.new(server).execute_with_status((labels + names).map { |filter| "docker ps -aq -f #{Shellwords.escape(filter)}" }.join(" && "))
-    res[:stdout].to_s.split.uniq.size if res[:success]
+    looks = (labels + names).map { |filter| "docker ps -aq -f #{Shellwords.escape(filter)}" }
+    # And all of them, for a release that something else started without a label.
+    looks << "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}'"
+    res = SshConnection.new(server).execute_with_status(looks.join(" && "))
+    return unless res[:success]
+
+    detector = ReleaseDriftDetector.new(app, ssh: :unused)
+    res[:stdout].to_s.split("\n").filter_map do |line|
+      id, name, image = line.strip.split("|", 3)
+      id if id.present? && (name.nil? || detector.looks_like_ours?(name, image))
+    end.uniq.size
   end
 end
