@@ -60,9 +60,11 @@ class BillingCheckout
 
       close_open_checkouts
       sync = BillingSync.new(client: @client)
-      found = sync.live(@organization).first
-      sync.call(@organization, found["id"]) if found
+      live = sync.live(@organization)
+      sync.call(@organization, live.first["id"]) if live.any?
       @organization.reload
+      # Not only the one we keep a copy of: somebody can have made a second one in Stripe.
+      raise Refused, OrganizationDeletion::STILL_CHARGED if live.any? { |found| !found["cancel_at"] && !found["cancel_at_period_end"] }
     end
   end
 

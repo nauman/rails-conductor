@@ -74,6 +74,47 @@ class DepartureTest < ActionDispatch::IntegrationTest
     assert_redirected_to user_sign_in_path
   end
 
+  test "it waits for a backup that is being made" do
+    run = @org.backups.first.runs.create!(trigger: "manual", status: "running", dispatched_at: Time.current, started_at: Time.current)
+    delete departure_path, params: { confirm_name: "Acme" }
+    assert_match(/backup is being made/, flash[:alert])
+    assert Organization.exists?(@org.id)
+    run.update!(status: "completed")
+    delete departure_path, params: { confirm_name: "Acme" }
+    refute Organization.exists?(@org.id)
+  end
+
+  test "every subscription that Stripe goes on charging has to be cancelled first" do
+    ENV["STRIPE_SECRET_KEY"], ENV["STRIPE_WEBHOOK_SECRET"] = "sk_test_x", "whsec_x"
+    FakeStripe.during do |stripe|
+      stripe.set_up!
+      ending, other = Array.new(2) { stripe.subscribe("cus_1", stripe.prices.first) }
+      ending.merge!("cancel_at_period_end" => true)
+      delete departure_path, params: { confirm_name: "Acme" }
+      assert_match(/Cancel the subscription/, flash[:alert])
+      assert Organization.exists?(@org.id)
+
+      other.merge!("cancel_at" => 20.days.from_now.to_i)
+      delete departure_path, params: { confirm_name: "Acme" }
+      refute Organization.exists?(@org.id)
+    end
+  ensure
+    ENV.delete("STRIPE_SECRET_KEY")
+    ENV.delete("STRIPE_WEBHOOK_SECRET")
+  end
+
+  test "the export leaves out a login that is part of an address" do
+    @org.apps.first.update_columns(repository_url: "https://me:ghp_t0ken@github.com/x/y.git")
+    @org.cron_jobs.first.update_columns(command: "curl https://me:pa55@example.com/ping && psql postgres://u:pw9@db/x")
+    get export_departure_path
+    assert_no_match(/ghp_t0ken|pa55|pw9/, response.body)
+    assert_includes response.body, "https://github.com/x/y.git"
+    assert_includes response.body, "psql postgres://db/x"
+    @org.apps.first.update_columns(repository_url: "git@github.com:x/y.git")
+    get export_departure_path
+    assert_includes response.body, "git@github.com:x/y.git"
+  end
+
   test "a customer who deletes their organization stays a customer, whoever they are to it" do
     colleague, invited, removed = %w[colleague guest removed].map { |name| User.create!(email: "#{name}@example.com") }
     [ colleague, removed ].each { |user| @org.add_member(user) }

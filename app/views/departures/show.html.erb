@@ -2,7 +2,7 @@
 <%= render partial: "shared/page_head", locals: { title: "Take your data, or leave.", lede: "For #{current_organization.name}." } %>
 <section class="mx-auto max-w-3xl space-y-6 px-4 py-8">
   <%= render layout: "shared/panel", locals: { title: "Export" } do %>
-    <p class="text-sm text-body">Servers, apps, databases, backups, schedules and members, as one JSON file. It lists the names of your secrets and leaves out their values.</p>
+    <p class="text-sm text-body">Servers, apps, databases, backups, schedules and members, as one JSON file. It lists the names of your secrets and leaves out their values. The commands of your scheduled jobs are in it as you wrote them, so look there for anything secret before you share the file.</p>
     <div class="mt-4"><%= rui_button("Download the export", url: export_departure_path, variant: :outline, color: :slate, data: { turbo: false }) %></div>
   <% end %>
 
