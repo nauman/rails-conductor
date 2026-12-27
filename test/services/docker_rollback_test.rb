@@ -152,6 +152,16 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert ssh.commands.none? { |c| c.start_with?("docker run") }
   end
 
+  test "a server that will not list its containers is not one without any" do
+    silent = Class.new(FakeSsh) do
+      def execute_with_status(cmd) = cmd.include?("label=service=") ? super.merge(success: false, output: nil) : super
+    end.new
+    rollback = DockerRollback.new(@app, @deployment, ssh: silent)
+    refute rollback.rollback!("abc1234")
+    assert_match(/Nothing was stopped/, rollback.error)
+    assert silent.commands.none? { |c| c.start_with?("docker stop", "docker run") }
+  end
+
   test "the command that stops a release says whether it is gone" do
     ssh = FakeSsh.new
     DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")

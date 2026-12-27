@@ -64,7 +64,9 @@ class ReleaseDriftDetector
 
   # Whether a container nobody labelled is this app's: a release or its datastore.
   def looks_like_ours?(name, image)
-    ours?(name) && (release_repo?(repo_of(image)) || accessory?({ name: name }))
+    source = @app.source_image.to_s.split("@").first
+    repo = repo_of(image.to_s.split("@").first)
+    ours?(name) && (release_repo?(repo) || accessory?({ name: name }) || (source.present? && repo == repo_of(source)))
   end
 
   private

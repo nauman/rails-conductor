@@ -230,6 +230,40 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
     end
   end
 
+  test "an app given another repository deploys that one" do
+    in_a_sandbox do |dir|
+      %w[origin other].each do |name|
+        FileUtils.mkdir_p("#{dir}/#{name}")
+        git("#{dir}/#{name}", "init -q -b main")
+        git("#{dir}/#{name}", "commit -q --allow-empty -m #{name}")
+      end
+      app = make_app(repository_url: "https://github.com/x/y.git")
+      assert checkout(app, dir).first
+      File.rename("#{dir}/origin", "#{dir}/first")
+      File.rename("#{dir}/other", "#{dir}/origin")
+      git("#{dir}/app", "remote set-url origin #{dir}/first")
+
+      ok, deployer = checkout(app, dir)
+      assert ok, deployer.deployment.reload.log
+      assert_equal git("#{dir}/origin", "rev-parse HEAD"), deployer.deployment.commit_sha
+      refute_match(/set-url/, deployer.deployment.reload.log, "an address may carry a login")
+    end
+  end
+
+  test "the image that runs is the one this deploy pulled, whatever its name means by then" do
+    digest = "sha256:#{'cd34' * 16}"
+    { "registry.example:5000/acme/shop:v1" => "registry.example:5000/acme/shop", "shop@#{digest}" => "shop", "shop:1" => "shop" }.each do |source, repo|
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_stream) do |command, &block|
+        block.call(:stdout, "v1: Pulling from acme/shop\nDigest: #{digest[0, 20]}")
+        block.call(:stdout, "#{digest[20..]}\nStatus: Downloaded\n")
+        execute_with_status(command)
+      end
+      _, commands, = deploy(make_app(name: source.parameterize, source_image: source), ssh)
+      assert_includes commands, "docker image inspect -f '{{.Id}}' #{Shellwords.escape("#{repo}@#{digest}")}"
+    end
+  end
+
   test "a server that does not answer is not taken for one without a checkout" do
     app = make_app(repository_url: "https://github.com/x/y.git")
     ssh = FakeSsh.new(fails: /test -d/)

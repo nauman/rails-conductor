@@ -163,7 +163,8 @@ class ThirdPartyAppToolsTest < ActiveSupport::TestCase
     make_app(name: "Shop Admin")
     others = "c1|shop-admin-web|conductor/shop-admin:1\nc2|proxy|caddy:2\n"
     with_containers(others) { assert app_tool(action: "delete", app_id: app.id).success? }
-    [ "c3|shop-web-abc123|conductor/shop:abc1234", "c3|shop-db|postgres:17" ].each do |mine|
+    app.update!(source_image: "metabase/metabase:v1")
+    [ "c3|shop-web-abc123|conductor/shop:abc1234", "c3|shop-db|postgres:17", "c3|shop-web|metabase/metabase:v0" ].each do |mine|
       with_containers("#{others}#{mine}\n") { assert_match(/still has 1 container on box/, app_tool(action: "delete", app_id: app.id, confirm: true).error) }
     end
     assert App.exists?(app.id)

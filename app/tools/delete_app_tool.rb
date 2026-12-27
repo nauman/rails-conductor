@@ -29,8 +29,8 @@ class DeleteAppTool
     app = find_app(input)
     return Result.fail("App not found: #{input['app_id'] || input['app_name']}") unless app
     return Result.fail("#{app.name} is Conductor itself.") if app.self_managed?
-    return Result.fail("#{app.name} has a deploy in progress. Cancel it or let it finish first.") if app.deployments.in_progress.exists?
     last_deploy = app.deployments.maximum(:id)
+    return Result.fail("#{app.name} has a deploy in progress. Cancel it or let it finish first.") if app.deployments.in_progress.exists?
     if (reason = still_needed(app) || still_on_a_server(app))
       return Result.fail(reason)
     end

@@ -142,6 +142,7 @@ class AppDeployer
     flushed_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     result = ssh.execute_stream(command) do |_stream, data|
       pending << data
+      yield data if block_given?
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       next if now - flushed_at < STREAM_EVERY || !pending.include?("\n")
 
@@ -245,7 +246,7 @@ class AppDeployer
           lookups = names.map { |name| "git rev-parse -q --verify #{esc("#{name}^{commit}")}" }.join(" || ")
           "commit=$(#{lookups}) && git reset --hard \"$commit\""
         end
-        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch --prune --prune-tags --tags --force origin && #{reset}")
+        set_repository_origin && run("cd #{esc(app_dir)} && #{git_prefix}git fetch --prune --prune-tags --tags --force origin && #{reset}")
       elsif ssh.output.to_s.include?("occupied")
         return fail_with("#{app_dir} on #{app.server.name} has files in it, or cannot be read, and is not a checkout Conductor made. " \
                          "Nothing was changed: move that folder away, then deploy again.")
@@ -266,8 +267,10 @@ class AppDeployer
     @repository_key_path ? DeployKey.ssh_url(app.repository_url) : app.repository_url
   end
 
+  # The checkout keeps the address it was cloned from. Without this, an app given
+  # another repository goes on deploying the old one, and says it succeeded.
   def set_repository_origin
-    @repository_key_path ? "git remote set-url origin #{esc(repository_url)} && " : ""
+    run("cd #{esc(app_dir)} && git remote set-url origin #{esc(repository_url)}", display: "pointing the checkout at the app's repository")
   end
 
   def git_prefix
@@ -331,8 +334,14 @@ class AppDeployer
     deployment.mark_deploying!
 
     source = app.source_image
-    return fail_with("Could not pull #{source} on #{app.server.name}. Check the name and the tag, and that it can be pulled without a login.") unless run_streamed("docker pull #{esc(source)}")
-    return false unless run("docker image inspect -f '{{.Id}}' #{esc(source)}")
+    said = +""
+    return fail_with("Could not pull #{source} on #{app.server.name}. Check the name and the tag, and that it can be pulled without a login.") unless run_streamed("docker pull #{esc(source)}") { |data| said << data }
+
+    # What THIS pull fetched. By the name alone it could be what another app on the
+    # server pulled a moment later.
+    digest = said[/^Digest: (sha256:\h{64})\s*$/, 1]
+    pulled = digest ? "#{source.split("@").first.sub(%r{:[^:/]+\z}, "")}@#{digest}" : source
+    return false unless run("docker image inspect -f '{{.Id}}' #{esc(pulled)}")
 
     image_id = ssh.output.to_s[/sha256:\h{64}/]
     return fail_with("Docker on #{app.server.name} did not say which image #{source} is") if image_id.blank?
@@ -342,7 +351,6 @@ class AppDeployer
     log "#{source} is image #{@image_release}"
     # A commit the deploy was started with is not what this release is.
     deployment.update!(commit_sha: nil) if deployment.commit_sha.present?
-    # By id: another app on this server may have pulled a newer image under the same name.
     run("docker tag #{esc(image_id)} #{esc(image_ref(release_tag))}")
   end
 
