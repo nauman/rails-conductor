@@ -140,9 +140,7 @@ class DockerRollback
     end
 
     # Removed only once every one has stopped, so that a failure can start them again.
-    stuck = live.find do |cid|
-      !@ssh.execute_with_status(%(docker stop #{esc(cid)} >/dev/null 2>&1; left=$(docker ps -q -f id=#{esc(cid)}) && [ -z "$left" ]))[:success]
-    end
+    stuck = live.find { |cid| !@ssh.execute_with_status(app.stop_container_command(cid))[:success] }
     if stuck
       ids = live.map { |cid| esc(cid) }.join(" ")
       back = @ssh.execute_with_status("docker start #{ids} >/dev/null 2>&1")[:success]

@@ -106,7 +106,7 @@ class AppDeployerContainerSettingsTest < ActiveSupport::TestCase
     deployer = AppDeployer.new(app.reload, app.deployments.last)
     ssh = FakeSsh.new
     deployer.instance_variable_set(:@ssh, ssh)
-    deployer.stub(:resolve_serving_container, nil) { deployer.stub(:candidate_placement, []) { deployer.send(:start_candidate) } }
+    deployer.stub(:resolve_serving_container, "") { deployer.stub(:candidate_placement, []) { deployer.send(:start_candidate) } }
     assert_includes ssh.commands.find { |c| c.start_with?("docker run") }, expected
   end
 

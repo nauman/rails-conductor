@@ -262,6 +262,23 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     assert stop > swap, "the old container must only stop AFTER traffic moved"
   end
 
+  # What follows the lookups removes a container by name. It could be the serving one.
+  test "a server that does not say what is running gets nothing removed or started" do
+    [ "label=service=", 'docker ps -q -f "name=' ].each do |lookup|
+      ssh = FakeSsh.new(fail_on: lookup)
+      assert_equal false, cutover(ssh)[:start_candidate]
+      assert_match(/did not say which containers/, @deployer.error.to_s)
+      assert_empty ssh.commands.grep(/docker (rm|stop|run -d|update)|kamal-proxy deploy/)
+    end
+  end
+
+  test "an old release that will not stop is not a deploy that succeeded" do
+    ssh = FakeSsh.new(fail_on: "docker stop oldcid999")
+    assert_equal false, cutover(ssh)[:drain_previous_container]
+    assert_empty ssh.commands.grep(/docker rm/).reject { |c| c.include?("docker rm -f #{@app.release_container_name(@deployment.commit_sha, deployment_id: @deployment.id)}") }
+    assert_match(/both containers may still be running/, @deployment.reload.log.to_s)
+  end
+
   test "the candidate is health-checked before any proxy mutation" do
     ssh = FakeSsh.new
     cutover(ssh)

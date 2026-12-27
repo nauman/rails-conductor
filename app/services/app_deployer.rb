@@ -537,17 +537,21 @@ class AppDeployer
   # binding — the proxy reaches it over the docker network, so it can run
   # alongside the container currently serving.
   def start_candidate
-    @previous_container = resolve_serving_container
-    log "Previous container: #{@previous_container.presence || '(none)'}"
-
-    runtime_port = app.runtime_port
     name = app.release_container_name(deployment.commit_sha, deployment_id: deployment.id)
+    @previous_container = resolve_serving_container
+    earlier_attempt = container_id_of(name) unless @previous_container.nil?
+    # No answer is not "nothing is running": what follows removes a container by name, and
+    # it could be the one that serves.
+    return fail_with("#{app.server.name} did not say which containers of #{app.name} are running. Nothing was changed.") if earlier_attempt.nil?
+
+    log "Previous container: #{@previous_container.presence || '(none)'}"
+    runtime_port = app.runtime_port
 
     # A retry can find a same-named candidate from a previous attempt. Removing it
     # blindly is an outage: if that attempt died between publishing the edge and
     # draining, the "leftover" candidate is what is SERVING. Only reclaim a
     # candidate the edge is not pointing at.
-    if @previous_container.present? && @previous_container == container_id_of(name)
+    if @previous_container.present? && @previous_container == earlier_attempt
       log "Candidate #{name} is the current serving container — reusing it rather than replacing"
       @candidate_name = name
       @candidate_container = @previous_container
@@ -595,9 +599,11 @@ class AppDeployer
     true
   end
 
-  def container_id_of(name)
-    run(app.running_container_command(name))
-    ssh.output.to_s.strip
+  def container_id_of(name) = first_id(app.running_container_command(name))
+
+  # The first id in the answer, "" when there is none, nil when the server did not answer.
+  def first_id(command)
+    ssh.output.to_s.split.first.to_s if run(command)
   end
 
   def candidate_running?
@@ -737,11 +743,11 @@ class AppDeployer
     return true if @previous_container == @candidate_container
 
     log "Draining previous container #{@previous_container}"
-    stopped = run("docker stop #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
-    removed = run("docker rm #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
+    stopped = run(app.stop_container_command(@previous_container))
+    removed = stopped && run("docker rm #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
     # The fixed legacy name must be free for the next stop-first deploy, and a
     # dead container holding it would also confuse the ops CLI.
-    run("docker rm -f #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
+    run("docker rm -f #{Shellwords.escape(app.container_name)} 2>/dev/null || true") if stopped
 
     # Traffic is already on the candidate, so a failed drain is not an outage —
     # but it leaves two containers running, which must not pass as success.
@@ -752,14 +758,11 @@ class AppDeployer
   end
 
   # Whatever is serving right now: the labelled container if there is one,
-  # otherwise the legacy fixed name (apps deployed before ADR 0003/0004).
+  # otherwise the legacy fixed name (apps deployed before ADR 0003/0004). nil when the
+  # server did not answer.
   def resolve_serving_container
-    run("docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)} | head -n1")
-    found = ssh.output.to_s.strip
-    return found if found.present?
-
-    run(app.running_container_command(app.container_name))
-    ssh.output.to_s.strip
+    found = first_id("docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)} 2>/dev/null")
+    found == "" ? container_id_of(app.container_name) : found
   end
 
   # NEVER REMOVE THE CONTAINER THAT IS SERVING. On a retry, start_candidate adopts a

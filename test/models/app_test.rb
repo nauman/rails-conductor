@@ -89,7 +89,7 @@ class AppTest < ActiveSupport::TestCase
     # with ids; names say more here.
     docker = <<~'SH'
       #!/bin/sh
-      for argument; do case "$argument" in name=*) grep -E "${argument#name=}" "$RUNNING" ;; esac; done
+      for argument; do case "$argument" in name=*) grep -E "${argument#name=}" "$RUNNING" ;; esac; done; true
     SH
     neighbours = "/conductor-my.shop-staging\n/old/conductor-my.shop\n/conductor-my-shop\n"
     { neighbours => "", "#{neighbours}/conductor-my.shop\n" => "/conductor-my.shop\n" }.each do |running, expected|
@@ -98,6 +98,19 @@ class AppTest < ActiveSupport::TestCase
         answer = run_shell(app.running_container_command(app.container_name),
                            env: { "PATH" => "#{dir}:#{ENV['PATH']}", "RUNNING" => "#{dir}/running" })
         assert_equal [ expected, "", 0 ], answer
+      end
+    end
+  end
+
+  test "a container counts as stopped only when Docker says it no longer runs" do
+    app = @org.apps.create!(name: "Shop", server: @server, deploy_method: "docker")
+    { "stops" => [ 0, "", 0, 0 ], "is gone already" => [ 1, "", 0, 0 ], "keeps running" => [ 1, "abc123", 0, 1 ],
+      "nobody can tell" => [ 1, "", 1, 1 ] }.each do |what, (stop, still, listing, expected)|
+      docker = "#!/bin/sh\ncase \"$1\" in stop) exit #{stop} ;; ps) echo #{still}; exit #{listing} ;; esac\n"
+      in_a_sandbox(files: { "docker" => docker }) do |dir|
+        File.chmod(0o755, "#{dir}/docker")
+        _, _, status = run_shell(app.stop_container_command("abc123"), env: { "PATH" => "#{dir}:#{ENV['PATH']}" })
+        assert_equal expected, status, what
       end
     end
   end

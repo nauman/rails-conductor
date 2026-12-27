@@ -1150,8 +1150,16 @@ class App < ApplicationRecord
 
   # The id of the running container with exactly this name. Docker's name filter takes
   # any part of a name: asked for conductor-shop, it also gives conductor-shop-staging.
+  # Its warnings go: with no id in the answer, one would be taken for it.
   def running_container_command(name)
-    %(docker ps -q -f "name=^/#{name.gsub(".", "[.]")}$" | head -n1)
+    %(docker ps -q -f "name=^/#{name.gsub(".", "[.]")}$" 2>/dev/null)
+  end
+
+  # Succeeds only when the container is known not to run any more: `docker stop` can fail
+  # for one that is gone already, which is fine, and for one that will not stop.
+  def stop_container_command(id)
+    id = Shellwords.escape(id)
+    %(docker stop #{id} >/dev/null 2>&1; left=$(docker ps -q -f id=#{id}) && [ -z "$left" ])
   end
 
   # Command to tail this app's logs over an SSH exec. Native (classic PaaS-style) apps
