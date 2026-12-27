@@ -267,4 +267,10 @@ class Organization < ApplicationRecord
   def onboarded?
     onboarded_at.present?
   end
+
+  # Made with somebody's account, and nothing was ever done in it.
+  def never_used?
+    !onboarded? && memberships.one? &&
+      [ invitations, servers, apps, database_clusters, credentials, ssh_keys, scripts, backups ].all?(&:none?)
+  end
 end
