@@ -93,6 +93,24 @@ class DockerRollbackTest < ActiveSupport::TestCase
     end
   end
 
+  # The route still says the container that has just been removed.
+  test "a route that was the app's before its container went is the app's after that" do
+    @app.update_columns(route_status: "pending", container_id: "aaaaaaaaaaaa")
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      next super(cmd) unless cmd.include?("kamal-proxy ls")
+      { success: true, output: "shop-example-com  shop.example.com  aaaaaaaaaaaa:3000  running  yes\n", stderr: "" }
+    end
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234"), @deployment.reload.log
+    assert_match(/--target newcid123:3000/, ssh.commands.grep(/kamal-proxy deploy/).sole)
+  end
+
+  test "the container is on record without a domain too, for one that is saved later" do
+    @app.update!(domain: nil)
+    assert DockerRollback.new(@app, @deployment, ssh: FakeSsh.new).rollback!("abc1234")
+    assert_equal "newcid123", @app.reload.container_id
+  end
+
   test "a domain saved while the rollback waited for its turn is the one that is routed" do
     ssh = FakeSsh.new
     waited = ->(*, **, &work) { App.find(@app.id).update_columns(domain: "new.example.com"); work.call }
