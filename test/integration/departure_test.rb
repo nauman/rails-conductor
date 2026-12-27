@@ -118,7 +118,7 @@ class DepartureTest < ActionDispatch::IntegrationTest
     { "psql postgres://u:p@w9@db/x" => "psql postgres://db/x",
       %(curl "https://u:pa'ss@api.example/ping") => %(curl "https://api.example/ping"),
       %(curl "https://u:pa>ss@api.example/ping") => %(curl "https://api.example/ping"),
-      "curl https://u:p@api.example>logs@daily.txt" => "curl https://api.example>logs@daily.txt" }.each do |command, shown|
+      %(curl "https://u:p@a>ss@api.example/ping") => %(curl "https://api.example/ping") }.each do |command, shown|
       @org.cron_jobs.first.update_columns(command: command)
       get export_departure_path
       assert_equal shown, response.parsed_body["scheduled_jobs"].first["command"]
