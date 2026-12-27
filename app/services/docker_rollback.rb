@@ -55,7 +55,7 @@ class DockerRollback
     @previous_edge_upstream = current_edge_upstream
     return false unless swap_to(version)
 
-    unless republish_edge
+    unless republish_edge(version)
       # The old container is already gone, so there is nothing to restore it to —
       # but leaving the edge pointing at a dead target is a silent outage. Say so
       # loudly rather than reporting a completed rollback.
@@ -152,8 +152,7 @@ class DockerRollback
     if res[:success]
       # `docker run -d` succeeding means the daemon accepted it, not that the
       # process stayed up. Confirm before calling the rollback done.
-      check = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
-      return true if check[:output].to_s.strip.present?
+      return true if running_release(version).present?
 
       fail_with("Rolled-back container #{ref(version)} exited immediately")
       return false
@@ -183,9 +182,8 @@ class DockerRollback
   # A rollback replaces the container, so ANY edge that points at the old one
   # must follow — kamal-proxy by container id, Caddy by host:port. Skipping the
   # Caddy case left the edge on the container we just removed.
-  def republish_edge
-    res = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
-    container = res[:output].to_s.strip
+  def republish_edge(version)
+    container = running_release(version)
     return fail_with("Rolled back container did not start — edge not repointed") if container.blank?
 
     # Without a domain too: one that is saved later is routed to the container on record.
@@ -208,6 +206,12 @@ class DockerRollback
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")
     false
+  end
+
+  # By release too, or a container that would not go away passes for the one that replaced it.
+  def running_release(version)
+    res = @ssh.execute_with_status(app.running_container_command(app.container_name, release: version))
+    res[:output].to_s.strip if res[:success]
   end
 
   # Recorded before the swap so a failed repoint can name what the edge used to

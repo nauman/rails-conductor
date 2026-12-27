@@ -400,9 +400,9 @@ class AppDeployer
 
     if created
       # Get container ID
-      run("docker ps -q -f name=#{app.container_name}")
-      if ssh.output.present?
-        app.update!(container_id: ssh.output.strip)
+      container = container_id_of(app.container_name)
+      if container.present?
+        app.update!(container_id: container)
         true
       else
         false
@@ -519,7 +519,7 @@ class AppDeployer
   end
 
   def container_id_of(name)
-    run("docker ps -q -f name=#{Shellwords.escape(name)} | head -n1")
+    run(app.running_container_command(name))
     ssh.output.to_s.strip
   end
 
@@ -681,8 +681,7 @@ class AppDeployer
     found = ssh.output.to_s.strip
     return found if found.present?
 
-    run("docker ps -q -f name=#{Shellwords.escape(app.container_name)} | head -n1")
-    ssh.output.to_s.strip
+    container_id_of(app.container_name)
   end
 
   # NEVER REMOVE THE CONTAINER THAT IS SERVING. On a retry, start_candidate adopts a
