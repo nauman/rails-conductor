@@ -57,11 +57,12 @@ class ScratchRestore
   #
   # strict: for a dump that is about to replace live data. psql goes on after an error, and
   # one in a table's data leaves that table empty. So any error is a failure then, but the
-  # one that this Postgres and the dump both have a superuser of the same name.
+  # one that this Postgres and the dump both have a superuser of the same name. grep says 1
+  # for "none", and more for "I could not look".
   def load(strict: false)
     res = @ssh.execute_with_status("bash -o pipefail -c " + esc(<<~SH.squish))
       gunzip -c #{dump_path} | docker exec -i #{esc(token)} psql -U postgres -q 2>&1 >/dev/null |
-      { grep -E '(ERROR|FATAL|PANIC): ' || true; } | { grep -Ev '#{SAME_ROLE}' || true; } | sed -n 1,3p
+      { grep -E '(ERROR|FATAL|PANIC): ' || [ $? = 1 ]; } | { grep -Ev '#{SAME_ROLE}' || [ $? = 1 ]; } | sed -n 1,3p
     SH
     return false unless check(res)
 
@@ -106,8 +107,10 @@ class ScratchRestore
   # never created would delete someone else's that happened to match. The file is ours by
   # construction, because its name carries the token.
   # force: an earlier process started it, under a token only this attempt has.
+  # -v: the image keeps its data in a volume without a name, which would stay on the server
+  # with a whole copy of the database in it.
   def discard(force: false)
-    @ssh.execute_with_status("docker rm -f #{esc(token)} >/dev/null 2>&1 || true") if @started || force
+    @ssh.execute_with_status("docker rm -f -v #{esc(token)} >/dev/null 2>&1 || true") if @started || force
     @ssh.execute_with_status("rm -f #{esc(dump_path)}")
   end
 

@@ -128,14 +128,14 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     _, ssh = verify(healthy_responses)
     joined = ssh.commands.join("\n")
 
-    assert_match(/docker rm -f conductor-verify-/, joined)
+    assert_match(/docker rm -f -v conductor-verify-/, joined)
     assert_match(%r{rm -f /tmp/conductor-verify-}, joined)
   end
 
   test "cleanup still runs when the restore fails" do
     _, ssh = verify(healthy_responses.merge("gunzip" => :fail))
 
-    assert_match(/docker rm -f conductor-verify-/, ssh.commands.join("\n"),
+    assert_match(/docker rm -f -v conductor-verify-/, ssh.commands.join("\n"),
                  "a failed verification must not leak a container onto the box")
   end
 

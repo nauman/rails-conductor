@@ -101,10 +101,11 @@ class PostgresClusterClient
 
   def analyze(database) = exec_sql("ANALYZE", database: database)
 
-  # Bytes this database takes, and bytes free where Postgres keeps its files.
+  # Bytes taken by what a dump of the server holds with this database in it, and bytes free
+  # where Postgres keeps its files. A kept copy takes no connections, and is in no dump.
   def sizes(database)
     validate_shape!(database)
-    used = exec_sql("SELECT pg_database_size('#{database}')").to_i
+    used = exec_sql("SELECT sum(pg_database_size(oid)) FROM pg_database WHERE datallowconn OR datname = '#{database}'").to_i
     result = @ssh.execute_with_status("docker exec #{Shellwords.escape(cluster.container_name)} sh -c 'df -Pk \"$PGDATA\"'")
     free = result[:output].to_s.lines.last.to_s.split[3]
     [ used, (free.to_i * 1024 if result[:success] && free.to_s.match?(/\A\d+\z/)) ]
