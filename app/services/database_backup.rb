@@ -24,13 +24,12 @@ class DatabaseBackup
   def run!
     @run ||= backup.record_dispatch!(trigger: "manual")
     # Stamps last_run_at as well — see Backup#begin_run!.
-    unless backup.begin_run!
+    unless backup.begin_run!(@run)
       @error = Backup::RESTORING
       @postponed = @may_wait
       @run.fail!(@error) unless @postponed
       return false
     end
-    @run.start!
 
     unless backup.credential
       return fail_with("No credential configured")

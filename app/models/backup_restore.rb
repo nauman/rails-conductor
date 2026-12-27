@@ -51,5 +51,9 @@ class BackupRestore < ApplicationRecord
   def aside_name = (kept_names - [ previous_database ]).first
   def kept_names = %w[before after].map { |word| "#{database.name.first(40)}_#{word}_#{id}" }
 
+  # Which copy is kept now. Not by its name alone: after a few switches the same name holds
+  # other data.
+  def kept_copy = "#{previous_database} #{finished_at&.utc&.iso8601(6)}"
+
   def switchable? = previous_database.present? && !active?
 end
