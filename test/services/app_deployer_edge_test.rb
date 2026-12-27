@@ -84,6 +84,9 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     # It is another site's, and the job that would have said so waits for this deploy.
     App.find(@app.id).update_columns(domain: "other.example.com", route_status: "pending", routed_domain: "new.example.com")
     ssh = FakeSsh.new(list_output: "other-web  other.example.com   15c72f2e2f9e:3000  running  yes\n")
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      cmd.start_with?("docker ps -a --no-trunc --format") ? { success: true, output: "15c72f2e2f9e#{"0" * 52} other\n", stderr: "" } : super(cmd)
+    end
     assert_not republish(ssh)
     assert_empty ssh.commands.grep(/kamal-proxy deploy/)
     assert_match(/other\.example\.com is already used/, @deployment.reload.log)
