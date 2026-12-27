@@ -2,7 +2,8 @@
 # from that. Use as StripeClient.new(http: fake) or, for a whole request, FakeStripe.during.
 class FakeStripe
   attr_reader :calls, :prices, :subscriptions, :configurations, :sessions, :products
-  attr_accessor :down
+  # behind: its list of checkouts does not have the open ones yet.
+  attr_accessor :down, :behind
 
   def self.during(fake = new)
     original = StripeClient.instance_method(:perform)
@@ -58,7 +59,7 @@ class FakeStripe
     case [ verb, path ]
     in [ "POST", "/v1/customers" ] then keep(@customers, "cus", params)
     in [ "POST", "/v1/checkout/sessions" ] then keep(sessions, "cs_test", params.merge("status" => "open", "url" => "https://checkout.stripe.com/c/pay"))
-    in [ "GET", "/v1/checkout/sessions" ] then list(sessions.values.select { |row| row.slice("customer", "status") == params.slice("customer", "status") })
+    in [ "GET", "/v1/checkout/sessions" ] then list(behind ? [] : sessions.values.select { |row| row.slice("customer", "status") == params.slice("customer", "status") })
     in [ "GET", %r{\A/v1/checkout/sessions/(\w+)\z} ] then found(sessions[id(path)])
     in [ "POST", %r{\A/v1/checkout/sessions/(\w+)/expire\z} ] then expire(sessions[path.split("/")[-2]])
     in [ "POST", "/v1/billing_portal/sessions" ] then [ 200, { "url" => "https://billing.stripe.com/p/session" } ]

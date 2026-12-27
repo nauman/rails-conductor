@@ -50,7 +50,7 @@ module Admin
       # A checkout still open could be paid afterwards, and nobody would look at it any more.
       # One lock over both, so that no other opens in between.
       Billing.lock(organization) do
-        BillingCheckout.new(organization).settle! if Billing.applies_to?(organization)
+        BillingCheckout.new(organization).settle!
         organization.treat_as_team!(by: current_user)
       end
       redirect_to admin_organization_path(organization), notice: "#{organization.name} is now trusted as your own team."

@@ -180,6 +180,34 @@ class BillingFlowTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # Stripe takes the money for a checkout whatever this instance is set to by then.
+  test "an open checkout is closed also when Stripe's list is behind, and when billing was switched off" do
+    admin = User.create!(email: "admin@example.com", admin: true)
+    Organization.create_for(admin, name: "Ours").update!(onboarded_at: Time.current)
+    [ -> { @stripe.behind = true }, -> { @stripe.behind = false; ENV["STRIPE_WEBHOOK_SECRET"] = nil } ].each do |circumstance|
+      ENV.update(BillingTestKeys)
+      @org.reload.update!(signup_source: "customer")
+      FakeStripe.during(@stripe) do
+        BillingCheckout.new(@org).subscribe(Plan.find("starter"), "month", email: "o@example.com", success_url: "a", cancel_url: "b")
+        circumstance.call
+        sign_in(admin)
+        post team_admin_organization_path(@org)
+      end
+      refute @org.reload.customer?
+      assert_equal [ "expired" ], @stripe.sessions.values.pluck("status").uniq
+    end
+
+    # Without the key there is nobody to ask, and a checked card is no purchase.
+    calls = @stripe.calls.size
+    FakeStripe.during(@stripe) do
+      ENV["STRIPE_SECRET_KEY"] = nil
+      BillingCheckout.new(@org).settle!
+      ENV["STRIPE_SECRET_KEY"] = "sk_test_x"
+      BillingCheckout.new(Organization.create!(name: "Card only", stripe_customer_id: "cus_9")).settle!
+    end
+    assert_equal calls, @stripe.calls.size
+  end
+
   test "an admin gives a plan without Stripe, but not on top of one that is charged" do
     admin = User.create!(email: "admin@example.com", admin: true)
     Organization.create_for(admin, name: "Ours").update!(onboarded_at: Time.current)
