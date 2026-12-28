@@ -11,8 +11,8 @@ class KamalOpsTest < ActiveSupport::TestCase
     attr_reader :runs, :ssh_config_at_run, :identity_present_at_run
     def initialize(output: "", success: true) = (@output = output; @success = success; @runs = [])
 
-    def run(*command, chdir: nil, env: {})
-      @runs << { command: command, chdir: chdir, env: env }
+    def run(*command, chdir: nil, env: {}, timeout: nil)
+      @runs << { command: command, chdir: chdir, env: env, timeout: timeout }
       config_path = File.join(env["HOME"].to_s, ".ssh", "config")
       if File.exist?(config_path)
         @ssh_config_at_run = File.read(config_path)
@@ -221,5 +221,20 @@ class KamalOpsTest < ActiveSupport::TestCase
 
     assert result.ok?
     assert_equal 1, shell.runs.size
+  end
+
+  test "exec forwards a timeout to the shell and reports when it was hit" do
+    write_deploy_config
+    shell = FakeShell.new
+    shell.define_singleton_method(:run) do |*command, chdir: nil, env: {}, timeout: nil|
+      runs << { command: command, timeout: timeout }
+      LocalShell::Result.new(success: false, exit_code: nil, output: "partial", timed_out: true)
+    end
+
+    result = KamalOps.new(@app, shell: shell).exec("bin/rails db:migrate:status", timeout: 42)
+
+    assert_equal 42, shell.runs.last[:timeout]
+    assert result.timed_out?
+    refute result.ok?
   end
 end
