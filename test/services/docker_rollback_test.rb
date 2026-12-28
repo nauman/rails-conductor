@@ -227,6 +227,16 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/exited immediately|did not start/i, @deployment.reload.log.to_s)
   end
 
+  test "a server that does not answer after the start is not taken for a release that stopped" do
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      cmd.start_with?("docker ps -q") && cmd.include?("name=") ? { success: false, output: "", stderr: "" } : super(cmd)
+    end
+    assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    assert_match(/did not answer/, @deployment.reload.log)
+    assert_no_match(/exited immediately/, @deployment.log)
+  end
+
   test "a blank version fails rather than booting something arbitrary" do
     assert_not DockerRollback.new(@app, @deployment, ssh: FakeSsh.new).rollback!("")
     assert_equal "failed", @deployment.reload.status
