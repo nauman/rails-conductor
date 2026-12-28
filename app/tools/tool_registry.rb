@@ -19,6 +19,22 @@ class ToolRegistry
     TOOLS.map { |t| t::DEFINITION }
   end
 
+  # Without the choices that this organization can never use. Hiding is a courtesy to
+  # the agent; what enforces them is App#control_plane_refusal.
+  def self.definitions_for(organization)
+    return definitions if organization.nil? || organization.control_plane_execution_allowed?
+
+    definitions.map do |definition|
+      next definition unless definition[:name] == "conductor_app"
+
+      offered = definition.deep_dup
+      properties = offered[:input_schema][:properties]
+      properties[:deploy_method].merge!(enum: %w[docker native], description: "create/update: docker or native")
+      properties[:build_venue].merge!(enum: %w[target], description: "update: the image is built on the app's own server")
+      offered
+    end
+  end
+
   def self.find(name)
     TOOLS.find { |t| t::DEFINITION[:name] == name }
   end

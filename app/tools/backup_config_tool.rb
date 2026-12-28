@@ -82,6 +82,8 @@ class BackupConfigTool
       schedule: backup.schedule,
       last_run_at: backup.last_run_at&.iso8601,
       next_run_at: backup.next_run_at&.iso8601,
+      last_error: backup.runs.recent.first&.error_message,
+      restore_test: { status: backup.verification_status, at: backup.verified_at&.iso8601, detail: backup.verification_note },
       credential: cred && { id: cred.id, name: cred.name, provider: cred.provider,
                             has_access_key: cred.api_key.present?, has_secret: cred.api_secret.present?,
                             has_account_id: cred.account_id.present? }
