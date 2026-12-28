@@ -8,9 +8,11 @@ class DockerArtifactContractTest < ActiveSupport::TestCase
     attr_reader :commands
     def initialize(output: "") = (@commands = []; @output = output)
     def execute(cmd) = (@commands << cmd; true)
+    def execute_stream(cmd) = execute_with_status(cmd)
+
     def execute_with_status(cmd)
       @commands << cmd
-      { success: true, output: @output, stderr: "" }
+      { success: true, stdout: @output, output: @output, stderr: "" }
     end
     def output = @output
     def success? = true

@@ -358,6 +358,38 @@ class CaddyClientTest < ActiveSupport::TestCase
     end
   end
 
+  # The question is asked of a systemctl that answers like each kind of server.
+  def test_whether_routes_survive_a_restart
+    { "caddy /usr/bin/caddy run --environ --config /etc/caddy/Caddyfile" => "forgets",
+      "caddy-api /usr/bin/caddy run --environ --resume" => "keeps",
+      "caddy /opt/something-else" => "" }.each do |running, said|
+      unit, command = running.split(" ", 2)
+      in_a_sandbox do |dir|
+        File.write("#{dir}/systemctl", <<~SH)
+          #!/bin/sh
+          case "$1" in
+            is-active) [ "$3" = #{unit} ] ;;
+            show) echo "ExecStart={ path=#{command.split.first} ; argv[]=#{command} ; }" ;;
+          esac
+        SH
+        File.chmod(0o755, "#{dir}/systemctl")
+        out, _, status = run_shell(CaddyClient::SURVIVES_RESTART, env: { "PATH" => dir })
+        assert_equal [ said, 0 ], [ out.strip, status ], running
+      end
+    end
+    assert_equal "", run_shell_with_empty_path(CaddyClient::SURVIVES_RESTART).first
+  end
+
+  def test_the_warning_is_only_given_when_routes_are_lost
+    server = Server.new(name: "edge")
+    server.define_singleton_method(:ssh_configured?) { true }
+    warning = ->(said) { CaddyClient.new(server, ssh_connection: FakeSsh.new([ { stdout: said } ])).restart_warning }
+    assert_match(/Caddy on edge.*forgets this route.*--resume/, warning.call("forgets\n"))
+    assert_nil warning.call("keeps\n")
+    assert_nil warning.call("")
+    assert_nil warning.call("forgets\nkeeps\n"), "two units: one of them keeps"
+  end
+
   private
 
   def build_server

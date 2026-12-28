@@ -23,6 +23,11 @@ class UpdateAppTool
         app_type:       { type: 'string', enum: AppType::KEYS, description: 'What the app is. Changing it does not change its other settings: when it stops being rails, send migrates and health_check_path too.' },
         health_check_path: { type: 'string', description: 'Path that answers 200 when the app is up' },
         dockerfile_path: { type: 'string', description: 'Dockerfile, relative to the repository root' },
+        source_image:      { type: 'string',  description: "An image somebody publishes, with its tag or digest (ghcr.io/acme/shop:v1.2.0), instead of building a repository. Docker apps only. Set PORT in the app's environment to the port the image listens on." },
+        volumes:           { type: 'array', items: { type: 'string' }, description: 'Storage that outlives a release, each as name:/path/in/container (uploads:/app/uploads). Docker apps only. The new and the old release share it for a moment during a deploy.' },
+        memory_limit:      { type: 'string', description: 'Most memory the container may use (512m, 2g). Docker apps only.' },
+        cpu_limit:         { type: 'number', description: 'Most CPUs the container may use (0.5, 2). Docker apps only.' },
+        pids_limit:        { type: 'integer', description: 'Most processes and threads the container may have. Docker apps only.' },
         migrates:       { type: 'boolean', description: 'Run db:migrate before each release (rails apps)' },
         deploy_hold:    { type: 'boolean', description: 'Hold deploys for this app (deploy preflight blocks). Set true when a coordination thread is owed; set false to clear.' },
         deploy_hold_reason: { type: 'string', description: 'Why the deploy is held (shown in the preflight block message).' },
@@ -37,7 +42,8 @@ class UpdateAppTool
 
   UPDATABLE = %w[deploy_method repository_url branch app_root domain port notes deploy_hold deploy_hold_reason
                  seed_on_next_deploy migrate_command seeds_needed build_venue
-                 app_type health_check_path dockerfile_path migrates].freeze
+                 app_type health_check_path dockerfile_path migrates
+                 source_image volumes memory_limit cpu_limit pids_limit].freeze
 
   def initialize(user:)
     @user = user
@@ -89,7 +95,13 @@ class UpdateAppTool
       app_type:      app.app_type,
       health_check_path: app.health_check_path,
       migrates:      app.migrates,
-      build_venue:   app.build_venue,
+      deploy_hold:   app.deploy_hold,
+      build_venue:   app.effective_build_venue,
+      source_image:  app.source_image,
+      volumes:       app.volumes,
+      memory_limit:  app.memory_limit,
+      cpu_limit:     app.cpu_limit&.to_f,
+      pids_limit:    app.pids_limit,
       message:       "Updated #{app.name}.",
       _organization: app.organization || resolve_organization(input).first
     })

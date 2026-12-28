@@ -34,8 +34,15 @@ module ActorScoped
     if input["app_id"].present?
       visible_apps.find_by(id: input["app_id"])
     elsif input["app_name"].present?
-      visible_apps.find_by(name: input["app_name"])
+      visible_app_named(input["app_name"])
     end
+  end
+
+  # Two apps may have one name. The caller may go on to deploy, change or delete what
+  # this returns, so it does not pick: app_id always names exactly one.
+  def visible_app_named(name)
+    matches = visible_apps.where(name: name).limit(2).to_a
+    matches.first if matches.one?
   end
 
   # Find a server by id/name, scoped to what the actor may touch.

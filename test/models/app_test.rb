@@ -102,6 +102,19 @@ class AppTest < ActiveSupport::TestCase
     end
   end
 
+  test "a container counts as stopped only when Docker says it no longer runs" do
+    app = @org.apps.create!(name: "Shop", server: @server, deploy_method: "docker")
+    { "stops" => [ 0, "", 0, 0 ], "is gone already" => [ 1, "", 0, 0 ], "keeps running" => [ 1, "abc123", 0, 1 ],
+      "nobody can tell" => [ 1, "", 1, 1 ] }.each do |what, (stop, still, listing, expected)|
+      docker = "#!/bin/sh\ncase \"$1\" in stop) exit #{stop} ;; ps) echo #{still}; exit #{listing} ;; esac\n"
+      in_a_sandbox(files: { "docker" => docker }) do |dir|
+        File.chmod(0o755, "#{dir}/docker")
+        _, _, status = run_shell(app.stop_container_command("abc123"), env: { "PATH" => "#{dir}:#{ENV['PATH']}" })
+        assert_equal expected, status, what
+      end
+    end
+  end
+
   test "log_tail_command for a native app tails the user journal" do
     native = @org.apps.create!(name: "Nat", slug: "nat", server: @server, deploy_method: "native",
                                repository_url: "https://github.com/x/z.git")

@@ -28,9 +28,9 @@ class DockerRollbackTest < ActiveSupport::TestCase
     def execute_with_status(cmd)
       @commands << cmd
       return { success: true, output: (@present ? "PRESENT" : ""), stderr: "" } if cmd.include?("image inspect")
-      return { success: true, output: "livecid777", stderr: "" } if cmd.include?("label=service=")
+      return { success: true, stdout: "livecid777", output: "livecid777", stderr: "" } if cmd.include?("label=service=")
       return { success: @boot, output: @boot ? "" : "", stderr: @boot ? "" : "boom" } if cmd.start_with?("docker run")
-      return { success: true, output: @container, stderr: "" } if cmd.include?("docker ps -q")
+      return { success: true, stdout: @container, output: @container, stderr: "" } if cmd.include?("docker ps -q")
 
       { success: true, output: "", stderr: "" }
     end
@@ -187,6 +187,82 @@ class DockerRollbackTest < ActiveSupport::TestCase
            "must resolve the live container by label"
     assert ssh.commands.any? { |c| c.include?("docker stop livecid777") },
            "must stop the live release container, not just the legacy name"
+  end
+
+  test "every release an interrupted cutover left is stopped, and one that will not stop ends the rollback" do
+    two = Class.new(FakeSsh) do
+      attr_accessor :stuck
+      def execute_with_status(cmd)
+        return super.merge(success: cmd.exclude?(stuck.to_s)) if stuck && cmd.start_with?("docker stop")
+
+        cmd.include?("label=service=") ? super.merge(stdout: "cid1\ncid2\n") : super
+      end
+    end
+
+    ssh = two.new
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    %w[cid1 cid2].each { |cid| assert ssh.commands.any? { |c| c.start_with?("docker stop #{cid}") }, cid }
+
+    ssh = two.new.tap { |s| s.stuck = "cid2" }
+    rollback = DockerRollback.new(@app, @app.deployments.create!(status: "pending"), ssh: ssh)
+    refute rollback.rollback!("abc1234")
+    assert_match(/cid2.*started again/, rollback.error)
+    assert_includes ssh.commands, "docker start cid1 cid2 >/dev/null 2>&1"
+    assert ssh.commands.none? { |c| c.start_with?("docker rm") }, "nothing is removed until all have stopped"
+    assert ssh.commands.none? { |c| c.start_with?("docker run") }
+  end
+
+  test "a server that will not list its containers is not one without any" do
+    silent = Class.new(FakeSsh) do
+      def execute_with_status(cmd) = cmd.include?("label=service=") ? super.merge(success: false, output: nil) : super
+    end.new
+    rollback = DockerRollback.new(@app, @deployment, ssh: silent)
+    refute rollback.rollback!("abc1234")
+    assert_match(/Nothing was stopped/, rollback.error)
+    assert silent.commands.none? { |c| c.start_with?("docker stop", "docker run") }
+  end
+
+  test "a warning of the login shell is not a container that runs" do
+    warns = Class.new(FakeSsh) do
+      def execute_with_status(cmd)
+        super.then { |r| cmd.include?("docker ps -q") ? r.merge(stdout: "", stderr: "bash: warning", output: "bash: warning") : r }
+      end
+    end.new
+    rollback = DockerRollback.new(@app, @deployment, ssh: warns)
+    refute rollback.rollback!("abc1234")
+    assert_match(/exited immediately/, rollback.error)
+    assert_empty warns.commands.grep(/bash:/)
+  end
+
+  # The start's own status can be lost, and a container that would not go away keeps the name.
+  test "what runs by name and release decides whether a rollback started" do
+    { "abc1234" => true, "older99" => false }.each do |release, rolled_back|
+      ssh = Class.new(FakeSsh) do
+        attr_accessor :release
+        def execute_with_status(cmd)
+          other = cmd.include?("conductor.release=") && cmd.start_with?("docker ps") && cmd.exclude?("conductor.release=#{release} ")
+          other ? super.merge(stdout: "", output: "") : super
+        end
+      end.new(boot: false)
+      ssh.release = release
+      @app.deployments.update_all(status: "failed")
+      rollback = DockerRollback.new(@app, @app.deployments.create!(status: "pending"), ssh: ssh)
+      assert_equal rolled_back, rollback.rollback!("abc1234") ? true : false, rollback.error
+      assert_equal rolled_back, ssh.commands.any? { |c| c.include?("kamal-proxy deploy") }
+    end
+  end
+
+  test "the command that stops a release says whether it is gone" do
+    ssh = FakeSsh.new
+    DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    stop = ssh.commands.find { |c| c.start_with?("docker stop livecid777") }
+    in_a_sandbox do |dir|
+      { "" => 0, "echo livecid777" => 1, "exit 1" => 1 }.each do |answer, status|
+        File.write("#{dir}/docker", "#!/bin/sh\n[ \"$1\" = ps ] || exit 1\n#{answer}\n")
+        File.chmod(0o755, "#{dir}/docker")
+        assert_equal status, run_shell(stop, env: { "PATH" => dir }).last, answer
+      end
+    end
   end
 
   test "a caddy edge is repointed too — it pointed at the container we removed" do

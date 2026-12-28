@@ -72,10 +72,12 @@ class DeployPreflightTest < ActiveSupport::TestCase
     assert_equal :skip, port_row.status
   end
 
-  test "kamal migrations are gated (ok); docker/native are not (warn)" do
+  test "kamal and docker migrations are gated (ok); native ones are not (warn)" do
     assert_equal :ok, row(check, :migrations).status
     @app.update!(deploy_method: "docker")
-    assert_equal :warn, row(check, :migrations).status
+    assert_equal :ok, row(check, :migrations).status
+    @app.update!(migrates: false)
+    assert_equal :warn, row(check, :migrations).status, "a Rails app with its gate switched off"
     @app.update!(deploy_method: "native")
     assert_equal :warn, row(check, :migrations).status
   end

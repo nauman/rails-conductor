@@ -65,6 +65,9 @@ class DeployPreflight
 
   def venue_check
     return skip(:venue, "Build venue", "native app — no image is built") if @app.build_location_summary.nil?
+    if @app.docker?
+      return ok(:venue, "Build venue", @app.source_image.present? ? "nothing is built: #{@app.source_image} is pulled" : "target (a docker app is built on its own server)")
+    end
     unless @app.build_venue_inherited?
       return ok(:venue, "Build venue", "#{@app.build_venue} (chosen)")
     end
@@ -88,6 +91,12 @@ class DeployPreflight
     # Where the NEXT build would be placed, beside where the last one ran. The two
     # differ while an app's own repo still pins a builder, and seeing both is how an
     # operator learns that Conductor's choice is not yet the one taking effect.
+    if @app.docker?
+      return skip(:build, "Build host", "nothing is built: a published image is pulled") if @app.source_image.present?
+
+      return ok(:build, "Build host", "next build: #{@app.server&.name || "the app's own server"} · last build: #{summary}")
+    end
+
     ladder = BuildPlacement.new(@app).ladder
     intended = ladder.find(&:available?) || ladder.last
     if intended.venue != :control
@@ -181,7 +190,13 @@ class DeployPreflight
       return ok(:migrations, "Migration gate", "none: this app does not migrate the Rails way. Set a migrate command if it has migrations of its own.")
     end
 
-    if @app.kamal?
+    return warn(:migrations, "Migration gate", @app.migration_gate_off_warning) unless @app.migrates? || @app.native?
+
+    if @app.docker?
+      ok(:migrations, "Migration gate",
+         "pre-swap: bin/rails db:migrate, then db:abort_if_pending_migrations, in a one-off container of the NEW image. " \
+         "A failure stops the deploy with the running release untouched. An app without bin/rails needs migrates: false.")
+    elsif @app.kamal?
       ok(:migrations, "Migration gate",
          "post-deploy gate present (db:migrate + abort_if_pending, fail-loud). Runs AFTER the release swaps — not a pre-deploy drift check.")
     else

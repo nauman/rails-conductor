@@ -214,4 +214,34 @@ class SshConnectionTest < ActiveSupport::TestCase
     refute res[:timed_out]
     assert_equal "done\n", res[:output]
   end
+
+  # What a remote command says before it ends, and how: a number, or nil when a signal
+  # ended it, which sends no exit status.
+  class EndedChannel
+    def initialize(status) = (@status = status)
+    def exec(_command) = yield(self, true)
+    def on_data = yield(self, "half an answer\n")
+    def on_extended_data = nil
+    def on_request(name) = (yield(self, Struct.new(:read_long).new(@status)) if name == "exit-status" && @status)
+    def wait = nil
+    def active? = false
+  end
+
+  def ending_with(status)
+    session = Object.new
+    session.define_singleton_method(:open_channel) { |&block| EndedChannel.new(status).tap(&block) }
+    session.define_singleton_method(:loop) { |_wait = nil, &block| block&.call }
+    with_session(session) { yield SshConnection.new(@server) }
+  end
+
+  test "without a timeout too, a command that ended without an exit status did not succeed" do
+    { 0 => true, 3 => false, nil => false }.each do |status, success|
+      ending_with(status) do |ssh|
+        result = ssh.execute_with_status("docker ps -q")
+        assert_equal [ success, status, "half an answer\n" ], result.values_at(:success, :exit_code, :stdout)
+        assert_equal({ success: success, exit_code: status }, ssh.execute_stream("docker pull shop"))
+      end
+    end
+    ending_with(nil) { |ssh| ssh.execute_stream("docker pull shop"); assert_match(/without an exit status/, ssh.error) }
+  end
 end

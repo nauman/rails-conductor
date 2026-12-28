@@ -80,7 +80,7 @@ class DeployAppTool
                      "#{deployment.app_label} (deployment id #{deployment.id}, fleet-wide)",
       # Conductor builds from the REMOTE (origin/<branch>), not any local checkout —
       # unpushed commits are NOT shipped. The resolved SHA is recorded as commit_sha.
-      ships_from:    "origin/#{branch}",
+      ships_from:    app.source_image.presence || "origin/#{branch}",
       verify:        "Conductor verifies a succeeded deploy itself — running sha vs target, cache-busted health, registry " \
                      "privacy — and records it: conductor_read action=deployment (deployment_id: #{deployment.id}) → " \
                      "`verification`, and `commit_sha` should match your intended commit. If you committed locally, push first.",

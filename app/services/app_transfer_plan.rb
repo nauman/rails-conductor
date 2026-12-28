@@ -48,7 +48,7 @@ class AppTransferPlan
   def compute_step
     step("compute", "redeploy",
          "Deploy #{app.slug} (#{app.deploy_method}) to #{target_server.name} from " \
-         "#{app.repository_url}@#{app.branch}; source stays live until cut-over.")
+         "#{app.source_image.presence || "#{app.repository_url}@#{app.branch}"}; source stays live until cut-over.")
   end
 
   def database_step
@@ -94,6 +94,9 @@ class AppTransferPlan
     end
     warnings << "App has no domain to repoint — add one on the target edge before cut-over." if app.domain.blank?
     warnings << "Dedicated replicate across differing Postgres majors uses dump/restore — verify client versions." if app.dedicated_db?
+    if app.volumes.any?
+      warnings << "Storage is not copied: #{app.volumes.join(', ')} on #{source_server.name} would be empty on #{target_server.name}."
+    end
     warnings.concat(executor_block_warnings)
     warnings
   end

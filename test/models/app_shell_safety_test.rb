@@ -70,6 +70,7 @@ class AppShellSafetyTest < ActiveSupport::TestCase
     ssh = Class.new do
       attr_reader :commands
       def initialize = @commands = []
+      def execute_stream(cmd) = execute_with_status(cmd)
       def execute_with_status(cmd) = (@commands << cmd; { success: true, output: "", stderr: "" })
       def output = ""
     end.new

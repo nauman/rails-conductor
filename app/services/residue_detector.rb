@@ -380,14 +380,12 @@ class ResidueDetector
     @ssh = original
   end
 
-  # The release Conductor recorded for this app's last successful deploy. Same
-  # source ReleaseDriftDetector uses, so the two cannot disagree about what
+  # The same answer ReleaseDriftDetector uses, so the two cannot disagree about what
   # "current" means.
   def current_release
     return @current_release if defined?(@current_release)
 
-    @current_release = @app.deployments.where(status: "succeeded").where.not(commit_sha: [ nil, "" ])
-                           .order(created_at: :desc).first&.commit_sha
+    @current_release = @app.recorded_release
   end
 
   def capture(command)

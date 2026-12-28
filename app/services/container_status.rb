@@ -159,7 +159,9 @@ class ContainerStatus
     status = state["Status"]&.downcase || "unknown"
     started_at = parse_docker_time(state["StartedAt"])
 
-    app.update_container_status!(status, started_at: started_at)
+    app.update_container_status!(status, started_at: started_at, error: (failed_deploy_note(started_at) if status == "running"))
+    # What is up is up, whoever started it. A deploy in progress says so itself.
+    app.update!(status: "running") if status == "running" && !app.status.in?(%w[running deploying])
     true
   rescue => e
     failure("Failed to update status: #{e.message}")

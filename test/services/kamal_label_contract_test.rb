@@ -37,7 +37,7 @@ class KamalLabelContractTest < ActiveSupport::TestCase
     ssh = Class.new do
       attr_reader :commands
       def initialize = @commands = []
-      def execute_with_status(cmd) = (@commands << cmd; { success: true, output: "cid", stderr: "" })
+      def execute_with_status(cmd) = (@commands << cmd; { success: true, stdout: "cid", output: "cid", stderr: "" })
       def output = "cid"
     end.new
 
@@ -56,7 +56,7 @@ class KamalLabelContractTest < ActiveSupport::TestCase
       def initialize = @commands = []
       def execute_with_status(cmd)
         @commands << cmd
-        { success: true, output: (cmd.include?("image inspect") ? "PRESENT" : "cid"), stderr: "" }
+        { success: true, stdout: "cid", output: (cmd.include?("image inspect") ? "PRESENT" : "cid"), stderr: "" }
       end
     end.new
 
@@ -74,7 +74,7 @@ class KamalLabelContractTest < ActiveSupport::TestCase
     ssh = Class.new do
       attr_reader :commands
       def initialize = @commands = []
-      def execute_with_status(cmd) = (@commands << cmd; { success: true, output: "cid", stderr: "" })
+      def execute_with_status(cmd) = (@commands << cmd; { success: true, stdout: "cid", output: "cid", stderr: "" })
       def output = "cid"
     end.new
 

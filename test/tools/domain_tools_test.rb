@@ -7,6 +7,8 @@ class DomainToolsTest < ActiveSupport::TestCase
       def upsert_route(**)
         route
       end
+
+      def restart_warning = "forgets"
     end.new({ "route_id" => "conductor-route-example-com", "action" => "created" })
 
     CaddyClient.stub(:new, fake_client) do
@@ -18,6 +20,7 @@ class DomainToolsTest < ActiveSupport::TestCase
 
       assert result.success?
       assert_equal "created", result.value[:action]
+      assert_equal "forgets", result.value[:warning]
       assert_equal "conductor-route-example-com", result.value[:route_id]
     end
   end

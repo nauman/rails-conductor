@@ -55,14 +55,14 @@ class RollbackAppTool
   private
 
   # Explicit target by id, else the release before the current one (the natural
-  # "roll back one"): rollbackable is newest-first, so offset(1) skips the current.
+  # "roll back one"): one row per release, newest first, so the second is not what runs now.
   def target_deployment(app, deployment_id)
     if deployment_id.present?
       app.deployments.find_by(id: deployment_id)
     else
       # Scoped to the app's current runtime — a release from a previous form
       # names an artifact that no longer exists.
-      app.deployments.rollbackable_for(app).offset(1).first
+      Deployment.rollback_releases(app).second
     end
   end
 end

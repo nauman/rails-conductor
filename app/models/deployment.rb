@@ -59,6 +59,13 @@ class Deployment < ApplicationRecord
   # excluded rather than assumed compatible.
   scope :rollbackable_for, ->(app) { rollbackable.where(deploy_method: app.deploy_method) }
 
+  # One row per release, newest first. An app is deployed again to take a new setting,
+  # and the same release five times over is one thing to go back to, not five.
+  def self.rollback_releases(app)
+    newest = app.deployments.rollbackable_for(app).unscope(:order).group(:release_version).select("MAX(deployments.id)")
+    app.deployments.where(id: newest).recent
+  end
+
   def rollback?
     kind == "rollback"
   end

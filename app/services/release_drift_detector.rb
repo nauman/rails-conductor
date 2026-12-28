@@ -62,6 +62,13 @@ class ReleaseDriftDetector
     unknown("could not inspect #{@app.server&.name}: #{e.message}")
   end
 
+  # Whether a container nobody labelled is this app's: a release or its datastore.
+  def looks_like_ours?(name, image)
+    source = @app.source_image.to_s.split("@").first
+    repo = repo_of(image.to_s.split("@").first)
+    ours?(name) && (release_repo?(repo) || accessory?({ name: name }) || (source.present? && repo == repo_of(source)))
+  end
+
   private
 
   def compare(running)
@@ -100,8 +107,7 @@ class ReleaseDriftDetector
   # explicitly did not put its commit there — reading it as the recorded release
   # is how a failure gets mistaken for a baseline.
   def recorded_sha
-    @app.deployments.where(status: "succeeded").where.not(commit_sha: [ nil, "" ])
-        .order(created_at: :desc).first&.commit_sha
+    @app.recorded_release
   end
 
   def in_sync(recorded, running)

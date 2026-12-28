@@ -32,6 +32,45 @@ Organizations that may not run code on Conductor's own host see **docker** and *
 
 Set the method on the app (UI **Edit app**, or the `update_app` MCP tool).
 
+## Run an app somebody else publishes
+
+A **docker** app can run a published image instead of building a repository. Give the image with
+its tag or digest; without one, Docker would run a different version every time.
+
+```
+conductor_app action=create name="Shop" deploy_method=docker server_name="my-server" source_image="ghcr.io/acme/shop:v1.2.0"
+conductor_app_config action=set_env app_name="Shop" key=PORT value=8080      # the port the image listens on
+conductor_app_config action=generate_env app_name="Shop" key=JWT_SECRET      # made by Conductor, never shown
+```
+
+- A deploy pulls the image and keeps it on the server under the app's own release tag, so a
+  rollback runs the image that ran before, even if the publisher moved the tag.
+- To upgrade, change the tag and deploy. A push to the app's repository does not redeploy it.
+- The image must be pullable without a login. Changing it needs an organization owner.
+- One container per app. An app that needs several of its own (a Compose file) is not supported yet.
+
+## Storage and limits
+
+For **docker** apps, in **Edit app** or with `conductor_app action=update`:
+
+| Setting | Example | What it does |
+|---|---|---|
+| Storage (`volumes`) | `uploads:/app/uploads` | A named Docker volume, kept between releases and rollbacks. |
+| Memory limit (`memory_limit`) | `512m`, `2g` | The container is stopped if it uses more. |
+| CPU limit (`cpu_limit`) | `0.5` | Cores it may use. |
+| Process limit (`pids_limit`) | `512` | Processes and threads it may have. |
+
+They take effect at the next deploy. If the server refuses one (more CPUs than it has, say), the
+deploy stops before the running release is touched.
+
+- With a deploy that has no downtime, the old and the new release share the storage for a moment.
+  An app that locks its files, such as one on SQLite, may refuse to start twice.
+  What the new release writes there is also what the old one reads, and a deploy that then fails
+  does not undo it: back up before an upgrade that changes the app's own files or database.
+- Database backups do not include storage, and moving an app to another server does not copy it.
+- The path must be a folder in the image, not a file.
+- Folders of the server itself cannot be mounted.
+
 ## What a deploy does
 
 Triggering a deploy (the **Deploy** button, or the `deploy_app` MCP tool) creates a `Deployment` and dispatches by method:
@@ -96,6 +135,9 @@ Set per-app env in Conductor (UI, or `set_env_variable`). For **kamal** apps, Co
 ## Status
 
 Conductor reflects the live container state — `fleet_status` (and the dashboard) show each app as `running` / `stopped`. For Kamal apps it detects the container by its `service` label; trigger a check with `sync_app_status`.
+
+If a container is up, its app reads as running, whoever started it. A container that is older than
+a failed deploy is still the previous release, and the app says so.
 
 ## Rolling back
 

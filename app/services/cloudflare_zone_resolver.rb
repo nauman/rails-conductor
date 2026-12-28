@@ -18,11 +18,17 @@ module CloudflareZoneResolver
   # an account it can no longer reach. Both are refused here rather than at each
   # call site, because this resolver IS the single "which account owns this?" seam.
   def resolve_cloudflare_zone_in(credentials, domain)
-    usable_cloudflare_credentials(credentials).each do |c|
-      zone = c.zones_list.find { |z| domain == z["name"] || domain.end_with?(".#{z['name']}") }
-      return [ c, zone ] if zone
+    cloudflare_zones_for(credentials, domain).first || [ nil, nil ]
+  end
+
+  # Every connected account that lists the domain, the most recently verified first:
+  # one Cloudflare account can be connected twice, and the older token is the one that
+  # was revoked or never allowed to edit. A zone list stays cached after its token dies.
+  def cloudflare_zones_for(credentials, domain)
+    usable_cloudflare_credentials(credentials).sort_by { |c| -c.verified_at.to_f }.filter_map do |c|
+      zone = c.zones_list.select { |z| domain == z["name"] || domain.end_with?(".#{z['name']}") }.max_by { |z| z["name"].length }
+      [ c, zone ] if zone
     end
-    [ nil, nil ]
   end
 
   # Array or relation in, usable credentials out. Kept tolerant of both because

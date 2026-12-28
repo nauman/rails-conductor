@@ -127,6 +127,15 @@ class DockerRollback
     # zero-downtime deploy the live container is app-<id>-r<rev>-<sha>, so
     # stopping the legacy fixed name would leave it running and roll back into a
     # split-traffic state.
+    if (probe = app.container_flags_probe(ref(version)))
+      res = @ssh.execute_with_status(probe)
+      unless res[:success]
+        fail_with("#{app.server.name} refused the app's storage or limits: #{res[:stderr].presence || res[:output]} — " \
+                  "nothing was stopped, the running container is untouched")
+        return false
+      end
+    end
+
     # BEFORE ANYTHING IS DESTROYED. An unsupported value or a failed upload found
     # after the live container is gone is an outage caused by a check we could have
     # run first.
@@ -141,21 +150,34 @@ class DockerRollback
       return false
     end
 
-    live = live_container
-    if live.present?
-      @ssh.execute_with_status("docker stop #{esc(live)} 2>/dev/null || true")
-      @ssh.execute_with_status("docker rm #{esc(live)} 2>/dev/null || true")
+    # All of them: an interrupted cutover leaves two, and one left running would share
+    # the rolled-back release's volumes and work its jobs a second time.
+    live = live_containers
+    if live.nil?
+      fail_with("#{app.server.name} did not say which containers of #{app.name} are running. Nothing was stopped.")
+      return false
     end
+
+    # Removed only once every one has stopped, so that a failure can start them again.
+    stuck = live.find { |cid| !@ssh.execute_with_status(app.stop_container_command(cid))[:success] }
+    if stuck
+      ids = live.map { |cid| esc(cid) }.join(" ")
+      back = @ssh.execute_with_status("docker start #{ids} >/dev/null 2>&1")[:success]
+      fail_with("Conductor could not make sure that container #{stuck} of #{app.name} stopped on #{app.server.name}, so #{ref(version)} was not started. " +
+                (back ? "What was running was started again." : "Starting what was running again failed too: look at the server now."))
+      return false
+    end
+    live.each { |cid| @ssh.execute_with_status("docker rm #{esc(cid)} 2>/dev/null || true") }
     @ssh.execute_with_status("docker stop #{esc(app.container_name)} 2>/dev/null || true")
     @ssh.execute_with_status("docker rm #{esc(app.container_name)} 2>/dev/null || true")
 
     res = @ssh.execute_with_status(run_command(version))
-    if res[:success]
-      # `docker run -d` succeeding means the daemon accepted it, not that the
-      # process stayed up. Confirm before calling the rollback done.
-      running = running_release(version)
-      return true if running.present?
+    # `docker run -d` succeeding means the daemon accepted it, not that the process stayed
+    # up; and one whose end was lost may have worked. What runs is the answer to both.
+    running = running_release(version)
+    return true if running.present?
 
+    if res[:success]
       fail_with(running ? "Rolled-back container #{ref(version)} exited immediately" :
                           "#{app.server.name} did not answer whether the rolled-back container #{ref(version)} is running")
       return false
@@ -176,7 +198,7 @@ class DockerRollback
       "--label destination=production",
       "--label conductor.infra_revision=#{app.infra_revision}",
       "--label conductor.release=#{esc(version)}"
-    ] + app.host_port_flags
+    ] + app.host_port_flags + app.container_flags
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
     parts += [ "-e PORT=#{runtime_port}", "-e RAILS_ENV=production", "-e RAILS_LOG_TO_STDOUT=true" ]
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")
@@ -206,10 +228,11 @@ class DockerRollback
   end
 
   # By release too, or a container that would not go away passes for the one that replaced it.
-  # nil: the server did not say.
+  # From stdout alone: a warning of the login shell on stderr is not an id. "" when it does
+  # not run, nil when the server did not say.
   def running_release(version)
     res = @ssh.execute_with_status(app.running_container_command(app.container_name, release: version))
-    res[:output].to_s.strip if res[:success]
+    res[:stdout].to_s.split.first.to_s if res[:success]
   end
 
   # Recorded before the swap so a failed repoint can name what the edge used to
@@ -221,10 +244,11 @@ class DockerRollback
     res[:output].to_s.lines.find { |l| l.include?(app.domain.to_s) }&.strip
   end
 
-  # What is serving now, by the stable service label (ADR 0003/0004).
-  def live_container
-    res = @ssh.execute_with_status(%(docker ps -q -f "label=service=#{esc(app.resource_key)}" | head -n1))
-    res[:output].to_s.strip
+  # What is serving now, by the stable service label (ADR 0003/0004). nil when the
+  # server did not answer, which is not the same as nothing running.
+  def live_containers
+    res = @ssh.execute_with_status(%(docker ps -q -f "label=service=#{esc(app.resource_key)}"))
+    res[:stdout].to_s.split if res[:success]
   end
 
   def ref(version) = "#{app.image_name}:#{version}"

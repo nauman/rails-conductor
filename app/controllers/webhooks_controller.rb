@@ -24,6 +24,8 @@ class WebhooksController < ActionController::Base
       head(:ok) and return
     end
     head(:ok) and return unless ref_matches_branch?(app)
+    # The app runs a published image: a push changes nothing it runs.
+    head(:ok) and return if app.source_image.present?
     deployment, status = app.start_deployment!(commit_sha: params[:after].presence)
     head(:ok) and return if status == :already_running # debounce
     if status == :blocked

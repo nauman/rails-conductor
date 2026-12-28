@@ -39,7 +39,7 @@ module ToolAuthorization
   OWNER_ONLY_ACTIONS = {
     "conductor_app" => {
       # Removes an app from a box / moves it between boxes.
-      "retire" => :destroy, "transfer" => :destroy,
+      "retire" => :destroy, "transfer" => :destroy, "delete" => :destroy,
       # `rails runner` with arbitrary Ruby inside the live production container.
       "runner" => :execute,
       # Edge route changes, maintenance, live cutover, and redeploy are
@@ -91,7 +91,8 @@ module ToolAuthorization
   # repoints the app at a different repository.
   FIELD_ESCALATIONS = {
     "conductor_app" => {
-      "update" => { "seed_on_next_deploy" => :execute, "repository_url" => :repository }
+      "update" => { "seed_on_next_deploy" => :execute, "repository_url" => :repository,
+                    "source_image" => :repository }
     },
     # Reading a backup's state is operator work; pausing a backup (it stops
     # protecting data) or repointing its upload credential is the owner's.

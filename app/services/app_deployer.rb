@@ -35,6 +35,9 @@ class AppDeployer
     run_seeds_if_requested republish_edge_route cleanup
   ].freeze
 
+  # What a published image has no use for; `pull_image` takes their place.
+  FROM_A_REPOSITORY = %i[prepare_repository_access clone_or_pull_repo build_image].freeze
+
   def deploy!
     deployment.start!
     log "Starting deployment for #{app.name}"
@@ -44,6 +47,7 @@ class AppDeployer
     end
 
     steps = zero_downtime_cutover? ? ZERO_DOWNTIME_STEPS : STOP_FIRST_STEPS
+    steps = steps.flat_map { |step| FROM_A_REPOSITORY.include?(step) ? (step == :build_image ? [ :pull_image ] : []) : [ step ] } if app.source_image.present?
     log(zero_downtime_cutover? ? "Cutover: candidate → health → swap → drain (no downtime)"
                                : "Cutover: stop-first (this app's shape cannot avoid a brief outage)")
 
@@ -116,16 +120,42 @@ class AppDeployer
   # exit 0, so the old exec!-based path could neither see a real failure nor
   # trust a real success — execute_with_status captures the exit code and keeps
   # stderr as log output.
-  def run(command, display: command)
+  def run(command, display: command) = run_for_result(command, display: display)[:success] ? true : false
+
+  def run_for_result(command, display: command)
     log "> #{display}"
     result = ssh.execute_with_status(command)
     if result[:success]
       log result[:output] if result[:output].present?
-      true
     else
-      log "FAILED (exit #{result[:exit_code]}): #{result[:stderr].presence || result[:output]}"
-      false
+      log "FAILED (exit #{result[:exit_code] || "unknown"}): #{result[:stderr].presence || result[:output]}"
     end
+    result
+  end
+
+  # For a command that can take many minutes: its output reaches the log while it runs.
+  # In batches, because each line appended rewrites the whole stored log.
+  STREAM_EVERY = 3 # seconds
+
+  def run_streamed(command)
+    log "> #{command}"
+    pending = +""
+    flushed_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = ssh.execute_stream(command) do |_stream, data|
+      pending << data
+      yield data if block_given?
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      next if now - flushed_at < STREAM_EVERY || !pending.include?("\n")
+
+      whole, _, pending = pending.rpartition("\n")
+      log whole
+      flushed_at = now
+    end
+    log pending.chomp if pending.present?
+    return true if result && result[:success]
+
+    log "FAILED (#{result && result[:exit_code] ? "exit #{result[:exit_code]}" : ssh.error})"
+    false
   end
 
   def fail_with(message)
@@ -196,19 +226,37 @@ class AppDeployer
     # Deploy the exact commit recorded on the deployment when one was given (e.g.
     # a webhook's `after` sha) so the audit trail matches what actually shipped —
     # not whatever HEAD happens to be. Fall back to the branch tip otherwise.
-    target = deployment.commit_sha.presence || "origin/#{app.branch}"
+    target = deployment.commit_sha.presence
 
     # Probe existence with a command that always exits 0 (a missing checkout is
     # not a failure), then branch on the output.
-    run("test -d #{esc(app_dir)}/.git && echo exists || echo missing")
+    # Files that are not a checkout were put there by somebody. A probe that did not
+    # answer says nothing about what is there, and a folder that cannot be listed is not
+    # an empty one.
+    return false unless run(%(if test -d #{esc(app_dir)}/.git; then echo exists; elif entries=$(ls -A #{esc(app_dir)}) && [ -z "$entries" ]; then echo missing; else echo occupied; fi))
+
     ok =
       if ssh.output.to_s.include?("exists")
-        run("cd #{esc(app_dir)} && #{set_repository_origin}#{git_prefix}git fetch origin && git reset --hard #{esc(target)}")
+        # The branch setting may name a tag, which `git clone --branch` accepts too. It
+        # has no origin/<name>, and it can have moved since the last deploy, or be gone:
+        # without pruning, a name deleted there would go on deploying from the copy here.
+        reset = if target
+          "git reset --hard #{esc(target)}"
+        else
+          names = [ "refs/remotes/origin/#{app.branch}", "refs/tags/#{app.branch}" ]
+          lookups = names.map { |name| "git rev-parse -q --verify #{esc("#{name}^{commit}")}" }.join(" || ")
+          "commit=$(#{lookups}) && git reset --hard \"$commit\""
+        end
+        set_repository_origin && run("cd #{esc(app_dir)} && #{git_prefix}git fetch --prune --prune-tags --tags --force origin && #{reset}")
+      elsif ssh.output.to_s.include?("occupied")
+        return fail_with("#{app_dir} on #{app.server.name} has files in it, or cannot be read, and is not a checkout Conductor made. " \
+                         "Nothing was changed: move that folder away, then deploy again.")
       else
         # Return the CLONE's real result — never leak the `nil` from a trailing
         # `... if commit_sha.present?` on a first deploy (commit_sha is null then),
         # which is what falsely failed the step even though the clone succeeded.
-        run("rm -rf #{esc(app_dir)} && #{git_prefix}git clone --branch #{esc(app.branch)} #{esc(repository_url)} #{esc(app_dir)}") &&
+        # Nothing is removed to make room: git takes an empty folder and refuses any other.
+        run("#{git_prefix}git clone --branch #{esc(app.branch)} #{esc(repository_url)} #{esc(app_dir)}") &&
           (deployment.commit_sha.present? ? run("cd #{esc(app_dir)} && git reset --hard #{esc(target)}") : true)
       end
 
@@ -220,8 +268,10 @@ class AppDeployer
     @repository_key_path ? DeployKey.ssh_url(app.repository_url) : app.repository_url
   end
 
+  # The checkout keeps the address it was cloned from. Without this, an app given
+  # another repository goes on deploying the old one, and says it succeeded.
   def set_repository_origin
-    @repository_key_path ? "git remote set-url origin #{esc(repository_url)} && " : ""
+    run("cd #{esc(app_dir)} && git remote set-url origin #{esc(repository_url)}", display: "pointing the checkout at the app's repository")
   end
 
   def git_prefix
@@ -276,13 +326,41 @@ class AppDeployer
       return fail_step("There is no #{dockerfile} in the repository. Conductor builds a docker app from its Dockerfile: " \
                        "add one, or set the app's Dockerfile path.")
     end
-    run("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
+    run_streamed("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
+  end
+
+  # A release is the image that a tag names TODAY, kept under a tag of this app's own:
+  # the publisher can move theirs, and a rollback needs the one that ran here.
+  def pull_image
+    record_target_build
+    deployment.mark_deploying!
+
+    source = app.source_image
+    said = +""
+    return fail_with("Could not pull #{source} on #{app.server.name}. Check the name and the tag, and that it can be pulled without a login.") unless run_streamed("docker pull #{esc(source)}") { |data| said << data }
+
+    # What THIS pull fetched. By the name alone it could be what another app on the
+    # server pulled a moment later.
+    digest = said[/^Digest: (sha256:\h{64})\s*$/, 1]
+    return fail_with("Docker on #{app.server.name} did not say which image it pulled for #{source}. Nothing was stopped; try again, or give the image by its digest.") unless digest || source.include?("@")
+    pulled = digest ? "#{source.split("@").first.sub(%r{:[^:/]+\z}, "")}@#{digest}" : source
+    return false unless run("docker image inspect -f '{{.Id}}' #{esc(pulled)}")
+
+    image_id = ssh.output.to_s[/sha256:\h{64}/]
+    return fail_with("Docker on #{app.server.name} did not say which image #{source} is") if image_id.blank?
+
+    @image_release = image_id.delete_prefix("sha256:").first(12)
+
+    log "#{source} is image #{@image_release}"
+    # A commit the deploy was started with is not what this release is.
+    deployment.update!(commit_sha: nil) if deployment.commit_sha.present?
+    run("docker tag #{esc(image_id)} #{esc(image_ref(release_tag))}")
   end
 
   # The immutable tag for this release. Falls back to the deployment id when no
   # SHA is known, so an image is never left with only a mutable tag.
   def release_tag
-    deployment.commit_sha.presence&.first(12) || "d#{deployment.id}"
+    @image_release || deployment.commit_sha.presence&.first(12) || "d#{deployment.id}"
   end
 
   def image_ref(tag) = "#{app.image_name}:#{tag}"
@@ -350,6 +428,9 @@ class AppDeployer
   # domain, edge or network. Stopping only conductor-<slug> would then leave the
   # old release running: two releases at once, or a port conflict on start.
   def stop_old_container
+    probe = app.container_flags_probe(image_ref(release_tag))
+    return fail_with("#{app.server.name} refused the app's storage or limits — nothing was stopped, the running release is untouched") if probe && !run(probe)
+
     # ALL of them, not the first. The shared resolver returns one id (head -n1),
     # which left a second leftover running — exactly the split-container/port
     # conflict this step exists to prevent.
@@ -360,7 +441,15 @@ class AppDeployer
     # And the fixed name, for anything the label lookup could not see.
     run("docker stop #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
     run("docker rm #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
-    true
+
+    # Asked on its own, so that it also answers for a command above whose end was lost,
+    # and twice, because the app is down by now: one lost answer must not leave it there.
+    gone = %(for s in #{keys}; do left=$(docker ps -q -f "label=service=$s") && [ -z "$left" ] || exit 1; done; ) +
+           %(left=$(#{app.running_container_command(app.container_name)}) && [ -z "$left" ])
+    return true if run(gone) || run(gone)
+
+    fail_with("Conductor could not make sure that the old release of #{app.name} stopped on #{app.server.name}, " \
+              "so the new one was not started. Look at the server, then deploy again.")
   end
 
   def start_container
@@ -382,6 +471,7 @@ class AppDeployer
       "--label conductor.release=#{Shellwords.escape(release_tag)}"
     ]
     prefix.concat(app.host_port_flags)
+    prefix.concat(app.container_flags)
     # Join the shared docker network so a container-name DB host (conductor-postgres)
     # resolves — without it the app lands on the default bridge and crash-loops on
     # `could not translate host name`.
@@ -457,17 +547,21 @@ class AppDeployer
   # binding — the proxy reaches it over the docker network, so it can run
   # alongside the container currently serving.
   def start_candidate
-    @previous_container = resolve_serving_container
-    log "Previous container: #{@previous_container.presence || '(none)'}"
-
-    runtime_port = app.runtime_port
     name = app.release_container_name(deployment.commit_sha, deployment_id: deployment.id)
+    @previous_container = resolve_serving_container
+    earlier_attempt = container_id_of(name) unless @previous_container.nil?
+    # No answer is not "nothing is running": what follows removes a container by name, and
+    # it could be the one that serves.
+    return fail_with("#{app.server.name} did not say which containers of #{app.name} are running. Nothing was changed.") if earlier_attempt.nil?
+
+    log "Previous container: #{@previous_container.presence || '(none)'}"
+    runtime_port = app.runtime_port
 
     # A retry can find a same-named candidate from a previous attempt. Removing it
     # blindly is an outage: if that attempt died between publishing the edge and
     # draining, the "leftover" candidate is what is SERVING. Only reclaim a
     # candidate the edge is not pointing at.
-    if @previous_container.present? && @previous_container == container_id_of(name)
+    if @previous_container.present? && @previous_container == earlier_attempt
       log "Candidate #{name} is the current serving container — reusing it rather than replacing"
       @candidate_name = name
       @candidate_container = @previous_container
@@ -493,6 +587,7 @@ class AppDeployer
       # moment the edge starts serving it.
       "--restart no",
       *candidate_placement,
+      *app.container_flags,
       "--label service=#{Shellwords.escape(app.resource_key)}",
       "--label role=web",
       "--label destination=production",
@@ -504,19 +599,23 @@ class AppDeployer
     cmd = (prefix + [ deploy_env_flags ] + suffix).join(" ")
     display = (prefix + [ deploy_env_flags(redacted: true) ] + suffix).join(" ")
 
-    started = run(cmd, display: display)
-    return false unless started
+    @candidate_name = name # set BEFORE the start so any later failure can clean up
+    # A start whose end was lost may have worked, and would work the app's jobs a second time.
+    return discard_candidate("the new release could not be started") unless run(cmd, display: display)
 
-    @candidate_name = name # set BEFORE the probe so any later failure can clean up
     @candidate_container = container_id_of(name)
     return discard_candidate("candidate did not start") if @candidate_container.blank?
 
     true
   end
 
-  def container_id_of(name)
-    run(app.running_container_command(name))
-    ssh.output.to_s.strip
+  def container_id_of(name) = first_id(app.running_container_command(name))
+
+  # The first id in the answer, "" when there is none, nil when the server did not answer.
+  # From stdout alone: a warning of the login shell on stderr is not an id.
+  def first_id(command)
+    result = run_for_result(command)
+    result[:stdout].to_s.split.first.to_s if result[:success]
   end
 
   def candidate_running?
@@ -656,11 +755,11 @@ class AppDeployer
     return true if @previous_container == @candidate_container
 
     log "Draining previous container #{@previous_container}"
-    stopped = run("docker stop #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
-    removed = run("docker rm #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
+    stopped = run(app.stop_container_command(@previous_container))
+    removed = stopped && run("docker rm #{Shellwords.escape(@previous_container)} 2>/dev/null || true")
     # The fixed legacy name must be free for the next stop-first deploy, and a
     # dead container holding it would also confuse the ops CLI.
-    run("docker rm -f #{Shellwords.escape(app.container_name)} 2>/dev/null || true")
+    run("docker rm -f #{Shellwords.escape(app.container_name)} 2>/dev/null || true") if stopped
 
     # Traffic is already on the candidate, so a failed drain is not an outage —
     # but it leaves two containers running, which must not pass as success.
@@ -671,13 +770,11 @@ class AppDeployer
   end
 
   # Whatever is serving right now: the labelled container if there is one,
-  # otherwise the legacy fixed name (apps deployed before ADR 0003/0004).
+  # otherwise the legacy fixed name (apps deployed before ADR 0003/0004). nil when the
+  # server did not answer.
   def resolve_serving_container
-    run("docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)} | head -n1")
-    found = ssh.output.to_s.strip
-    return found if found.present?
-
-    container_id_of(app.container_name)
+    found = first_id("docker ps -q -f label=service=#{Shellwords.escape(app.resource_key)} 2>/dev/null")
+    found == "" ? container_id_of(app.container_name) : found
   end
 
   # NEVER REMOVE THE CONTAINER THAT IS SERVING. On a retry, start_candidate adopts a
@@ -859,6 +956,7 @@ class AppDeployer
     # prints it; the daemon keeps and forwards nothing (see PreSwapMigration).
     parts = [ env.equal?(deploy_env) ? "docker run --rm" : "docker run --rm --log-driver none" ]
     parts << "--network #{esc(app.deploy_network)}" if app.deploy_network.present?
+    parts.concat(app.container_flags)
     parts << env.flags(redacted: redacted)
     parts << "-e RAILS_ENV=production"
     parts << esc(image_ref(release_tag))
@@ -1026,7 +1124,7 @@ class AppDeployer
     # retention count promises.
     # Scoped to this runtime: a Kamal-era release consuming a docker app's slots
     # would evict genuinely usable rollback targets.
-    keep = app.deployments.rollbackable_for(app).limit(RETAINED_RELEASES).filter_map(&:release_version)
+    keep = Deployment.rollback_releases(app).first(RETAINED_RELEASES).map(&:release_version)
     keep = (keep + [ release_tag ]).uniq.map { |t| Shellwords.escape(t) }
     keep_pattern = keep.map { |t| "-e '^#{t}$'" }.join(" ")
 

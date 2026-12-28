@@ -198,10 +198,20 @@
       <%= render "database", app: @app, operator: current_operator? %>
 
       <%= render layout: "shared/panel", locals: { title: "Repository" } do %>
-        <% if @app.repository_url.present? %>
+        <% if @app.repository_url.present? || @app.source_image.present? %>
           <dl class="space-y-2 font-mono text-2xs">
-            <div><dt class="text-faint">Remote</dt><dd class="break-all text-body"><%= @app.repository_url %></dd></div>
-            <% if @app.docker? %>
+            <% if @app.source_image.present? %>
+              <div><dt class="text-faint">Published image</dt><dd class="break-all text-body"><%= @app.source_image %></dd></div>
+            <% else %>
+              <div><dt class="text-faint">Remote</dt><dd class="break-all text-body"><%= @app.repository_url %></dd></div>
+            <% end %>
+            <% @app.volumes.each do |volume| %>
+              <div><dt class="text-faint">Storage</dt><dd class="break-all text-body"><%= volume %></dd></div>
+            <% end %>
+            <% if @app.container_limits.any? %>
+              <div><dt class="text-faint">Limits</dt><dd class="text-body"><%= @app.container_limits.join(" · ") %></dd></div>
+            <% end %>
+            <% if @app.docker? && @app.source_image.blank? %>
               <div><dt class="text-faint">Dockerfile</dt><dd class="text-body"><%= @app.dockerfile_path %></dd></div>
             <% end %>
             <div><dt class="text-faint">Health check</dt><dd class="text-body"><%= @app.health_check_path.presence || "—" %></dd></div>
@@ -235,6 +245,8 @@
         <% end %>
       <% end %>
 
+      <%# A push changes nothing that an app with a published image runs. %>
+      <% if @app.source_image.blank? %>
       <%= render layout: "shared/panel",
             locals: { title: "Deploy on push",
                       meta: @app.auto_deploy? ? "on · #{@app.branch.presence || "main"}" : "off" } do %>
@@ -263,6 +275,7 @@
             </p>
           </div>
         <% end %>
+      <% end %>
       <% end %>
 
       <%# CI deploy reporting (Q-07-1) — for apps whose own CI deploys them. Without it the

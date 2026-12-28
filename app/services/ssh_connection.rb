@@ -91,6 +91,10 @@ class SshConnection
     end
   end
 
+  # A command that a signal ended, or whose channel closed early, reports no exit status.
+  # Whatever it was doing, it is not known to have done it.
+  NO_EXIT_STATUS = "The remote command ended without an exit status (killed?) — it may have partly run".freeze
+
   # `timeout:` (seconds, nil = wait forever) bounds the connect, handshake and
   # command (not the policy lookup in connect_address). On expiry it stops WAITING and returns `timed_out: true` with the
   # output so far — it does not kill the remote command, which may still be
@@ -160,14 +164,11 @@ class SshConnection
       return { success: false, exit_code: nil, timed_out: true, stdout: stdout, stderr: stderr, output: @output }
     end
 
-    # sshd sends no exit status when the remote shell was killed by a signal. That
-    # is not a success. Callers without a deadline keep the older reading.
-    if deadline && exit_code.nil?
-      @error = "The remote command ended without an exit status (killed?) — it may have partly run"
+    # With or without a deadline: that is not a success.
+    if exit_code.nil?
+      @error = NO_EXIT_STATUS
       return { success: false, exit_code: nil, stdout: stdout, stderr: stderr, output: @output, error: @error }
     end
-
-    exit_code ||= 0
 
     if exit_code.zero?
       { success: true, exit_code: exit_code, stdout: stdout, stderr: stderr, output: @output }
@@ -236,8 +237,8 @@ class SshConnection
       ssh.loop
     end
 
-    exit_code ||= 0
-    { success: exit_code.zero?, exit_code: exit_code }
+    failure(NO_EXIT_STATUS) if exit_code.nil?
+    { success: exit_code == 0, exit_code: exit_code }
   rescue Net::SSH::AuthenticationFailed => e
     block.call(:stderr, "Authentication failed: #{e.message}\n") if block
     failure("Authentication failed: #{e.message}")
