@@ -17,6 +17,12 @@
       "fingerprint": "8ec6ab7e65ca955a4c9fb57aaeeb2e0634662a67f480089165cdea2d60cadb46",
       "file": "app/controllers/credentials_controller.rb",
       "note": "False positive: :account_id here is the Cloudflare/provider account IDENTIFIER string on the credential (a data field), NOT a Rails association/foreign key. It cannot reassign ownership — the credential's organization is set from Current.organization, never from params. Brakeman flags it only via the generic *_id heuristic."
+    },
+    {
+      "fingerprint": "b88b81413398fd3330cd01d22dc5ad820b9f152b58accf2927dee5bd4358c2fa",
+      "warning_type": "Mass Assignment",
+      "file": "app/controllers/storage_connections_controller.rb",
+      "note": "False positive, as for credentials_controller: :account_id is the storage provider's own account number, a data field. The organization is set from current_organization, never from params."
     }
   ],
   "brakeman_version": "7.1.1"

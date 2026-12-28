@@ -119,6 +119,16 @@ Rails.application.routes.draw do
   end
   post "/webhooks/stripe", to: "stripe_webhooks#create", as: :stripe_webhook
 
+  # Taking your data along, and deleting the organization.
+  resource :departure, only: [ :show, :destroy ] do
+    get :export
+  end
+
+  # Public pages about the hosted service. 404 until it is set up (Site, Billing).
+  get "/pricing", to: "pages#pricing", as: :pricing
+  get "/terms", to: "pages#terms", as: :terms
+  get "/privacy", to: "pages#privacy", as: :privacy
+
   # Organization members + invitations
   resources :members, only: [:index, :update, :destroy]
   resources :invitations, only: [:create]
