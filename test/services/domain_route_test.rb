@@ -14,7 +14,7 @@ class DomainRouteTest < ActiveSupport::TestCase
   # A box: its routes change as kamal-proxy's would.
   class Box
     attr_reader :routes, :commands
-    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :all_ids, :inspect_answer, :remove_fails, :others
+    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :on_containers, :all_ids, :inspect_answer, :remove_fails, :others
 
     def initialize(routes = {})
       @routes = routes # host => [ service, target ]
@@ -31,7 +31,9 @@ class DomainRouteTest < ActiveSupport::TestCase
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
       when /docker ps -a .*label=conductor.infra_revision.*Label "service"/ then ok(others.to_s)
       when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
-      when /docker ps -a --no-trunc --format/ then ok(all_ids || "#{FULL_ID} app-1-r1-abc\n#{"f" * 64} abcdef123456\n")
+      when /docker ps -a --no-trunc --format/
+        on_containers&.call
+        ok(all_ids || "#{FULL_ID} app-1-r1-abc\n#{"f" * 64} abcdef123456\n")
       when /docker inspect/
         on_inspect&.call
         return inspect_answer if inspect_answer
@@ -156,6 +158,22 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_equal %w[new.example.com old.example.com], @app.reload.routed_domains, "it is still to be taken away"
   end
 
+  # The other site is deployed between the two looks: its route moves to a new container and
+  # the old one is deleted. The route that was read says a container that is gone by then.
+  test "an old domain whose site changes containers meanwhile keeps its route" do
+    { "moved on" => ->(box) { box.routes["old.example.com"] = [ "blog", "eeeeeeeeeeee:80" ] },
+      "not to be read again" => ->(box) { box.list_fails = true } }.each do |what, meanwhile|
+      @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com")
+      box = Box.new("old.example.com" => [ "blog", "0123456789ab:80" ])
+      box.on_containers = -> { meanwhile.(box) }
+      route(box)
+      assert_includes box.routes.keys, "old.example.com", what
+      assert_empty box.commands.grep(/kamal-proxy remove/), what
+    end
+    assert_equal "failed", @app.reload.route_status
+    assert_equal %w[new.example.com old.example.com], @app.routed_domains, "nobody could tell, so it is still to be looked at"
+  end
+
   test "a hostname that something else serves is never taken over or taken away" do
     foreign = { "shop.example.com" => [ "blog-web", "ffffffffffff:80" ] }
     @app.update!(domain: "shop.example.com")
@@ -270,6 +288,7 @@ class DomainRouteTest < ActiveSupport::TestCase
     refute may.(at.("ffffffffffff:80")), "another site is served there"
     assert may.(nil), "nothing has it"
     assert may.(at.("#{CONTAINER}:80")), "it is the app's own"
+    box = Box.new("shop.example.com" => [ "x", "eeeeeeeeeeee:80" ])
     assert may.(at.("eeeeeeeeeeee:80")), "that container is gone, so it serves nobody"
 
     # A deploy still running after an hour: the route job never came to look.

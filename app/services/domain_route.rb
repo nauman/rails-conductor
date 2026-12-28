@@ -85,7 +85,7 @@ class DomainRoute
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
     return false if refusal
-    return route.hosts.one? && dead?(route) if %w[pending failed].include?(App.where(id: @app.id).pick(:route_status))
+    return dead?(route) if %w[pending failed].include?(App.where(id: @app.id).pick(:route_status))
 
     others = others_containers
     route.targets.none? do |target|
@@ -184,17 +184,25 @@ class DomainRoute
   # deploy that came first has removed the container it was for.
   def withdraw(domain)
     own_containers
-    edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route)) }
+    edge.unpublish(domain: domain) { |route| only_mine?(route) || dead?(route) }
   end
 
-  # The containers are listed after the routes were read: one that started in between,
-  # with a route of its own, must not look like one that is gone.
+  # A route of one hostname whose container is gone. The containers are listed after the
+  # routes were read: one that started in between, with a route of its own, must not look
+  # like one that is gone. And the route is read again after that: a site that was deployed
+  # in between has a new container, and only the old one is gone. No answer raises.
+  #
+  # What is left is the moment between this second look and the proxy's own command. The
+  # proxy cannot be told to change a route only if it is still the same.
   def dead?(route)
+    return false unless route.hosts.one? && route.targets.any?
+
     ids, names = containers
-    route.targets.any? && route.targets.all? do |target|
+    gone = route.targets.all? do |target|
       host = target.split(":").first.to_s
       host.match?(/\A\h{12,64}\z/) && names.exclude?(host) && ids.none? { |id| id.start_with?(host) }
     end
+    gone && edge.route_for(route.hosts.first) == route
   end
 
   # Ids and names: a container may be called something that looks like an id.
