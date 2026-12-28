@@ -21,8 +21,9 @@ require "shellwords"
 class RemoteRailsRunner
   MARKER = "__CONDUCTOR_JSON__".freeze
 
-  Result = Struct.new(:ok, :output, :exit_code, keyword_init: true) do
+  Result = Struct.new(:ok, :output, :exit_code, :timed_out, keyword_init: true) do
     def ok? = ok
+    def timed_out? = !!timed_out
 
     # The JSON object the script printed after MARKER, or nil if none/!ok.
     def payload
@@ -69,30 +70,37 @@ class RemoteRailsRunner
   # first time it was deployed from this container. `run_task` keeps the kamal path,
   # because a bare `bin/rails <task>` carries no pipeline and genuinely benefits from
   # kamal resolving the live release.
-  def run(script)
-    exec(command(script))
+  #
+  # `timeout:` (seconds) stops waiting and returns a timed_out Result; nil waits
+  # for completion. ActiveStorageAuditor and ActiveStorageR2Migrator pass none,
+  # so conductor_storage's audit and migrate can still outlast the request.
+  def run(script, timeout: nil)
+    exec(command(script), timeout:)
   end
 
-  def run_task(task)
-    return kamal_exec("bin/rails #{task}") if kamal_ops?
+  def run_task(task, timeout: nil)
+    return kamal_exec("bin/rails #{task}", timeout:) if kamal_ops?
 
-    exec(task_command(task))
+    exec(task_command(task), timeout:)
   end
 
   private
 
-  def exec(cmd)
-    res = @ssh.execute_with_status(cmd)
-    Result.new(ok: res[:success], output: res[:output].to_s, exit_code: res[:exit_code])
+  def exec(cmd, timeout: nil)
+    res = @ssh.execute_with_status(cmd, timeout:)
+    # A failed connect has no output, and a killed command's stops short: say why.
+    output = [ res[:output], res[:error] ].compact_blank.join("\n")
+    Result.new(ok: res[:success], output: output, exit_code: res[:exit_code], timed_out: res[:timed_out])
   end
 
   # Kamal apps use Kamal's live-release resolver. This keeps runner behavior
   # aligned with logs/console and avoids guessed docker container names.
-  def kamal_exec(command)
-    result = kamal_ops.exec(command)
+  def kamal_exec(command, timeout: nil)
+    result = kamal_ops.exec(command, timeout:)
     # A bare `ok: false` with no output is the least useful failure available: the
     # caller cannot tell a broken command from a broken harness.
-    Result.new(ok: result.ok?, output: result.output.presence || result.error.to_s, exit_code: result.ok? ? 0 : 1)
+    Result.new(ok: result.ok?, output: result.output.presence || result.error.to_s,
+               exit_code: result.timed_out? ? nil : (result.ok? ? 0 : 1), timed_out: result.timed_out?)
   end
 
   # Kamal only when kamal can actually ANSWER. KamalOps exists to be asked — its
