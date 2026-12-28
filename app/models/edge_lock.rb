@@ -12,11 +12,14 @@ module EdgeLock
   # For what one change replaces on a whole server: Caddy's config. An app's lock may be
   # held while this one is asked for, never the other way round.
   SERVER_NAMESPACE = 7_302
+  # For what an organization pays (Billing.lock): held over the calls to Stripe.
+  BILLING_NAMESPACE = 7_303
   POLL = 0.5
 
   # wait: how long to try, in seconds. Raises Busy when it is still taken then.
   def self.hold(app, wait: 0, &) = take("#{NAMESPACE}, #{Integer(app.id)}", "the route of #{app.name}", wait, &)
   def self.hold_server(server, wait: 0, &) = take("#{SERVER_NAMESPACE}, #{server.id.to_i}", "the routes of #{server.name}", wait, &)
+  def self.hold_billing(organization, wait: 0, &) = take("#{BILLING_NAMESPACE}, #{Integer(organization.id)}", "the plan of #{organization.name}", wait, &)
 
   def self.take(key, what, wait)
     App.with_connection do |db|

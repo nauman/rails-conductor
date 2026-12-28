@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -127,8 +127,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
     t.index ["status"], name: "index_apps_on_status"
   end
 
+  create_table "backup_restores", force: :cascade do |t|
+    t.bigint "app_id", null: false
+    t.bigint "backup_id", null: false
+    t.bigint "backup_run_id", null: false
+    t.datetime "created_at", null: false
+    t.bigint "database_id", null: false
+    t.text "detail"
+    t.datetime "finished_at"
+    t.bigint "organization_id", null: false
+    t.string "previous_database"
+    t.string "status", default: "queued", null: false
+    t.string "step"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id"
+    t.index ["app_id"], name: "index_backup_restores_on_app_id"
+    t.index ["app_id"], name: "index_one_active_restore_per_app", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
+    t.index ["backup_id"], name: "index_backup_restores_on_backup_id"
+    t.index ["backup_run_id"], name: "index_backup_restores_on_backup_run_id"
+    t.index ["database_id"], name: "index_backup_restores_on_database_id"
+    t.index ["organization_id"], name: "index_backup_restores_on_organization_id"
+    t.index ["user_id"], name: "index_backup_restores_on_user_id"
+  end
+
   create_table "backup_runs", force: :cascade do |t|
     t.bigint "backup_id", null: false
+    t.string "bucket_name"
     t.datetime "created_at", null: false
     t.datetime "dispatched_at", null: false
     t.string "error_message"
@@ -172,6 +196,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
     t.index ["provider"], name: "index_backups_on_provider"
     t.index ["server_id"], name: "index_backups_on_server_id"
     t.index ["status"], name: "index_backups_on_status"
+  end
+
+  create_table "billing_events", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "customer"
+    t.string "kind", null: false
+    t.string "outcome"
+    t.datetime "processed_at"
+    t.string "stripe_id", null: false
+    t.string "subscription"
+    t.datetime "updated_at", null: false
+    t.index ["stripe_id"], name: "index_billing_events_on_stripe_id", unique: true
   end
 
   create_table "conversations", force: :cascade do |t|
@@ -389,7 +425,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
     t.datetime "accepted_at"
     t.datetime "created_at", null: false
     t.string "email", null: false
-    t.bigint "invited_by_id", null: false
+    t.bigint "invited_by_id"
     t.bigint "organization_id", null: false
     t.integer "role", default: 0, null: false
     t.string "token", null: false
@@ -551,16 +587,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
   end
 
   create_table "organizations", force: :cascade do |t|
+    t.jsonb "billing_notices", default: {}, null: false
     t.datetime "card_verified_at"
+    t.string "complimentary_plan"
+    t.date "complimentary_until"
     t.datetime "created_at", null: false
     t.datetime "github_app_granted_at"
     t.string "name", null: false
     t.datetime "onboarded_at"
     t.string "signup_source"
+    t.string "stripe_checkout_session_id"
     t.string "stripe_customer_id"
     t.string "stripe_setup_intent_id"
+    t.datetime "trial_ends_at"
     t.string "trust_level", default: "trusted", null: false
     t.datetime "updated_at", null: false
+    t.index ["stripe_customer_id"], name: "index_organizations_on_stripe_customer_id", unique: true
     t.index ["trust_level"], name: "index_organizations_on_trust_level"
   end
 
@@ -743,6 +785,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
     t.index ["organization_id"], name: "index_storage_buckets_on_organization_id"
   end
 
+  create_table "subscriptions", force: :cascade do |t|
+    t.integer "amount"
+    t.datetime "cancel_at"
+    t.datetime "created_at", null: false
+    t.string "currency"
+    t.datetime "current_period_end"
+    t.datetime "ended_at"
+    t.string "interval"
+    t.bigint "organization_id", null: false
+    t.datetime "past_due_since"
+    t.string "plan"
+    t.string "status", null: false
+    t.string "stripe_id", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id"], name: "index_subscriptions_on_organization_id", unique: true
+    t.index ["stripe_id"], name: "index_subscriptions_on_stripe_id", unique: true
+  end
+
   create_table "tool_executions", force: :cascade do |t|
     t.datetime "completed_at"
     t.datetime "created_at", null: false
@@ -789,6 +849,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
   add_foreign_key "app_transfers", "servers", column: "target_server_id"
   add_foreign_key "apps", "organizations"
   add_foreign_key "apps", "servers"
+  add_foreign_key "backup_restores", "apps"
+  add_foreign_key "backup_restores", "backup_runs"
+  add_foreign_key "backup_restores", "backups"
+  add_foreign_key "backup_restores", "databases"
+  add_foreign_key "backup_restores", "organizations"
+  add_foreign_key "backup_restores", "users", on_delete: :nullify
   add_foreign_key "backup_runs", "backups"
   add_foreign_key "backups", "apps"
   add_foreign_key "backups", "credentials"
@@ -841,6 +907,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_090000) do
   add_foreign_key "ssh_keys", "organizations"
   add_foreign_key "storage_buckets", "apps"
   add_foreign_key "storage_buckets", "organizations"
+  add_foreign_key "subscriptions", "organizations"
   add_foreign_key "tool_executions", "messages"
   add_foreign_key "trust_events", "organizations"
   add_foreign_key "trust_events", "users"

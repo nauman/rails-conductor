@@ -1,0 +1,4 @@
+<%= render layout: "billing_mailer/message", locals: { button: "Choose a plan" } do %>
+  <p>Conductor no longer makes scheduled backups for <strong><%= @organization.name %></strong>, because it has no active plan. <strong>New data in your databases is not being backed up.</strong></p>
+  <p>The backups already in your bucket stay there, and you can still restore one. Choose a plan to start them again, or set up your own.</p>
+<% end %>

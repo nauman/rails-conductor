@@ -105,8 +105,31 @@ and removes it. It never touches the app's database. An agent does it with
 `conductor_database action=backup_verify` and reads the answer in `backup_config`. Conductor also
 tests one backup every night, the longest untested first.
 
-To bring a database back, restore the dump into an **empty** Postgres. A dump of an app's own
-Postgres holds every database and role in it:
+## Bring a backup back
+
+On the backup's page, an owner presses **Restore** next to a dump and types the app's name. Conductor
+then:
+
+1. rebuilds the dump in an empty, throwaway Postgres on the server and checks it, while the app runs on;
+2. copies the app's database from there next to the live one;
+3. switches the two in one step and restarts the app, which runs any migrations made since the dump.
+
+If anything fails before step 3, the live database has not been changed. The database it replaced is
+kept, so **Switch back** undoes a restore. **Delete the copy** frees its disk space.
+
+Know before you start:
+
+- It needs free disk space for two more copies of the database, and refuses without it.
+- What visitors save while it runs stays in the kept copy.
+- Only the app's main database is replaced. Queue, cache and cable databases stay as they are, and so
+  do uploaded files.
+- It works for an app with its own Postgres that Conductor made. For a shared or external database, use
+  the way below.
+
+### By hand
+
+Restore the dump into an **empty** Postgres. A dump of an app's own Postgres holds every database and
+role in it:
 
 ```bash
 gunzip -c <dump>.sql.gz | docker exec -i app-<id>-db psql -U conductor -d postgres   # writes to that Postgres

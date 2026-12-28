@@ -6,11 +6,13 @@ class InvitationsController < ApplicationController
   before_action :require_owner!, only: :create
 
   def create
-    invitation = current_organization.invitations.create!(
+    invitation = current_organization.invitations.new(
       email: invite_params[:email].to_s.downcase.strip,
       role: Invitation.roles.key?(invite_params[:role]) ? invite_params[:role] : "member",
       invited_by: current_user
     )
+    return redirect_to members_path, alert: invitation.errors.full_messages.to_sentence unless invitation.save
+
     InvitationMailer.invite(invitation).deliver_later
     redirect_to members_path, notice: "Invitation sent to #{invitation.email}."
   end

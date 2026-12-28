@@ -1,0 +1,16 @@
+<% standing = Billing.standing(current_organization) %>
+<% message = case standing.state
+   when :grace then "The last payment did not go through. Everything works until #{billing_date(standing.ends_at)}."
+   when :locked
+     backups = standing.backups_stopped? ? "Scheduled backups have stopped." : "Scheduled backups stop on #{billing_date(standing.backups_end_at)}."
+     "No active plan: deploys and new servers and apps are paused. Your apps keep running. #{backups}"
+   when :trial then ("Your trial ends on #{billing_date(standing.ends_at)}." if standing.ends_at&.before?(5.days.from_now))
+   end %>
+<% if message && !request.path.start_with?("/billing") %>
+  <div class="border-b border-warning/30 bg-warning-tint" data-billing-banner="<%= standing.state %>">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm text-warning-deep">
+      <span><%= message %></span>
+      <%= link_to standing.grace? ? "Update the card" : "Choose a plan", billing_path, class: "font-semibold underline" %>
+    </div>
+  </div>
+<% end %>

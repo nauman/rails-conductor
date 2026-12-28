@@ -39,5 +39,8 @@
   <p class="mt-4 text-xs text-faint">
     Invite people into an organization from the
     <%= link_to "Members", members_path, class: "underline hover:text-body" %> page.
+    <% if current_organization&.owner?(current_user) %>
+      You can also <%= link_to "export or delete #{current_organization.name}", departure_path, class: "underline hover:text-body" %>.
+    <% end %>
   </p>
 </section>
