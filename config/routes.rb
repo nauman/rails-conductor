@@ -212,6 +212,7 @@ Rails.application.routes.draw do
   resources :backups do
     member do
       post :run
+      post :verify
     end
     collection do
       # One button for the whole fleet (design B1): 0 of 12 apps were protected because

@@ -32,6 +32,9 @@
       } do %>
   <% if @backup.credential.present? %>
     <%= rui_button_to("Run now", run_backup_path(@backup), method: :post, variant: :solid, color: :primary) %>
+    <% if @backup.runs.verifiable.any? %>
+      <%= rui_button_to("Test a restore", verify_backup_path(@backup), method: :post, variant: :outline, color: :slate) %>
+    <% end %>
   <% end %>
   <%= rui_button("Edit", url: edit_backup_path(@backup), variant: :outline, color: :slate) %>
 <% end %>
@@ -42,12 +45,25 @@
       <span class="font-medium">The last restore test failed.</span>
       This dump exists and does not work — treat this database as unprotected until a restore
       succeeds.
+      <% if @backup.verification_note.present? %><span class="mt-1 block font-mono text-xs"><%= @backup.verification_note %></span><% end %>
     <% end %>
   <% elsif state == :stale %>
     <%= rui_alert(type: :warning) do %>
       <span class="font-medium">This backup is behind its own schedule.</span>
       The newest data isn't in any dump. Measured from the last run, not from the next-run
       field, so a stalled scheduler can't hide.
+    <% end %>
+  <% end %>
+
+  <% last_run = @backup.runs.recent.first %>
+  <% if last_run&.status == "failed" && last_run.error_message.present? %>
+    <%= rui_alert(type: :danger) do %>
+      <span class="font-medium">The last run failed.</span> <%= last_run.error_message %>
+    <% end %>
+  <% end %>
+  <% if state == :verified %>
+    <%= rui_alert(type: :success) do %>
+      <%= time_tag @backup.verified_at, @backup.verified_at.strftime("%Y-%m-%d %H:%M UTC") %>: <%= @backup.verification_note %>.
     <% end %>
   <% end %>
 

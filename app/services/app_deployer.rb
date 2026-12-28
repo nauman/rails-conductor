@@ -268,9 +268,14 @@ class AppDeployer
     record_target_build
     deployment.mark_deploying!
 
-    dockerfile = app.dockerfile_path || "Dockerfile"
+    dockerfile = app.dockerfile_path.presence || "Dockerfile"
     tags = [ "-t #{esc(image_ref(release_tag))}" ]
     tags << "-t #{esc("#{app.image_name}:latest")}"
+    # As Docker reads the path: "gone/../Dockerfile" is one, whether "gone" exists or not.
+    unless run("cd #{esc(app_dir)} && test -f #{esc(Pathname.new(dockerfile).cleanpath)}")
+      return fail_step("There is no #{dockerfile} in the repository. Conductor builds a docker app from its Dockerfile: " \
+                       "add one, or set the app's Dockerfile path.")
+    end
     run("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
   end
 
@@ -773,7 +778,7 @@ class AppDeployer
       # traces back to a schema. We cannot tell which from here — probing the image
       # is what failed open twice — so it says what actually goes wrong and lets a
       # human settle it.
-      log app.migration_gate_off_warning
+      log app.migration_gate_off_warning if app.rails?
       return true
     end
 

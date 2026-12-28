@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -61,6 +61,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120000) do
 
   create_table "apps", force: :cascade do |t|
     t.string "app_root"
+    t.string "app_type", default: "rails", null: false
     t.boolean "auto_deploy", default: false, null: false
     t.string "branch", default: "main"
     t.string "build_host"
@@ -266,8 +267,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120000) do
 
   create_table "databases", force: :cascade do |t|
     t.bigint "app_id"
+    t.string "companions", default: [], null: false, array: true
     t.datetime "created_at", null: false
     t.bigint "database_cluster_id", null: false
+    t.string "detail"
     t.string "name", null: false
     t.bigint "organization_id", null: false
     t.text "password"
