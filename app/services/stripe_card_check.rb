@@ -33,13 +33,13 @@ class StripeCardCheck
   # client_secret Stripe.js needs to collect and confirm the card in the browser.
   def start!(organization, email:)
     customer = organization.stripe_customer_id.presence ||
-               request("POST", "/v1/customers", "email" => email,
-                       "metadata[organization_id]" => organization.id.to_s).fetch("id")
+               first_customer(organization, request("POST", "/v1/customers", "email" => email,
+                                                    "metadata[organization_id]" => organization.id.to_s).fetch("id"))
     intent = request("POST", "/v1/setup_intents",
                      "customer" => customer, "usage" => "off_session",
                      "payment_method_types[]" => "card",
                      "metadata[organization_id]" => organization.id.to_s)
-    organization.update!(stripe_customer_id: customer, stripe_setup_intent_id: intent.fetch("id"))
+    organization.update!(stripe_setup_intent_id: intent.fetch("id"))
     intent.fetch("client_secret")
   end
 
@@ -57,10 +57,20 @@ class StripeCardCheck
     raise Error, "The card could not be verified (#{intent['status']}). Try another card." unless intent["status"] == "succeeded"
 
     organization.update!(card_verified_at: Time.current)
+    Billing.start_trial!(organization)
     true
   end
 
   private
+
+  # Of two requests at once, the first to write one down is right for both: a subscription is
+  # looked up by its customer, so it must never change under one.
+  def first_customer(organization, made)
+    organization.with_lock do
+      organization.update!(stripe_customer_id: made) if organization.stripe_customer_id.blank?
+    end
+    organization.stripe_customer_id
+  end
 
   def request(verb, path, params = {})
     raise Error, "refused Stripe call #{verb} #{path}" unless ALLOWED.any? { |v, re| v == verb && re.match?(path) }

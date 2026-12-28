@@ -27,7 +27,8 @@ class RunScheduledBackupsJob < ApplicationJob
 
   def dispatch_due
     # Not while a restore is switching the same databases: it stays due, and runs after it.
-    Backup.due.where.not(id: Backup.where(app_id: BackupRestore.active.select(:app_id)).select(:id)).find_each do |backup|
+    Backup.due.where.not(id: Backup.where(app_id: BackupRestore.active.select(:app_id)).select(:id))
+          .merge(Billing.with_backups(Backup.all)).find_each do |backup|
       # Claim it BEFORE enqueueing. If the job dies, the schedule has already
       # moved on, so the worst case is one missed run — not a re-run every
       # minute until someone notices.

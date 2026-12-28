@@ -1,0 +1,43 @@
+<% content_for :title, "Privacy · Conductor" %>
+<%# DRAFT for a lawyer to check. Every line was read off the code: when that changes, change this. %>
+<%= render layout: "pages/legal", locals: { title: "Privacy" } do %>
+  <p><%= Site.legal("LEGAL_NAME") %>, <%= Site.legal("LEGAL_ADDRESS") %>, runs this service and is responsible for the personal data in it. Questions and requests: <%= Site.legal("SUPPORT_EMAIL") %>.</p>
+
+  <h2>What we keep</h2>
+  <ul>
+    <li><strong>You:</strong> your email address, which organizations you belong to, and what you did in Conductor and when.</li>
+    <li><strong>Signing up:</strong> the address you connect from, to stop abuse. A sign-up that is not finished is deleted after a day.</li>
+    <li><strong>Your servers and apps:</strong> names, addresses, settings, health readings, and the output of deploys and commands.</li>
+    <li><strong>Secrets:</strong> SSH keys, access keys, database passwords and app settings. They are encrypted in our database, and Conductor decrypts them to do what you ask.</li>
+    <li><strong>Payment:</strong> which plan you have and whether it is paid. Card numbers go straight to Stripe, and we never see them.</li>
+  </ul>
+  <p>We use this to run the service, to keep it secure, to charge for it and to write to you about it. We do not sell it and we show no advertising.</p>
+
+  <h2>What we do not keep</h2>
+  <p>Your apps' own data stays on your servers. A backup goes from your server to your storage without passing through ours.</p>
+
+  <h2>Who else receives data</h2>
+  <ul>
+    <li><strong>Our hosting company</strong>, where Conductor and its database run.</li>
+    <li><strong>Amazon SES</strong> sends our email: your address and the message.</li>
+    <% if StripeCardCheck.configured? || Billing.enabled? %><li><strong>Stripe</strong> handles cards and payments: your email address, card and billing details.</li><% end %>
+    <% if Turnstile.site_key %><li><strong>Cloudflare Turnstile</strong> checks that a person is signing up: your address on the network and what your browser reports.</li><% end %>
+    <% if ENV["SENTRY_DSN"].present? %><li><strong>Sentry</strong> receives reports when something breaks. They are set not to include personal details, but an error message can contain some.</li><% end %>
+    <% if ENV["ANTHROPIC_API_KEY"].present? %><li><strong>Anthropic</strong> answers in Conductor's chat, if you use it: what you type and what the chat looks up for you.</li><% end %>
+    <li><strong>Google Fonts</strong> serves the letters on our pages, so Google sees your address on the network.</li>
+    <li><strong>Services you connect</strong>, such as GitHub, Cloudflare or your storage, get what is needed to do what you ask.</li>
+  </ul>
+  <p>Some of them are in other countries.</p>
+
+  <h2>Cookies</h2>
+  <p>One cookie keeps you signed in. We use no tracking or advertising cookies. Stripe and Cloudflare may set their own on the pages where a card or a human check is shown.</p>
+
+  <h2>How long</h2>
+  <p>As long as you have an account. When you delete an organization, its data and secrets are removed from our database at once, and from our own backups when those expire. Stripe and we keep payment records as long as tax law asks for.</p>
+
+  <h2>Your rights</h2>
+  <p>You can ask to see, correct, export or delete your personal data. An owner can export and delete an organization in Conductor without asking. You can also complain to the data protection authority where you live.</p>
+
+  <h2>Changes</h2>
+  <p>If we change something important here, we tell you by email first.</p>
+<% end %>

@@ -1,0 +1,5 @@
+<div class="inline-flex rounded-pill border border-border bg-surface p-0.5 text-sm" role="group" aria-label="Billing interval">
+  <% { "month" => "Monthly", "year" => "Yearly, two months free" }.each do |key, label| %>
+    <%= link_to label, url_for(interval: key), class: "rounded-pill px-3 py-1.5 #{key == interval ? 'bg-ink text-white' : 'text-muted hover:text-ink'}", aria: { current: ("true" if key == interval) } %>
+  <% end %>
+</div>

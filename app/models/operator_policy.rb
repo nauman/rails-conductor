@@ -33,7 +33,8 @@ module OperatorPolicy
   #   :prepare_server — the one fixed setup run on the org's own server
   #                     (PrepareServer). Not :execute: nobody chooses what it runs,
   #                     so a new account may use it, and could not deploy without it.
-  OWNER_ONLY = %i[destroy execute credentials manage_members repository prepare_server].freeze
+  #   :billing        — subscribing, changing the plan, the card
+  OWNER_ONLY = %i[destroy execute credentials manage_members repository prepare_server billing].freeze
 
   # Capabilities an editor holds. Anything outside OWNER_ONLY + EDITOR is
   # unrecognized and denied to non-owners (see `can?`).

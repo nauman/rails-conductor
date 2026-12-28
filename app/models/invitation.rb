@@ -1,6 +1,7 @@
 class Invitation < ApplicationRecord
   belongs_to :organization
-  belongs_to :invited_by, class_name: "User"
+  belongs_to :invited_by, class_name: "User", optional: true # nobody: that account is deleted
+  validates :invited_by, presence: true, on: :create
 
   has_secure_token
 
@@ -14,9 +15,8 @@ class Invitation < ApplicationRecord
   # Invitation mail goes out from the instance's sender, so a `new` org's cap is
   # also a cap on how much mail a stranger can make us send (plan 02 § 5.3).
   def within_tenant_invitation_limit
-    return unless organization && TenantLimits.invitation_limit_reached?(organization)
-
-    errors.add(:base, "New organizations can send up to #{TenantLimits.limit(organization, :invitations)} invitations")
+    refusal = organization && TenantLimits.invitation_refusal(organization)
+    errors.add(:base, refusal) if refusal
   end
 
   # § 4.2 residual: a tenant inviting the platform admin hopes the admin clicks,

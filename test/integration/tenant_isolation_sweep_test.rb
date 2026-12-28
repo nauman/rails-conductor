@@ -120,6 +120,7 @@ class TenantIsolationSweepTest < ActionDispatch::IntegrationTest
     "AppTransfer"    => "reached only through its app (App probes cover it)",
     "Decommission"   => "reached only through its app (App probes cover it)",
     "StorageBucket"  => "reached only through conductor_storage (MCP sweep covers it)",
+    "Subscription"   => "no id in any route: the billing page shows only the current organization's",
     "AbuseFlag"      => "no tenant surface; admin-only",
     "TrustEvent"     => "no tenant surface; admin-only"
   }.freeze

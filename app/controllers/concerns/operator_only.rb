@@ -77,6 +77,7 @@ module OperatorOnly
     execute: "Running commands requires an organization owner.",
     credentials: "Stored credentials and SSH keys require an organization owner.",
     manage_members: "Managing members requires an organization owner.",
+    billing: "Changing the plan requires an organization owner.",
     repository: "Changing an app's source repository requires an organization owner."
   }.freeze
 
