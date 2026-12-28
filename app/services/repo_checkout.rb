@@ -7,7 +7,7 @@
 # The containment rule lives here rather than in each caller because it is a
 # security control, not a convenience: `app_root` is config-supplied, and
 # File.directory? follows symlinks, so a repository shipping
-# `alfaaz-rails -> ../other-app` would otherwise let one app read another app's
+# `apps/web -> ../other-app` would otherwise let one app read another app's
 # .kamal/secrets. Two callers copying this check is two places for it to rot.
 module RepoCheckout
   # The resolved app directory inside checkout_dir, or nil when app_root is

@@ -24,7 +24,8 @@ class DatabaseBackupUploadTest < ActiveSupport::TestCase
       execute_with_status(cmd)[:output]
     end
 
-    def execute_with_status(cmd)
+    def execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       key = @responses.keys.select { |k| cmd.include?(k.to_s) }.max_by { |k| k.to_s.length }
       v = key ? @responses[key] : { success: true, output: "" }

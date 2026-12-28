@@ -37,9 +37,9 @@ class BackupRun < ApplicationRecord
     update!(status: "running", started_at: Time.current)
   end
 
-  def complete!(size_bytes:, object_key: nil)
+  def complete!(size_bytes:, object_key: nil, bucket_name: nil)
     update!(status: "completed", finished_at: Time.current,
-            size_bytes: size_bytes, object_key: object_key)
+            size_bytes: size_bytes, object_key: object_key, bucket_name: bucket_name)
   end
 
   # Restorable in principle: it finished, and we know which object it wrote.

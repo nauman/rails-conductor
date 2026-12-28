@@ -5,7 +5,7 @@
     <div class="text-center mb-8">
       <div class="inline-flex h-12 w-12 rounded-card bg-ink text-white items-center justify-center text-lg font-semibold mb-4">C</div>
       <h1 class="font-display text-2xl text-ink tracking-display">Create your Conductor account</h1>
-      <p class="mt-2 text-sm text-muted">Bring your own servers and Cloudflare. Free while we launch.</p>
+      <p class="mt-2 text-sm text-muted">Bring your own servers. <%= Billing.enabled? ? "Free for #{Plan.trial_days.in_days.to_i} days, then you choose a plan." : "Free while we launch." %></p>
     </div>
 
     <div class="rounded-large border border-border bg-surface p-6 shadow-soft">
@@ -25,11 +25,12 @@
           <input type="checkbox" name="terms" value="1" required class="mt-1 rounded border-border-strong">
           <span>
             I accept the
-            <% if (terms_url = ENV["SIGNUP_TERMS_URL"].presence) %>
+            <% if (terms_url = Site.terms_url) %>
               <%= link_to "terms of service", terms_url, class: "underline", target: "_blank", rel: "noopener" %>
             <% else %>
               terms of service
             <% end %>
+            <% if Site.legal_ready? %>(and have read the <%= link_to "privacy page", privacy_path, class: "underline", target: "_blank" %>)<% end %>
             and understand a valid card is required (it is checked, not charged).
           </span>
         </label>

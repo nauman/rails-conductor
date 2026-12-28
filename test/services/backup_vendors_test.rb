@@ -16,4 +16,8 @@ class BackupVendorsTest < ActiveSupport::TestCase
     assert_includes BackupVendors["minio"].fields, :endpoint
     assert_includes BackupVendors["wasabi"].fields, :region
   end
+
+  test "a default region is one that can be chosen" do
+    BackupVendors.all.select(&:regions).each { |v| assert_includes v.regions.keys, v.default_region }
+  end
 end

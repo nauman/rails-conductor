@@ -124,6 +124,7 @@ class User < ApplicationRecord
   end
   has_many :api_tokens, dependent: :destroy
   has_many :conversations, dependent: :destroy
+  has_many :sent_invitations, class_name: "Invitation", foreign_key: :invited_by_id, inverse_of: :invited_by, dependent: :nullify
 
   def admin? = admin
 

@@ -122,6 +122,12 @@ development:
     schedule: every day at 4am
 
 production:
+  # Trials, lost webhooks and the emails about money. Does nothing without billing.
+  sweep_billing:
+    class: BillingSweepJob
+    queue: default
+    schedule: every day at 7:10am
+
   refresh_server_metrics:
     class: RefreshServerMetricsJob
     queue: ops

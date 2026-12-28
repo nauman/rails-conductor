@@ -82,12 +82,28 @@ env:
     - SES_SMTP_PASSWORD
     - SENTRY_DSN
     - CONDUCTOR_MCP_TOKEN
+    # Hosted sign-up and billing. Kamal refuses a secret it cannot find, so each is listed
+    # only when it is set.
+<% %w[STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET TURNSTILE_SECRET_KEY].select { |name| ENV[name].to_s != "" }.each do |name| %>
+    - <%= name %>
+<% end %>
   clear:
+<% %w[SIGNUP_MODE SIGNUP_TERMS_URL STRIPE_PUBLISHABLE_KEY STRIPE_TAX TURNSTILE_SITE_KEY SUPPORT_EMAIL LEGAL_NAME LEGAL_ADDRESS LEGAL_LAW].select { |name| ENV[name].to_s != "" }.each do |name| %>
+    <%= name %>: <%= ENV[name].to_json %>
+<% end %>
     # Run the Solid Queue Supervisor inside the web server's Puma process to do jobs.
     SOLID_QUEUE_IN_PUMA: true
 
     # Set number of cores available to the application on each server.
     WEB_CONCURRENCY: 2
+    # Thruster sits between kamal-proxy and Puma (Dockerfile CMD `bin/thrust`), and
+    # its write timeout defaults to 30s. A slower response is CUT there: Thruster
+    # drops the connection, kamal-proxy reads EOF and renders its own HTML 502 —
+    # while Rails logs `Completed 200 OK`. That is why raising response_timeout to
+    # 120 never fixed the slow runner calls: the 30s cut sat underneath it. This
+    # must outlast response_timeout so the proxy is the only budget that binds
+    # (test/config/deploy_timeouts_test.rb).
+    HTTP_WRITE_TIMEOUT: 130
     # NOTE: WORKER_TIMEOUT is deliberately NOT set here. It was raised to 120 on the
     # theory that puma's worker_timeout was a second request budget behind the
     # proxy's. It is not — it is a HEARTBEAT timeout, and a long request keeps

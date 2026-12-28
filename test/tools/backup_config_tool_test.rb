@@ -57,6 +57,16 @@ class BackupConfigToolTest < ActiveSupport::TestCase
     assert_equal @keys, @backup.reload.credential
   end
 
+  test "a storage connection brings its own service and bucket, once it has passed its test" do
+    storage = @org.credentials.create!(name: "wasabi", provider: "object_storage", storage_vendor: "wasabi", region: "us-east-1",
+                                       bucket_name: "acme-backups", api_key: "WK-zz4", api_secret: "WS-zz5")
+    assert_match(/has not passed its test/, call(credential_id: storage.id).error)
+
+    storage.update!(verified_at: Time.current)
+    assert call(credential_id: storage.id).success?
+    assert_equal [ "wasabi", "acme-backups" ], @backup.reload.then { |b| [ b.provider, b.bucket_name ] }
+  end
+
   test "a credential without a secret is refused" do
     result = call(credential_id: @token.id)
     refute result.success?
