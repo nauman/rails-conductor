@@ -30,7 +30,10 @@ module OperatorPolicy
   #   :credentials    — stored provider credentials and SSH keys
   #   :manage_members — invitations, removals, role changes
   #   :repository     — repointing an app at a different source repository
-  OWNER_ONLY = %i[destroy execute credentials manage_members repository].freeze
+  #   :prepare_server — the one fixed setup run on the org's own server
+  #                     (PrepareServer). Not :execute: nobody chooses what it runs,
+  #                     so a new account may use it, and could not deploy without it.
+  OWNER_ONLY = %i[destroy execute credentials manage_members repository prepare_server].freeze
 
   # Capabilities an editor holds. Anything outside OWNER_ONLY + EDITOR is
   # unrecognized and denied to non-owners (see `can?`).
@@ -42,8 +45,9 @@ module OperatorPolicy
   MEMBER = %i[chat].freeze
 
   # Capabilities that run code on the CONTROL PLANE rather than the org's own
-  # servers. Granted to operators of an org the operator vetted — never to a
-  # self-signed-up org, at any trust level (Organization#control_plane_execution_allowed?).
+  # servers. Granted to operators of the operator's own orgs — never to a
+  # self-signed-up or customer org, at any trust level
+  # (Organization#control_plane_execution_allowed?).
   #
   #   :control_build — build on Conductor's host, or drive Kamal from it (Kamal
   #                    evaluates the repo's deploy.yml ERB, secrets and hooks there)
@@ -81,6 +85,27 @@ module OperatorPolicy
 
     operator?(user, organization)
   end
+
+  # Why the org's trust level, rather than this person's role, is what refuses — or
+  # nil when it is the role. An owner told to find an owner has nowhere to go.
+  def trust_refusal(user, organization, capability)
+    return nil if user.nil? || user.admin? || trust_permits?(organization, capability)
+    return "This organization is suspended." if organization.suspended?
+    return nil unless organization.new_tenant? && organization.owner?(user)
+
+    what = TRUST_GATED.fetch(capability, "This")
+    opens = organization.promotion_date
+    if opens
+      "This is a new account. #{what} opens by itself on #{opens.strftime('%-d %B %Y')}."
+    else
+      "This is a new account. #{what} opens after the account is reviewed."
+    end
+  end
+
+  TRUST_GATED = {
+    execute: "Running your own commands and scripts on servers",
+    chat: "Chat"
+  }.freeze
 
   # Does the org's trust level allow this capability at all, whoever asks?
   # Suspended allows nothing; control-plane work needs a vetted org; the

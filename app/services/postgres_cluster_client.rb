@@ -16,31 +16,47 @@ class PostgresClusterClient
     @ssh = ssh_connection || SshConnection.new(cluster.server)
   end
 
-  def create_database(name:, username:, password:)
-    validate_identifier!(name)
+  # companions: more databases for the same role. adopt: finish what an earlier try
+  # left half done instead of failing on it. Only for a Postgres that serves this one
+  # app, where whatever carries these names is the app's own; nothing is ever dropped.
+  def create_database(name:, username:, password:, companions: [], adopt: false)
+    names = [ name, *companions ]
+    names.each { |each_name| validate_identifier!(each_name) }
     validate_identifier!(username, role: true)
 
-    exec_sql("CREATE ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
-    exec_sql("CREATE DATABASE #{name} OWNER #{username}")
+    if adopt && exists?("pg_roles", "rolname", username)
+      exec_sql("ALTER ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
+    else
+      exec_sql("CREATE ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
+    end
+    names.each do |each_name|
+      next if adopt && exists?("pg_database", "datname", each_name)
+
+      exec_sql("CREATE DATABASE #{each_name} OWNER #{username}")
+    end
 
     { "name" => name, "username" => username, "action" => "created" }
   end
 
-  def drop_database(name:, username:)
+  def drop_database(name:, username:, companions: [])
     # SHAPE ONLY, DELIBERATELY. Shape is injection safety and always applies; the
     # rest is creation POLICY, and applying it here would make a database that
     # already exists undroppable through Conductor the moment the policy changed —
     # while the caller went on to delete the row that tracked it.
-    validate_shape!(name)
-    validate_shape!(username)
+    [ name, username, *companions ].each { |value| validate_shape!(value) }
 
-    exec_sql("DROP DATABASE IF EXISTS #{name}")
+    # The companions first: the record that names them stays until all are gone.
+    [ *companions, name ].each { |each_name| exec_sql("DROP DATABASE IF EXISTS #{each_name}") }
     exec_sql("DROP ROLE IF EXISTS #{username}")
 
     { "name" => name, "username" => username, "action" => "dropped" }
   end
 
   private
+
+  def exists?(catalog, column, value)
+    exec_sql("SELECT 1 FROM #{catalog} WHERE #{column} = #{sql_quote(value)}").strip == "1"
+  end
 
   def exec_sql(sql)
     result = @ssh.execute_with_status(build_command(sql))

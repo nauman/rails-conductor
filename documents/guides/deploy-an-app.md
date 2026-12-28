@@ -6,7 +6,23 @@ order: 2
 
 # Deploy an app
 
+## Choose the app type
+
+The type sets fitting defaults when the app is created. Each can be changed on its own.
+
+| Type | Health check | Migrations before a release |
+|---|---|---|
+| **Rails** | `/up` | `db:migrate` |
+| **Node.js or Next.js** | `/` | none (set a migrate command if you have one) |
+| **Something else** | `/` | none |
+
+Anything but Rails needs a Dockerfile in its repository and the **docker** method. The app must
+listen on `0.0.0.0` and the port in `PORT` (3000 unless you set it). An agent passes
+`app_type=node` to `conductor_app action=create`.
+
 ## Choose a deploy method
+
+Organizations that may not run code on Conductor's own host see **docker** and **native** only.
 
 | Method | What it does | When to use |
 |---|---|---|

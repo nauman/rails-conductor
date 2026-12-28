@@ -73,4 +73,11 @@ module ApplicationHelper
 
     "inline-flex items-center rounded-pill px-2.5 py-1 text-2xs font-semibold uppercase tracking-label ring-1 ring-inset #{styles.fetch(status, neutral)}"
   end
+
+  # How the operator should think of an org (Organization#signup_source).
+  def organization_kind(organization)
+    return "Self-signed-up" if organization.self_signed_up?
+
+    organization.customer? ? "Customer org" : "My team"
+  end
 end

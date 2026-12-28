@@ -60,7 +60,8 @@ module Api
     def require_capability!(capability)
       return if OperatorPolicy.can?(current_user, current_organization, capability)
 
-      render json: { error: "This action requires an organization owner" }, status: :forbidden
+      render json: { error: OperatorPolicy.trust_refusal(current_user, current_organization, capability) ||
+                            "This action requires an organization owner" }, status: :forbidden
     end
 
     def current_user

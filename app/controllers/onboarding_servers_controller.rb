@@ -9,7 +9,7 @@ class OnboardingServersController < ApplicationController
   before_action :set_server, only: [ :show, :verify ]
 
   def new
-    @server = current_organization.servers.new(ssh_user: "deploy", ssh_port: 22)
+    @server = current_organization.servers.new(ssh_user: "root", ssh_port: 22)
   end
 
   def create
@@ -27,6 +27,8 @@ class OnboardingServersController < ApplicationController
   end
 
   def show
+    return if @server.ownership_verified?
+
     ServerOwnership.issue_nonce!(@server) if @server.ownership_nonce.blank?
     @authorized_keys_line = ServerOwnership.authorized_keys_line(@server)
   end
@@ -34,7 +36,7 @@ class OnboardingServersController < ApplicationController
   def verify
     result = ServerOwnership.new(@server).verify!
     if result.ok?
-      redirect_to onboarding_agent_path, notice: "#{@server.name} is verified. #{result.detail}"
+      redirect_to onboarding_server_verification_path(@server), notice: "#{@server.name} is verified. #{result.detail}"
     else
       @authorized_keys_line = ServerOwnership.authorized_keys_line(@server)
       @verification_error = result.detail
