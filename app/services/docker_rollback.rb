@@ -153,9 +153,11 @@ class DockerRollback
     if res[:success]
       # `docker run -d` succeeding means the daemon accepted it, not that the
       # process stayed up. Confirm before calling the rollback done.
-      return true if running_release(version).present?
+      running = running_release(version)
+      return true if running.present?
 
-      fail_with("Rolled-back container #{ref(version)} exited immediately")
+      fail_with(running ? "Rolled-back container #{ref(version)} exited immediately" :
+                          "#{app.server.name} did not answer whether the rolled-back container #{ref(version)} is running")
       return false
     end
 
@@ -204,6 +206,7 @@ class DockerRollback
   end
 
   # By release too, or a container that would not go away passes for the one that replaced it.
+  # nil: the server did not say.
   def running_release(version)
     res = @ssh.execute_with_status(app.running_container_command(app.container_name, release: version))
     res[:output].to_s.strip if res[:success]
