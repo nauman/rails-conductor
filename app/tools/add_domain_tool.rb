@@ -32,6 +32,11 @@ class AddDomainTool
     server = visible_servers.find_by(id: input['server_id'])
     return Result.fail("Server not found: #{input['server_id']}") unless server
 
+    if server.edge_type == "kamal_proxy"
+      return Result.fail("#{server.name} uses kamal-proxy, not Caddy. Set the domain on the app instead: " \
+                         "conductor_app action=update app_id=… domain=#{input['domain']}. That makes the route and the certificate.")
+    end
+
     route = CaddyClient.new(server).upsert_route(
       domain: input['domain'],
       upstream: input['upstream']

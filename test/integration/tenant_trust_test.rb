@@ -80,7 +80,7 @@ class TenantTrustTest < ActionDispatch::IntegrationTest
 
   test "mcp: a new owner cannot run a script or the runner" do
     mcp("conductor_server", { action: "run_script", server_name: "web-1", script_name: "probe" })
-    assert_match(/requires an organization owner \(execute\)/, response.body)
+    assert_match(/new account/, response.body)
     assert_equal 0, ScriptRun.count
   end
 

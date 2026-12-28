@@ -3,7 +3,7 @@
   <h1 class="mt-2 font-display text-xl text-ink"><%= @organization.name %></h1>
   <p class="mt-1 text-sm text-muted">
     Trust: <strong><%= @organization.trust_level %></strong>
-    <% if @organization.self_signed_up? %> · self-signed-up<% end %>
+    · <strong><%= organization_kind(@organization) %></strong>
     <% if @organization.card_verified_at %> · card verified <%= @organization.card_verified_at.to_date %><% end %>
   </p>
   <div class="mt-3 flex gap-2">
@@ -13,7 +13,43 @@
       <%= button_to "Suspend", suspend_admin_organization_path(@organization), class: "rounded-control border border-danger px-3 py-1.5 text-sm text-danger",
             form: { data: { turbo_confirm: "Suspend #{@organization.name}? Its tokens are revoked and Conductor stops connecting to its servers." } } %>
     <% end %>
+    <% if @organization.customer? %>
+      <%= button_to "Treat as my own team", team_admin_organization_path(@organization), class: "rounded-control border border-border px-3 py-1.5 text-sm",
+            form: { data: { turbo_confirm: "Trust #{@organization.name} like your own team? Its code may then build and run on Conductor's own host." } } %>
+    <% elsif !@organization.outside_tenant? %>
+      <%= button_to "Treat as customer", customer_admin_organization_path(@organization), class: "rounded-control border border-border px-3 py-1.5 text-sm",
+            form: { data: { turbo_confirm: "Treat #{@organization.name} as an outside customer? Conductor stops connecting to its servers until each one is verified, and its Kamal deploys stop working." } } %>
+    <% end %>
   </div>
+  <p class="mt-3 text-sm text-muted">
+    <% if @organization.outside_tenant? %>
+      An outside organization controls its own servers, but none of its code runs on Conductor's host, private addresses are refused, and each server must be verified first.
+    <% else %>
+      Trusted like your own team: its code may build and run on Conductor's own host. Do not leave an outside customer here.
+    <% end %>
+  </p>
+
+  <% if Billing.applies_to?(@organization) %>
+    <% standing = Billing.standing(@organization) %>
+    <div class="mt-6 rounded-large border border-border bg-surface px-5 py-4 shadow-soft">
+      <p class="text-sm text-body"><strong>Plan:</strong> <%= billing_summary(standing) %></p>
+      <% if @organization.subscription&.live? %>
+        <p class="mt-1 text-sm text-muted">Charged by Stripe, <%= @organization.subscription.price %> (<%= @organization.subscription.status %>). Suspending it here does not stop the charges: cancel in Stripe too.</p>
+      <% else %>
+        <%= form_with url: plan_admin_organization_path(@organization), method: :patch, class: "mt-3 flex flex-wrap items-end gap-3 text-sm" do |f| %>
+          <div>
+            <%= f.label :complimentary_plan, "Plan without paying", class: "mb-1 block text-xs text-muted" %>
+            <%= f.select :complimentary_plan, options_for_select(Plan.all.map { |plan| [ plan.name, plan.key ] }, @organization.complimentary_plan), { include_blank: "None" }, class: "rounded-control border-border-strong text-sm" %>
+          </div>
+          <div>
+            <%= f.label :complimentary_until, "Until (empty: no end)", class: "mb-1 block text-xs text-muted" %>
+            <%= f.date_field :complimentary_until, value: @organization.complimentary_until, class: "rounded-control border-border-strong text-sm" %>
+          </div>
+          <%= f.submit "Save", class: "cursor-pointer rounded-control border border-border px-3 py-2 text-sm" %>
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
 
   <div class="mt-6 rounded-large border border-border bg-surface shadow-soft">
     <div class="border-b border-border px-5 py-3 text-sm font-semibold text-body">Members</div>
@@ -24,6 +60,18 @@
           <%= rui_badge(text: m.role, color: m.owner? ? :primary : :slate, size: :sm) %>
         </li>
       <% end %>
+      <% pending = @organization.invitations.pending.order(:created_at) %>
+      <% pending.each do |invitation| %>
+        <li class="flex items-center justify-between px-5 py-3">
+          <span class="text-sm text-muted"><%= invitation.email %> (invited)</span>
+          <%= rui_badge(text: invitation.role, color: :slate, size: :sm) %>
+        </li>
+      <% end %>
     </ul>
+    <% if pending.any? %>
+      <div class="border-t border-border px-5 py-3">
+        <%= button_to "Send invitations again", resend_invitations_admin_organization_path(@organization), class: "text-xs font-medium text-primary" %>
+      </div>
+    <% end %>
   </div>
 </section>

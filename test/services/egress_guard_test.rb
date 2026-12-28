@@ -13,7 +13,8 @@ class EgressGuardTest < ActiveSupport::TestCase
 
   test "refuses loopback, metadata, private, CGNAT and IPv6 local literals" do
     %w[127.0.0.1 169.254.169.254 10.1.2.3 172.16.0.9 192.168.1.1 100.64.0.1 0.0.0.0
-       ::1 fe80::1 fd00::1 ::ffff:10.0.0.1 ::ffff:127.0.0.1].each do |ip|
+       ::1 fe80::1 fd00::1 ::ffff:10.0.0.1 ::ffff:127.0.0.1
+       ::127.0.0.1 ::10.0.0.1 64:ff9b::a00:1 64:ff9b:1::a00:1 2002:a00:1::1 2001:0:a00:1::1 fec0::1].each do |ip|
       assert_raises(EgressGuard::Refused, ip) { resolve(ip) }
     end
   end
@@ -30,6 +31,12 @@ class EgressGuardTest < ActiveSupport::TestCase
   test "a hostname resolving to metadata is refused; the resolved public address is what gets dialled" do
     assert_raises(EgressGuard::Refused) { resolve("rebind.example.com", %w[169.254.169.254]) }
     assert_equal "1.1.1.1", resolve("ok.example.com", %w[1.1.1.1])
+  end
+
+  test "a dual-stack name dials IPv4, which a control plane without IPv6 can reach" do
+    assert_equal "1.1.1.1", resolve("dual.example.com", %w[2606:4700:4700::1111 1.1.1.1])
+    assert_equal "2606:4700:4700::1111", resolve("v6.example.com", %w[2606:4700:4700::1111])
+    assert_raises(EgressGuard::Refused) { resolve("mixed.example.com", %w[1.1.1.1 ::1]) }
   end
 
   test "an unresolvable name is refused" do

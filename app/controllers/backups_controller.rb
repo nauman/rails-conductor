@@ -1,10 +1,11 @@
 class BackupsController < ApplicationController
   include OperatorOnly
   owner_only :destroy, :destroy
-  before_action :set_backup, only: [:show, :edit, :update, :destroy, :run]
+  before_action :set_backup, only: [:show, :edit, :update, :destroy, :run, :verify]
 
   def index
     @backups = current_organization.backups.includes(:server, :app, :credential).order(created_at: :desc)
+    @storage_ready = @backups.any?(&:storage_keys?) || BackupDefaults.storage_credentials(current_organization).any?(&:verified?)
     # Coverage leads the page: the fleet had 0 of 12 apps protected and the old list
     # couldn't show that, because an app with no backup has no row.
     @unprotected_apps = current_organization.apps.naggable.includes(:backups).reject { |app| app.backups.any? }
@@ -14,7 +15,8 @@ class BackupsController < ApplicationController
   end
 
   def new
-    @backup = current_organization.backups.new
+    # On, and for as long as "Protect it nightly" keeps them: the page calls that the default.
+    @backup = current_organization.backups.new(enabled: true, retention_days: BackupDefaults::RETENTION_DAYS)
     load_form_data
   end
 
@@ -51,6 +53,10 @@ class BackupsController < ApplicationController
   # afterwards. Skips apps that already have a backup, and apps the operator has parked —
   # acting on a placeholder is the same mistake as nagging about one.
   def protect_all
+    unless BackupDefaults.storage_credentials(current_organization).any?(&:verified?)
+      return redirect_to new_storage_connection_path, alert: "Backups need somewhere to go first. Choose a storage service."
+    end
+
     protected_now = current_organization.apps.naggable.reject { |app| app.backups.any? }
                                         .filter_map { |app| BackupDefaults.new(app).protect! }
 
@@ -65,7 +71,7 @@ class BackupsController < ApplicationController
 
   # Create the R2 bucket a backup is about to write to, without leaving Conductor.
   def create_bucket
-    name = params[:bucket_name].to_s.strip
+    name = (params[:bucket_name] || params.dig(:backup, :bucket_name)).to_s.strip
     r = R2Bucket.new(current_organization.credentials.where(provider: "cloudflare")).create!(name: name)
 
     redirect_back fallback_location: backups_path,
@@ -73,9 +79,22 @@ class BackupsController < ApplicationController
   end
 
   def run
+    return redirect_to @backup, alert: Backup::RESTORING if @backup.being_restored?
+
     run = @backup.record_dispatch!(trigger: "manual")
     BackupJob.perform_later(@backup.id, run.id)
     redirect_to @backup, notice: "Backup started. Check back for status."
+  end
+
+  # Restore the latest dump into an empty Postgres now, instead of waiting for a night
+  # when this backup's turn comes.
+  def verify
+    if @backup.runs.verifiable.none?
+      return redirect_to @backup, alert: "There is no finished backup to restore yet. Run it first."
+    end
+
+    VerifyBackupRestoreJob.perform_later(@backup.id, requested: true)
+    redirect_to @backup, notice: "Restoring the latest dump into an empty Postgres. The result shows here in a minute or two."
   end
 
   private
@@ -87,7 +106,13 @@ class BackupsController < ApplicationController
   def load_form_data
     @servers = current_organization.servers.order(:name)
     @apps = current_organization.apps.order(:name)
-    @credentials = current_organization.credentials.active.where(provider: %w[cloudflare aws]).order(:name)
+    @credentials = BackupDefaults.storage_credentials(current_organization).select do |cred|
+      !cred.object_storage? || cred.verified? || cred == @backup.credential
+    end
+    # Also one that is switched off or has no keys: without it in the list, the form would
+    # show another one, and saving anything would move the backup there.
+    @credentials |= current_organization.credentials.where(id: @backup.credential_id_was).to_a
+    @r2_account = current_organization.credentials.exists?(provider: "cloudflare")
   end
 
   def backup_params

@@ -106,16 +106,17 @@ class DatabaseCluster < ApplicationRecord
   # network is a real interruption, not a side effect to trigger from a read.
   def network_alias_args = [ "--alias", resource_key ]
 
-  def provision_database!(name:, username: nil, app: nil, client: nil)
+  def provision_database!(name:, username: nil, app: nil, client: nil, companions: [])
     username ||= name
     password = SecureRandom.hex(24)
     database = databases.create!(
       organization: organization, app: app,
-      name: name, username: username, password: password, status: "pending"
+      name: name, username: username, password: password, status: "pending", companions: companions
     )
 
     (client || PostgresClusterClient.new(self)).create_database(
-      name: name, username: username, password: password
+      name: name, username: username, password: password,
+      **(companions.any? ? { companions: database.companion_names } : {})
     )
     database.update!(status: "active")
     database

@@ -109,6 +109,26 @@ Rails.application.routes.draw do
   # First-run onboarding (name your organization)
   resource :onboarding, only: [:show, :update], controller: "onboarding"
 
+  # The hosted service's own plans and payments (config/plans.yml). 404s nothing and shows
+  # nothing unless billing is configured.
+  resource :billing, only: :show, controller: "billing" do
+    post :subscribe
+    post :change
+    post :manage
+    get :returned
+  end
+  post "/webhooks/stripe", to: "stripe_webhooks#create", as: :stripe_webhook
+
+  # Taking your data along, and deleting the organization.
+  resource :departure, only: [ :show, :destroy ] do
+    get :export
+  end
+
+  # Public pages about the hosted service. 404 until it is set up (Site, Billing).
+  get "/pricing", to: "pages#pricing", as: :pricing
+  get "/terms", to: "pages#terms", as: :terms
+  get "/privacy", to: "pages#privacy", as: :privacy
+
   # Organization members + invitations
   resources :members, only: [:index, :update, :destroy]
   resources :invitations, only: [:create]
@@ -123,10 +143,14 @@ Rails.application.routes.draw do
   # Platform admin (webmaster) — cross-org administration
   namespace :admin do
     root to: "organizations#index"
-    resources :organizations, only: [:index, :show] do
+    resources :organizations, only: [:index, :show, :new, :create] do
       member do
         post :suspend
         post :reinstate
+        post :customer
+        post :team
+        post :resend_invitations
+        patch :plan
       end
     end
     resources :users, only: [:index]
@@ -165,6 +189,7 @@ Rails.application.routes.draw do
       post :reboot
       post :reclaim_swap
       post :install_packages
+      post :prepare
       post :apply_updates
     end
     resources :cron_jobs, only: [:create, :update, :destroy] do
@@ -174,6 +199,8 @@ Rails.application.routes.draw do
   resources :credentials, except: [:show] do
     member { post :verify }
   end
+  # Where backups go: Wasabi, R2, S3, ... (a credential of its own kind).
+  resources :storage_connections, only: [ :new, :create, :edit, :update ]
   resources :apps do
     member do
       post :deploy
@@ -188,6 +215,7 @@ Rails.application.routes.draw do
       patch :toggle_deploy_hold
       patch :toggle_seed_on_next_deploy
       post :check_site
+      post :route_domain
       post :put_behind_cloudflare
       post :edge
       get :deploy_config
@@ -205,8 +233,15 @@ Rails.application.routes.draw do
     member { post :rollback }
   end
   resources :backups do
+    resources :restores, only: [ :new, :create ], controller: "backup_restores" do
+      member do
+        post :switch
+        delete :copy
+      end
+    end
     member do
       post :run
+      post :verify
     end
     collection do
       # One button for the whole fleet (design B1): 0 of 12 apps were protected because

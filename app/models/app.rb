@@ -4,6 +4,8 @@ class App < ApplicationRecord
   STATUSES = %w[running stopped deploying failed].freeze
   CONTAINER_STATUSES = %w[unknown running exited dead restarting paused].freeze
   DEPLOY_METHODS = %w[docker native kamal].freeze
+  KAMAL_UNAVAILABLE = "Kamal deploys are not available to this organization: Kamal runs the repository's own code on " \
+                      "Conductor's host. Use docker, which builds on the app's server.".freeze
   # App-transfer spec 26 — the two per-app DB axes. Mode is isolation (shared
   # cluster vs dedicated container); placement is locality (the app's own box vs
   # a DB-dedicated host). Both are orthogonal and convertible live.
@@ -21,6 +23,7 @@ class App < ApplicationRecord
 
   belongs_to :organization, optional: true
   belongs_to :server, optional: true
+  has_many :backup_restores, dependent: :delete_all
   has_many :backups, dependent: :nullify
   # Runtime env: what the app's containers are given. Scoped, so every reader
   # that walks `env_variables` — config generation, .kamal/secrets, the docker
@@ -202,6 +205,23 @@ class App < ApplicationRecord
     self.build_venue = control_plane_permitted? ? DEFAULT_BUILD_VENUE : "target"
   end
 
+  def rails? = app_type == "rails"
+
+  # Only what nobody gave: a blank health check path is a choice too ("skip it").
+  def adopt_app_type_defaults
+    AppType.find(app_type)&.defaults&.each do |attribute, value|
+      self[attribute] = value unless public_send("#{attribute}_came_from_user?")
+    end
+  end
+
+  def native_is_for_rails
+    errors.add(:deploy_method, "native runs Rails apps (Puma); use docker for this one") if native? && !rails?
+  end
+
+  def self_managed_is_for_the_operator
+    errors.add(:self_managed, "is only for Conductor's own app") unless control_plane_permitted?
+  end
+
   # Plan 02 § 5.3: an org the operator did not vet never builds on, or drives
   # Kamal from, Conductor's own host. nil org = legacy row, admin-only, unchanged.
   def control_plane_permitted?
@@ -212,9 +232,27 @@ class App < ApplicationRecord
   def control_plane_refusal
     return nil if control_plane_permitted?
 
-    "#{organization.self_signed_up? ? 'self-signed-up' : organization.trust_level} organizations never run " \
+    kind = if organization.self_signed_up? then "self-signed-up"
+    elsif organization.customer? then "customer"
+    else organization.trust_level
+    end
+    "#{kind} organizations never run " \
       "builds or Kamal on Conductor's own host — deploy with the docker or native method " \
       "(built on your server), or run Kamal from your own CI"
+  end
+
+  # The same answer read from the database, for the moment something is about to
+  # RUN: a job can hold this app, org loaded, from before an admin changed either.
+  # The shared lock waits out a change being made right now; a change that comes
+  # later is refused while a deploy is in progress (Organization#treat_as_customer!).
+  def current_control_plane_refusal
+    return control_plane_refusal unless persisted?
+
+    now = App.find_by(id: id)
+    return "this app no longer exists" if now.nil?
+
+    now.organization = Organization.lock("FOR SHARE").find_by(id: now.organization_id) if now.organization_id
+    now.control_plane_refusal
   end
 
   def adopt_kamal_contract
@@ -384,6 +422,19 @@ class App < ApplicationRecord
   # unused host port.
   def published_port = port.presence
 
+  # The loopback ports that only this app's zero-downtime candidates use. 10-wide,
+  # non-overlapping: `id % 20_000` gave neighbouring ids overlapping ranges.
+  def candidate_ports
+    base = 20_000 + ((id % 4_000) * 10)
+    (base...(base + 10)).to_a
+  end
+
+  # Everywhere on the server's loopback this app may be serving from now.
+  def loopback_upstreams = [ home_upstream, *candidate_ports.map { |port| "127.0.0.1:#{port}" } ].compact
+
+  # The one address of those that nothing else has.
+  def home_upstream = published_port && "127.0.0.1:#{published_port}"
+
   # Where a docker release publishes its port on the host.
   #
   # An app WITH a domain is served through its edge, and the published port is
@@ -421,8 +472,12 @@ class App < ApplicationRecord
   # transfer target, or the app's own server by default).
   def deploy_env_pairs(server: self.server)
     pairs = env_variables.order(:key).map { |v| [ v.key, v.value ] }
-    if (url = derived_database_url(server: server))
-      pairs << [ "DATABASE_URL", url ]
+    derived = derived_database_urls(server: server)
+    pairs.concat(derived.to_a)
+    if docker? && queue_from_conductor?(derived)
+      pairs << [ RUN_JOBS_KEY, "true" ] if runs_its_own_jobs?
+      # config/puma.rb asks only whether it is set, so "false" has to mean absent.
+      pairs.reject! { |key, value| key == RUN_JOBS_KEY && value.to_s.downcase.in?([ "", "0", "false", "no", "off" ]) }
     end
     pairs.concat(inherited_registry_pairs)
     pairs.sort_by(&:first)
@@ -494,7 +549,7 @@ class App < ApplicationRecord
   # injected; without treating it as provided, preflight misfires.
   def deploy_secret_keys(server: self.server)
     keys = env_variables.secrets.map(&:key)
-    keys << "DATABASE_URL" if derived_database_url(server: server)
+    keys.concat(derived_database_urls(server: server).keys)
     keys << "KAMAL_REGISTRY_PASSWORD" if inherited_registry_pairs.to_h.key?("KAMAL_REGISTRY_PASSWORD")
     keys.uniq
   end
@@ -509,6 +564,34 @@ class App < ApplicationRecord
     dedicated_database(server: server)&.database_url
   end
 
+  # A docker app is one container, so its queue has no other worker: without this a new
+  # Rails app accepts jobs and never runs one. Its stock config/puma.rb reads it, and
+  # Rails' own single-server deploy.yml sets it.
+  RUN_JOBS_KEY = "SOLID_QUEUE_IN_PUMA".freeze
+
+  # Conductor made the queue's database: next to the app's own, or on a shared cluster,
+  # where its URL is one of the app's variables until somebody puts another one there. The
+  # password tells: a database somewhere else can have the same name.
+  def queue_from_conductor?(derived)
+    return true if derived.key?("QUEUE_DATABASE_URL")
+
+    url = env_variables.find { |v| v.key == "QUEUE_DATABASE_URL" }&.value.to_s
+    databases.any? do |db|
+      db.companions.include?("queue") && url.start_with?("postgres://#{db.username}:#{db.password}@") &&
+        url.end_with?("/#{db.companion_name("queue")}")
+    end
+  end
+
+  def runs_its_own_jobs? = docker? && env_variables.none? { |v| v.key == RUN_JOBS_KEY }
+
+  # That URL and those of the databases next to it. A URL the operator set wins, and
+  # one set for DATABASE_URL means the data is somewhere else altogether.
+  def derived_database_urls(server: self.server)
+    return {} unless derived_database_url(server: server)
+
+    dedicated_database(server: server).urls.except(*env_variables.map(&:key))
+  end
+
   validates :name, presence: true
   # The slug reaches SHELL COMMANDS on fleet servers (container names, systemd
   # units, directory paths), so its character set is a security boundary, not a
@@ -519,8 +602,23 @@ class App < ApplicationRecord
                       message: "may contain only lowercase letters, digits, dots, dashes and underscores" }
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
+  validates :app_type, inclusion: { in: AppType::KEYS }
+  validate :organization_may_add_apps, on: :create
+  def organization_may_add_apps
+    refusal = organization && TenantLimits.app_refusal(organization)
+    errors.add(:base, refusal) if refusal
+  end
+
+  validate :native_is_for_rails, if: -> { app_type_changed? || deploy_method_changed? }
+  # A self-managed app is Conductor's own release, reconciled as such.
+  validate :self_managed_is_for_the_operator, if: -> { self_managed_changed? && self_managed? }
   validates :build_venue, inclusion: { in: BUILD_VENUES }, allow_blank: true
-  validate :build_venue_respects_control_plane_policy
+  # For a customer org, on change rather than on every save: an org can become a
+  # customer after its apps chose `control`, and that must not make every later save
+  # (status, deployed_at) fail.
+  # What enforces the policy is KamalDeployer's refusal; this is the early message.
+  validate :build_venue_respects_control_plane_policy,
+           if: -> { !organization&.customer? || new_record? || will_save_change_to_build_venue? || will_save_change_to_organization_id? }
 
   def build_venue_respects_control_plane_policy
     return if control_plane_permitted?
@@ -552,6 +650,8 @@ class App < ApplicationRecord
             allow_blank: true
   validates :repository_url, format: { with: %r{\A(https://|git@)[\w.@:/~\-]+\z}, message: "must be an https:// or git@ URL" },
             allow_blank: true
+  # A form field that was emptied means the usual place, not a file with no name.
+  normalizes :dockerfile_path, with: ->(value) { value.to_s.strip.presence }
   validates :dockerfile_path, format: { with: %r{\A[\w.\-/]+\z}, message: "may contain only letters, digits, dot, dash, underscore and slash" },
             allow_blank: true
   validates :image_name, format: { with: %r{\A[a-z0-9][a-z0-9._\-/]*\z}, message: "may contain only lowercase letters, digits, dot, dash, underscore and slash" },
@@ -564,17 +664,24 @@ class App < ApplicationRecord
   # Stricter than dockerfile_path on purpose. This value is both joined onto the
   # workspace path AND used as a shell `cd` target, so a `..` segment would walk
   # the deploy out of the checkout and run Kamal against whatever it landed in.
-  # A dot is fine inside a segment (`alfaaz-rails.v2`); a segment that IS `.` or
+  # A dot is fine inside a segment (`apps/web.v2`); a segment that IS `.` or
   # `..` is refused.
   validates :app_root, format: {
               with: %r{\A[\w\-.]+(?:/[\w\-.]+)*\z},
-              message: "must be a relative path such as alfaaz-rails, with no leading or trailing slash"
+              message: "must be a relative path such as apps/web, with no leading or trailing slash"
             }, allow_blank: true
   validate :app_root_is_not_traversal
 
-  # Trim whitespace and strip surrounding slashes before validating, so "/alfaaz-rails/"
-  # and "alfaaz-rails" are the same stored value rather than one valid and one not.
+  # Trim whitespace and strip surrounding slashes before validating, so "/apps/web/"
+  # and "apps/web" are the same stored value rather than one valid and one not.
   normalizes :app_root, with: ->(value) { value.to_s.strip.gsub(%r{\A/+|/+\z}, "").presence }
+  # What people paste is often a whole address.
+  normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").sub(/:(80|443)\z/, "").delete_suffix(".").presence }
+  DOMAIN_LABEL = /[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?/
+  validates :domain, format: { with: /\A(\*\.)?#{DOMAIN_LABEL}(\.#{DOMAIN_LABEL})*\z/, message: "must be a hostname, such as shop.example.com" },
+            allow_blank: true, if: :new_domain?
+  # The web proxy sends a hostname to one app. A second one would take it over.
+  validate :domain_is_free_on_this_server, if: -> { new_domain? || will_save_change_to_server_id? }
   validates :health_check_path, format: { with: %r{\A/[\w.\-/]*\z}, message: "must be a path starting with /" },
             allow_blank: true
   validates :database_mode, inclusion: { in: DATABASE_MODES }
@@ -615,6 +722,94 @@ class App < ApplicationRecord
   # — no polling, no manual refresh. Subscribe with `turbo_stream_from @app`.
   after_update_commit :broadcast_status_badge, if: :status_relevantly_changed?
 
+  # Saving a domain makes its route (DomainRoute). The domain it replaces is kept in
+  # routed_domain until its own route is gone.
+  before_update :remember_routed_domain, if: -> { domain_changed? && DomainRoute.handles?(self) }
+  after_update_commit :route_domain!, if: -> { saved_change_to_domain? && DomainRoute.handles?(self) }
+
+  # A refusal of this same domain stays until there is a new answer: a deploy that comes
+  # first must still see it.
+  def route_domain!
+    record_route(status: "pending", detail: (DomainRoute.refusal(self) unless saved_change_to_domain?))
+    DomainRouteJob.perform_later(id)
+  end
+
+  # A cluster this app can share. Never another app's own Postgres, and one on another
+  # server only when the app's server cannot have its own: a container there does not
+  # resolve that cluster's name.
+  def shared_cluster
+    clusters = organization.database_clusters.where("kind IS DISTINCT FROM 'dedicated'").order(:id)
+                           .reject { |cluster| cluster.kind.nil? && cluster.assigned_container_name? }
+    clusters.find { |cluster| cluster.server_id == server_id } || (clusters.first if deploy_network.nil?)
+  end
+
+  def broadcast_database
+    broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :database),
+      partial: "apps/database", locals: { app: self, operator: false }
+  end
+
+  # The domain as it is saved now, for work that began a while ago: the one it began with
+  # can be another app's by now.
+  def reread_domain
+    saved, self.routed_domain = App.where(id: id).pick(:domain, :routed_domain)
+    self.domain = saved if saved != domain
+    clear_attribute_changes(%i[domain routed_domain])
+  end
+
+  # Not through a save: what a server answered must be recorded even for an app whose
+  # other settings no longer validate.
+  def record_route(status:, detail: nil, **values)
+    now = Time.current
+    # An answer about one domain is not written onto another that was saved meanwhile.
+    values = { route_status: status, route_detail: detail, route_checked_at: now, **values }
+    return unless while_domain_is(domain).update_all(values) == 1
+
+    values.each { |name, value| self[name] = value }
+    clear_attribute_changes(values.keys)
+    broadcast_route
+  end
+
+  # As it is stored: a condition on the attribute itself would be tidied up first, and not
+  # find an older record.
+  def while_domain_is(name) = App.where(id: id).where("domain IS NOT DISTINCT FROM ?", name)
+
+  def broadcast_route
+    broadcast_replace_to self, target: ActionView::RecordIdentifier.dom_id(self, :route),
+      partial: "apps/domain_route", locals: { app: self }
+  end
+
+  # A form sends every field. One saved before the rules above comes back tidied up,
+  # which is no new domain, and must not stop the rest of the form.
+  def new_domain?
+    domain_changed? && domain != self.class.normalize_value_for(:domain, domain_in_database)
+  end
+
+  # Every hostname that has, or may have, a route to this app. It is more than one while
+  # an older one waits to be taken away. A comma cannot be part of a hostname.
+  def routed_domains = routed_domain.to_s.downcase.split(",")
+  def self.routed_domain_list(*domains) = domains.flatten.compact_blank.map(&:downcase).uniq.join(",").presence
+
+  def remember_routed_domain
+    self.routed_domain = self.class.routed_domain_list(routed_domains, domain_in_database)
+  end
+
+  def domain_is_free_on_this_server
+    taken = domain_taken_on(server_id)
+    errors.add(:domain, taken) if taken
+  end
+
+  # Why this app's domain cannot be used on that server, or nil.
+  def domain_taken_on(server_id)
+    return if domain.blank? || server_id.blank?
+
+    # Older records may have capitals in it.
+    other = App.where(server_id: server_id).where("lower(domain) = ?", domain.downcase).where.not(id: id).first
+    return unless other
+
+    name = other.organization_id == organization_id ? other.name : "another app"
+    "is already used by #{name} on this server"
+  end
+
   def status_relevantly_changed?
     saved_change_to_status? || saved_change_to_container_status? || saved_change_to_status_check_error?
   end
@@ -643,6 +838,7 @@ class App < ApplicationRecord
   }
   scope :with_server_ssh, -> { joins(:server).merge(Server.with_ssh) }
 
+  before_validation :adopt_app_type_defaults, on: :create
   before_validation :adopt_build_venue
   before_validation :adopt_kamal_contract
   before_validation :adopt_stable_names, on: :create
@@ -933,6 +1129,14 @@ class App < ApplicationRecord
   # alias period: Conductor must recognise both until the fleet converges.
   def container_name
     "conductor-#{slug}"
+  end
+
+  # The id of the running container with exactly this name. Docker's name filter takes
+  # any part of a name: asked for conductor-shop, it also gives conductor-shop-staging.
+  # Its warnings go: with no id in the answer, one would be taken for it.
+  def running_container_command(name, release: nil)
+    of_release = " -f label=conductor.release=#{Shellwords.escape(release)}" if release
+    %(docker ps -q -f "name=^/#{name.gsub(".", "[.]")}$"#{of_release} 2>/dev/null)
   end
 
   # Command to tail this app's logs over an SSH exec. Native (classic PaaS-style) apps

@@ -5,9 +5,9 @@ class OnboardingController < ApplicationController
 
   def update
     if current_organization.update(name: onboarding_params[:name], onboarded_at: Time.current)
-      # A self-signed-up org continues into the guided steps (plan 02 § 3, 5–7);
-      # an invited org lands on the dashboard exactly as before.
-      if current_organization.self_signed_up?
+      # An outside org continues into the guided steps (plan 02 § 3, 5–7), where its
+      # server proves control; the operator's own org lands on the dashboard as before.
+      if current_organization.outside_tenant?
         redirect_to onboarding_server_path, notice: "Organization named. Next, register a server."
       else
         redirect_to root_path, notice: "You're all set — welcome to Conductor."

@@ -13,11 +13,14 @@ require "socket"
 module EgressGuard
   class Refused < StandardError; end
 
+  # The IPv6 ones that hold an IPv4 address (::a.b.c.d, NAT64, Teredo, 6to4) are refused
+  # whole: whatever they wrap is reached some other way when it is public.
   BLOCKED_RANGES = %w[
     0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
     192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15
     198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
-    ::/128 ::1/128 64:ff9b::/96 100::/64 2001:db8::/32 fc00::/7 fe80::/10 ff00::/8
+    ::/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/32 2001:db8::/32 2002::/16
+    fc00::/7 fe80::/10 fec0::/10 ff00::/8
   ].map { |cidr| IPAddr.new(cidr) }.freeze
 
   module_function
@@ -35,7 +38,10 @@ module EgressGuard
       raise Refused, "#{host} resolves to a non-public address (#{ip})" if blocked?(ip)
       raise Refused, "#{host} resolves to an address Conductor reserves" if reserved?(ip, organization)
     end
-    parsed.first.to_s
+    # The caller dials ONE address, so there is no falling back from a family this
+    # host cannot route. A container rarely has IPv6 and a resolver often lists it
+    # first, which read as "down" for every healthy dual-stack site. IPv4 if any.
+    (parsed.find(&:ipv4?) || parsed.first).to_s
   rescue IPAddr::InvalidAddressError
     raise Refused, "#{host} is not a valid address"
   end
@@ -51,9 +57,7 @@ module EgressGuard
   end
 
   def reserved_addresses(organization)
-    vetted_org_ids = Organization.where(trust_level: "trusted")
-                                 .where("signup_source IS NULL OR signup_source <> ?", Organization::OPEN_SIGNUP)
-                                 .where.not(id: organization&.id).select(:id)
+    vetted_org_ids = Organization.operator_vetted.where.not(id: organization&.id).select(:id)
     stored = Server.where(organization_id: vetted_org_ids).or(Server.where(organization_id: nil))
                    .pluck(:ip_address).compact
     configured = ENV["CONDUCTOR_RESERVED_ADDRESSES"].to_s.split(",").map(&:strip)

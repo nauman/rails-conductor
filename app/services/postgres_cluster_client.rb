@@ -16,34 +16,122 @@ class PostgresClusterClient
     @ssh = ssh_connection || SshConnection.new(cluster.server)
   end
 
-  def create_database(name:, username:, password:)
-    validate_identifier!(name)
+  # companions: more databases for the same role. adopt: finish what an earlier try
+  # left half done instead of failing on it. Only for a Postgres that serves this one
+  # app, where whatever carries these names is the app's own; nothing is ever dropped.
+  def create_database(name:, username:, password:, companions: [], adopt: false)
+    names = [ name, *companions ]
+    names.each { |each_name| validate_identifier!(each_name) }
     validate_identifier!(username, role: true)
 
-    exec_sql("CREATE ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
-    exec_sql("CREATE DATABASE #{name} OWNER #{username}")
+    if adopt && exists?("pg_roles", "rolname", username)
+      exec_sql("ALTER ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
+    else
+      exec_sql("CREATE ROLE #{username} LOGIN PASSWORD #{sql_quote(password)} CREATEDB")
+    end
+    names.each do |each_name|
+      next if adopt && exists?("pg_database", "datname", each_name)
+
+      exec_sql("CREATE DATABASE #{each_name} OWNER #{username}")
+    end
 
     { "name" => name, "username" => username, "action" => "created" }
   end
 
-  def drop_database(name:, username:)
+  def drop_database(name:, username:, companions: [])
     # SHAPE ONLY, DELIBERATELY. Shape is injection safety and always applies; the
     # rest is creation POLICY, and applying it here would make a database that
     # already exists undroppable through Conductor the moment the policy changed —
     # while the caller went on to delete the row that tracked it.
-    validate_shape!(name)
-    validate_shape!(username)
+    [ name, username, *companions ].each { |value| validate_shape!(value) }
 
-    exec_sql("DROP DATABASE IF EXISTS #{name}")
+    # The companions first: the record that names them stays until all are gone.
+    [ *companions, name ].each { |each_name| exec_sql("DROP DATABASE IF EXISTS #{each_name}") }
     exec_sql("DROP ROLE IF EXISTS #{username}")
 
     { "name" => name, "username" => username, "action" => "dropped" }
   end
 
+  # --- bringing a backup back (BackupRestorer) ----------------------------
+
+  def create_copy(name, owner:)
+    [ name, owner ].each { |value| validate_shape!(value) }
+    exec_sql("CREATE DATABASE #{name} OWNER #{owner}")
+  end
+
+  def drop_copy(name)
+    validate_shape!(name)
+    exec_sql("DROP DATABASE IF EXISTS #{name}")
+  end
+
+  # `incoming` becomes `current`, and what was `current` is kept as `aside`.
+  #
+  # One transaction: whatever happens to this command, the app has one of the two. RENAME
+  # locks out new connections and waits for the ones just ended, so an app that connects
+  # again in between makes it fail, not half happen, and it is tried again. `aside` takes
+  # no connections, which also keeps it out of pg_dumpall, and so out of later backups.
+  SWAP_ATTEMPTS = 5
+
+  def swap_databases(current:, incoming:, aside:)
+    [ current, incoming, aside ].each { |value| validate_shape!(value) }
+    attempts = 0
+    begin
+      attempts += 1
+      exec_sql(<<~SQL)
+        BEGIN;
+        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+          WHERE datname IN ('#{current}', '#{incoming}') AND pid <> pg_backend_pid();
+        ALTER DATABASE #{current} RENAME TO #{aside};
+        ALTER DATABASE #{incoming} RENAME TO #{current};
+        ALTER DATABASE #{current} WITH ALLOW_CONNECTIONS true;
+        ALTER DATABASE #{aside} WITH ALLOW_CONNECTIONS false;
+        COMMIT;
+      SQL
+    rescue Error => e
+      retry if e.message.include?("being accessed by other users") && attempts < SWAP_ATTEMPTS
+      raise
+    end
+  end
+
+  def database_names = exec_sql("SELECT datname FROM pg_database").split
+
+  def table_count(database)
+    exec_sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'", database: database).to_i
+  end
+
+  def analyze(database) = exec_sql("ANALYZE", database: database)
+
+  # Bytes taken by what a dump of the server holds with this database in it, and bytes free
+  # where Postgres keeps its files. A kept copy takes no connections, and is in no dump.
+  def sizes(database)
+    validate_shape!(database)
+    used = exec_sql("SELECT sum(pg_database_size(oid)) FROM pg_database WHERE datallowconn OR datname = '#{database}'").to_i
+    result = @ssh.execute_with_status("docker exec #{Shellwords.escape(cluster.container_name)} sh -c 'df -Pk \"$PGDATA\"'")
+    free = result[:output].to_s.lines.last.to_s.split[3]
+    [ used, (free.to_i * 1024 if result[:success] && free.to_s.match?(/\A\d+\z/)) ]
+  end
+
+  # One database out of a throwaway Postgres into a new one here. All of it or an error.
+  def copy_from(container, source:, target:)
+    [ source, target ].each { |value| validate_shape!(value) }
+    from = "docker exec #{Shellwords.escape(container)} pg_dump -U postgres #{source}"
+    into = "docker exec -i -e PGPASSWORD=#{Shellwords.escape(cluster.admin_password.to_s)} " \
+           "#{Shellwords.escape(cluster.container_name)} psql -U #{Shellwords.escape(cluster.admin_username)} " \
+           "-d #{target} -v ON_ERROR_STOP=1 -q --single-transaction"
+    result = @ssh.execute_with_status("bash -o pipefail -c #{Shellwords.escape("#{from} | #{into} >/dev/null")}")
+    return if result[:success]
+
+    raise Error, (result[:stderr].presence || @ssh.error.presence || "copying the restored database failed").to_s.strip.truncate(300)
+  end
+
   private
 
-  def exec_sql(sql)
-    result = @ssh.execute_with_status(build_command(sql))
+  def exists?(catalog, column, value)
+    exec_sql("SELECT 1 FROM #{catalog} WHERE #{column} = #{sql_quote(value)}").strip == "1"
+  end
+
+  def exec_sql(sql, database: "postgres")
+    result = @ssh.execute_with_status(build_command(sql, database))
     return result[:stdout].to_s if result[:success]
 
     raise Error, (@ssh.error.presence || result[:stderr].presence || "psql command failed")
@@ -51,11 +139,12 @@ class PostgresClusterClient
 
   # Pipe the SQL to psql via base64 so no shell quoting of the SQL is needed
   # (survives Net::SSH's `bash -c` wrapping).
-  def build_command(sql)
+  def build_command(sql, database)
+    validate_shape!(database)
     "echo #{Base64.strict_encode64(sql)} | base64 --decode | docker exec -i " \
       "-e PGPASSWORD=#{Shellwords.escape(cluster.admin_password.to_s)} " \
       "#{Shellwords.escape(cluster.container_name)} " \
-      "psql -U #{Shellwords.escape(cluster.admin_username)} -d postgres -v ON_ERROR_STOP=1 -tA"
+      "psql -U #{Shellwords.escape(cluster.admin_username)} -d #{database} -v ON_ERROR_STOP=1 -tA"
   end
 
   # SQL string literal (doubles single quotes).

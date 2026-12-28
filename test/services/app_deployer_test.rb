@@ -52,6 +52,57 @@ class AppDeployerTest < ActiveSupport::TestCase
     d
   end
 
+  # `docker build -f` runs in the checkout, where an absolute path is allowed too.
+  test "the Dockerfile is looked for where docker build will look" do
+    in_a_sandbox do |dir|
+      FileUtils.mkdir_p("#{dir}/app/docker")
+      [ "app/docker/Dockerfile", "Shared.Dockerfile" ].each { |file| FileUtils.touch("#{dir}/#{file}") }
+      ssh = FakeSsh.new { |cmd| result(success: cmd.include?("docker build") || run_shell(cmd).last.zero?) }
+      deployer = deployer_with(ssh)
+      deployer.stub(:app_dir, "#{dir}/app") do
+        { "docker/Dockerfile" => true, "gone/../docker/Dockerfile" => true, "#{dir}/Shared.Dockerfile" => true, nil => false, "/no/Dockerfile" => false }.each do |path, found|
+          deployer.app.update!(dockerfile_path: path)
+          assert_equal found, !!deployer.send(:build_image), path.inspect
+        end
+        FileUtils.touch("#{dir}/app/Dockerfile")
+        deployer.app.update_columns(dockerfile_path: "") # as an emptied form field used to be stored
+        assert deployer.send(:build_image)
+      end
+    end
+  end
+
+  test "a server whose user cannot use Docker fails first, and says what to do" do
+    ssh = FakeSsh.new { |cmd| cmd.start_with?("docker info") ? result(success: false, stderr: "permission denied") : result(success: true) }
+    deployer = deployer_with(ssh)
+
+    refute deployer.deploy!
+    assert_match(/deploy cannot use Docker on s\. .*Prepare this server/, deployer.error)
+    refute ssh.commands.any? { |c| c.include?("git clone") }, "nothing is built on a server that cannot run it"
+  end
+
+  # The network every container joins. A server prepared by hand has no reason to
+  # have it, and `docker run` fails after a whole build without it.
+  test "the shared network is made when it is missing, a network the app names itself is not" do
+    ssh = FakeSsh.new { result(success: true) }
+    deployer = deployer_with(ssh)
+    assert deployer.send(:ensure_docker)
+    command = ssh.commands.last
+    in_a_sandbox do |dir|
+      FileUtils.mkdir_p("#{dir}/bin")
+      File.write("#{dir}/bin/docker", %{#!/bin/sh\ncase "$2" in inspect) [ -f #{dir}/$3 ] ;; create) : > #{dir}/$3; echo made >> #{dir}/log ;; esac\n})
+      File.chmod(0o755, "#{dir}/bin/docker")
+      2.times { assert_equal 0, run_shell(command, env: { "PATH" => "#{dir}/bin" }).last }
+      assert_equal "made\n", File.read("#{dir}/log")
+      assert File.exist?("#{dir}/kamal")
+    end
+
+    deployer.app.env_variables.create!(key: "DOCKER_NETWORK", value: "private-net")
+    deployer.app.reload
+    before = ssh.commands.size
+    assert deployer.send(:ensure_docker)
+    refute ssh.commands.drop(before).any? { |c| c.include?("network create") }
+  end
+
   test "first-deploy clone that writes 'Cloning into' to stderr is NOT a false failure" do
     ssh = FakeSsh.new do |cmd|
       if cmd.include?("test -d")            then result(success: true, stdout: "missing\n")
@@ -127,7 +178,7 @@ class AppDeployerTest < ActiveSupport::TestCase
   # shared network, or it crash-loops on host-name resolution.
   test "start_container joins the app's docker network" do
     ssh = FakeSsh.new do |cmd|
-      cmd.include?("docker ps -q -f name=") ? result(success: true, stdout: "cid123\n") : result(success: true)
+      cmd.include?('docker ps -q -f "name=') ? result(success: true, stdout: "cid123\n") : result(success: true)
     end
     d = deployer_with(ssh) # docker app → deploy_network "kamal"
 
@@ -178,5 +229,4 @@ class AppDeployerTest < ActiveSupport::TestCase
     assert repository_cleaned,
            "the repository key must be cleaned even when the env cleanup and its report both raise"
   end
-
 end

@@ -1,0 +1,11 @@
+<section class="mx-auto max-w-2xl px-4 py-14">
+  <% if @draft %>
+    <%= rui_alert(type: :warning, class: "mb-8") do %>
+      <strong>Draft. Only admins can see this.</strong> Have a lawyer check it. It goes public when <%= Site::LEGAL.keys.to_sentence %> are set.
+    <% end %>
+  <% end %>
+  <h1 class="font-display text-4xl text-ink tracking-display"><%= title %></h1>
+  <div class="legal mt-8 space-y-4 text-body leading-relaxed [&_h2]:pt-4 [&_h2]:font-display [&_h2]:text-xl [&_h2]:text-ink [&_ul]:list-disc [&_ul]:space-y-1.5 [&_ul]:pl-5">
+    <%= yield %>
+  </div>
+</section>

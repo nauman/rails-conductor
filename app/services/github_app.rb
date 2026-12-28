@@ -35,7 +35,8 @@ class GithubApp
   def self.serves?(organization)
     return !SignupMode.open? if organization.nil?
 
-    organization.github_app_granted_at.present?
+    # A grant is not enough for an org that became a customer after it was given.
+    !organization.outside_tenant? && organization.github_app_granted_at.present?
   end
 
   def self.from_config

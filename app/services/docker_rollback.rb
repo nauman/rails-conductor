@@ -33,10 +33,30 @@ class DockerRollback
 
     return false unless image_present?(version)
 
+    # Taken before anything is stopped: a route change that will not end is then a
+    # rollback that did not start, not an app without a route.
+    return false unless EdgeLock.hold(app, wait: AppDeployer::EDGE_WAIT) { move_to(version) }
+
+    deployment.succeed!
+    log "Rollback to #{version} completed"
+    true
+  rescue EdgeLock::Busy => e
+    fail_with("#{e.message.upcase_first}. Nothing was stopped; try again in a minute.")
+  rescue StandardError => e
+    fail_with("Unexpected error: #{e.message}")
+  end
+
+  private
+
+  def move_to(version)
+    app.reread_domain
+    return false unless domain_allowed?
+
     @previous_edge_upstream = current_edge_upstream
+    @edge_move = EdgeMove.new(app, ssh: @ssh, allowed: @allowed_route).look if edge_follows?
     return false unless swap_to(version)
 
-    unless republish_edge
+    unless republish_edge(version)
       # The old container is already gone, so there is nothing to restore it to —
       # but leaving the edge pointing at a dead target is a silent outage. Say so
       # loudly rather than reporting a completed rollback.
@@ -46,14 +66,23 @@ class DockerRollback
       return false
     end
 
-    deployment.succeed!
-    log "Rollback to #{version} completed"
     true
-  rescue StandardError => e
-    fail_with("Unexpected error: #{e.message}")
   end
 
-  private
+  # A domain that something else has would be refused after the container is gone, and with
+  # that container goes the hostname that still works.
+  def domain_allowed?
+    return true if app.domain.blank? || app.server.edge_type != "kamal_proxy"
+
+    Edge.for(app.server, ssh: @ssh).check!(domain: app.domain) do |route|
+      @allowed_route = route
+      DomainRoute.may_take?(app, route, ssh: @ssh)
+    end
+    true
+  rescue Edge::KamalProxyAdapter::Error => e
+    fail_with("#{e.message.upcase_first}#{"." unless e.message.end_with?(".")} Nothing was stopped, the running container is untouched.")
+    false
+  end
 
   # Fail before touching the running container: a rollback that stops the app and
   # THEN discovers the target image is gone has turned a bad release into an
@@ -124,10 +153,11 @@ class DockerRollback
     if res[:success]
       # `docker run -d` succeeding means the daemon accepted it, not that the
       # process stayed up. Confirm before calling the rollback done.
-      check = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
-      return true if check[:output].to_s.strip.present?
+      running = running_release(version)
+      return true if running.present?
 
-      fail_with("Rolled-back container #{ref(version)} exited immediately")
+      fail_with(running ? "Rolled-back container #{ref(version)} exited immediately" :
+                          "#{app.server.name} did not answer whether the rolled-back container #{ref(version)} is running")
       return false
     end
 
@@ -152,30 +182,34 @@ class DockerRollback
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")
   end
 
+  def edge_follows? = app.domain.present? && !app.server.edge_type.in?([ nil, "", "none" ])
+
   # A rollback replaces the container, so ANY edge that points at the old one
   # must follow — kamal-proxy by container id, Caddy by host:port. Skipping the
   # Caddy case left the edge on the container we just removed.
-  def republish_edge
-    return true if app.domain.blank?
-    return true if app.server.edge_type.blank? || app.server.edge_type == "none"
-
-    res = @ssh.execute_with_status("docker ps -q -f name=#{esc(app.container_name)} | head -n1")
-    container = res[:output].to_s.strip
+  def republish_edge(version)
+    container = running_release(version)
     return fail_with("Rolled back container did not start — edge not repointed") if container.blank?
 
+    # Without a domain too: one that is saved later is routed to the container on record.
     app.update!(container_id: container)
+    return true unless edge_follows?
 
-    if app.server.edge_type == "kamal_proxy"
-      Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}")
-    else
-      # The rolled-back container binds the app's own port again, so Caddy points
-      # back at the stable loopback address.
-      Edge.for(app.server).publish(domain: app.domain, upstream: "127.0.0.1:#{app.published_port}")
-    end
+    # On Caddy the rolled-back container binds the app's own port again, so every
+    # hostname goes back to that stable loopback address.
+    upstream = app.server.edge_type == "kamal_proxy" ? "#{container}:#{app.runtime_port}" : "127.0.0.1:#{app.published_port}"
+    @edge_move.to(upstream)
     true
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")
     false
+  end
+
+  # By release too, or a container that would not go away passes for the one that replaced it.
+  # nil: the server did not say.
+  def running_release(version)
+    res = @ssh.execute_with_status(app.running_container_command(app.container_name, release: version))
+    res[:output].to_s.strip if res[:success]
   end
 
   # Recorded before the swap so a failed repoint can name what the edge used to

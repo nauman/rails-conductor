@@ -39,4 +39,56 @@ class LocalShellTest < ActiveSupport::TestCase
       assert_includes out, "bar"
     end
   end
+
+  # The kamal runner path runs inside an HTTP request. Without a deadline a slow
+  # `kamal app exec` holds a request slot past the proxy's budget, and the proxy
+  # answers with an HTML page instead of the tool's JSON.
+  test "a timeout stops the command, kills its whole process group, and keeps the output so far" do
+    Dir.mktmpdir do |dir|
+      pidfile = File.join(dir, "grandchild.pid")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      result = LocalShell.new.run("sh", "-c", "echo started; sleep 30 & echo $! > #{pidfile}; wait", timeout: 0.5)
+
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+      assert result.timed_out?
+      refute result.success?
+      assert_includes result.output, "started"
+
+      grandchild = Integer(File.read(pidfile))
+      alive = begin
+        Process.kill(0, grandchild)
+        true
+      rescue Errno::ESRCH
+        false
+      end
+      refute alive, "the grandchild (kamal's ssh, here `sleep`) must not outlive the deadline"
+    end
+  end
+
+  test "a command that finishes inside its timeout is a normal result" do
+    lines = []
+    result = LocalShell.new.run("sh", "-c", "echo one; printf two", timeout: 10) { |l| lines << l }
+
+    assert result.success?
+    refute result.timed_out?
+    assert_equal %w[one two], lines, "a last line with no newline still arrives"
+  end
+
+  test "the deadline holds after the command closes its output — EOF is not exit" do
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    result = LocalShell.new.run("sh", "-c", "exec 1>&- 2>&-; sleep 30", timeout: 0.3)
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+    assert result.timed_out?
+  end
+
+  test "a command that exited while its child held the output open keeps its result" do
+    result = LocalShell.new.run("sh", "-c", "echo done; sleep 30 & exit 3", timeout: 0.5)
+
+    refute result.timed_out?, "the command finished — reporting a timeout invites a blind retry"
+    assert_equal 3, result.exit_code
+    assert_equal "done\n", result.output
+  end
 end

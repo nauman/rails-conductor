@@ -7,20 +7,29 @@ class DatabaseBackup
 
   attr_reader :backup, :error, :run
 
+  # A restore was in the way, and whoever asked can come back later.
+  def postponed? = @postponed
+
   # `run` is the BackupRun the dispatcher already created. Manual paths pass
   # nothing and get one here, so every attempt lands in history no matter how it
   # was triggered.
-  def initialize(backup, run: nil, ssh: nil)
+  # may_wait: a restore in the way is then no failure of this run (see #postponed?).
+  def initialize(backup, run: nil, ssh: nil, may_wait: false)
     @backup = backup
+    @may_wait = may_wait
     @run = run
     @injected_ssh = ssh
   end
 
   def run!
     @run ||= backup.record_dispatch!(trigger: "manual")
-    @run.start!
     # Stamps last_run_at as well — see Backup#begin_run!.
-    backup.begin_run!
+    unless backup.begin_run!(@run)
+      @error = Backup::RESTORING
+      @postponed = @may_wait
+      @run.fail!(@error) unless @postponed
+      return false
+    end
 
     unless backup.credential
       return fail_with("No credential configured")
@@ -89,6 +98,7 @@ class DatabaseBackup
                        "pause this backup: conductor_database action=backup_config enabled=false")
     end
     dump_cmd = "bash -o pipefail -c #{esc(pipeline)}"
+    leftover = local_path
     dump = ssh.execute_with_status(dump_cmd)
     unless dump[:success]
       return fail_with("Database dump failed: #{(dump[:stderr].presence || dump[:output]).to_s.strip[0, 200]}")
@@ -96,7 +106,7 @@ class DatabaseBackup
 
     # Get file size
     ssh.execute("stat -f%z #{local_path} 2>/dev/null || stat -c%s #{local_path}")
-    size_bytes = ssh.output.to_s.strip.to_i
+    size_bytes = last_line(ssh).to_i
 
     # Refuse to record an empty/near-empty dump as a success. A failed pg_dump can
     # still leave a ~20-byte gzip (an empty stream), and a real dump — even of an
@@ -119,10 +129,11 @@ class DatabaseBackup
       return fail_with("Upload failed: #{@error}")
     end
 
-    # Cleanup
-    ssh.execute("rm -f #{local_path}")
+    # Cleanup. With no upload the file IS the backup.
+    ssh.execute("rm -f #{local_path}") if uploads_to_object_store?
+    leftover = nil
 
-    run.complete!(size_bytes: size_bytes, object_key: filename)
+    run.complete!(size_bytes: size_bytes, object_key: filename, bucket_name: backup.bucket_name)
     backup.mark_completed!(size_bytes: size_bytes)
 
     # Enforce the retention window AFTER the new object is confirmed in the
@@ -143,9 +154,18 @@ class DatabaseBackup
     true
   rescue => e
     fail_with("Unexpected error: #{e.message}")
+  ensure
+    # A run that failed after the dump must not leave the database in /tmp.
+    discard(ssh, leftover) if leftover
   end
 
   private
+
+  def discard(ssh, path)
+    ssh.execute("rm -f #{path}")
+  rescue StandardError => e
+    Rails.logger.warn("[backup #{backup.id}] could not remove #{path}: #{e.message}")
+  end
 
   def fail_with(message)
     @error = message
@@ -202,13 +222,13 @@ class DatabaseBackup
     end
     probes.any? do |probe|
       ssh.execute("echo #{probe}")
-      ssh.output.to_s.strip.present?
+      last_line(ssh).match?(CONTAINER_ID)
     end
   end
 
   def live_database_url(ssh, container)
     ssh.execute("docker exec #{container} printenv DATABASE_URL")
-    env_url = ssh.output.to_s.strip
+    env_url = last_line(ssh)
     return env_url if env_url.start_with?("postgres")
 
     ssh.execute("docker exec #{container} #{RAILS_DSN_PROBE}")
@@ -250,6 +270,12 @@ class DatabaseBackup
     end
 
     if (db = dedicated_db_container(ssh, app))
+      # pg_dumpall takes what is there, so on its own it would call a server that has
+      # lost the app's database a good backup.
+      main = recorded_database(app)&.name
+      return %(docker exec #{esc(db)} sh -c 'user="${POSTGRES_USER:-postgres}"; ) +
+             %(psql -U "$user" -d "$1" -qAtc "select 1" >/dev/null && pg_dumpall -U "$user"' _ #{esc(main)} | gzip > #{output_path}) if main
+
       return %(docker exec #{esc(db)} sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}"' | gzip > #{output_path})
     end
 
@@ -288,10 +314,19 @@ class DatabaseBackup
   end
 
   # The app's dedicated DB container name if one is actually running on the box,
-  # else nil. Named <slug>-db by DedicatedDbProvisioner.
+  # else nil. Where Conductor recorded one, it is that or none: a <slug>-db next to it
+  # is an older copy, and a dump of that would hide that the real one is down.
   def dedicated_db_container(ssh, app)
     return nil unless app
-    running_container(ssh, [ "#{app.slug}-db" ])
+
+    running_container(ssh, [ recorded_database(app)&.database_cluster&.container_name || "#{app.slug}-db" ])
+  end
+
+  # The database Conductor made for the app, if that is the one it uses: a URL the
+  # operator set says the data is somewhere else.
+  def recorded_database(app)
+    server = backup.server || app.server
+    app.dedicated_database(server: server) if app.derived_database_url(server: server)
   end
 
   # A kamal app's own postgres ACCESSORY: kamal names it `<service>-<accessory>`,
@@ -308,9 +343,16 @@ class DatabaseBackup
   def running_container(ssh, names)
     names.find do |name|
       ssh.execute("docker ps -q -f name=^#{esc(name)}$")
-      ssh.output.to_s.strip.present?
+      last_line(ssh).match?(CONTAINER_ID)
     end
   end
+
+  CONTAINER_ID = /\A\S+\z/
+
+  # The answer, without what the server's shell says before it. SshConnection#execute
+  # returns both, and a locale warning read as a size failed good backups ("0 bytes")
+  # and, read as a container, claimed one was running.
+  def last_line(ssh) = ssh.output.to_s.lines.last.to_s.strip
 
   # A shell expression resolving to the app's running container id, or nil for a
   # native app. Kamal containers are per-release (found by label); non-kamal
@@ -351,17 +393,6 @@ class DatabaseBackup
 
   def esc(value) = Shellwords.escape(value.to_s)
 
-  # Credential material is operator-supplied and reaches the shell as env
-  # assignments; an unescaped key containing a space or a quote breaks the
-  # command apart. Escaped for the same reason as the bucket name.
-  def credential_env(vendor, cred)
-    [
-      "AWS_ACCESS_KEY_ID=#{esc(cred.api_key)}",
-      "AWS_SECRET_ACCESS_KEY=#{esc(cred.api_secret)}",
-      "AWS_DEFAULT_REGION=#{esc(vendor.region(cred))}"
-    ]
-  end
-
   # `ssh.execute` returns the command OUTPUT, not its exit status, so
   # `execute(cmd) ? true : fail` only ever caught an unreachable box. A failed
   # upload returns its error text — a non-empty String, therefore truthy — and
@@ -378,7 +409,7 @@ class DatabaseBackup
     vendor = BackupVendors[backup.provider]
     return fail_upload("Unsupported provider: #{backup.provider}") unless vendor
 
-    res = ssh.execute_with_status(s3_upload_command(vendor, local_path, filename))
+    res = storage(ssh, vendor).run("s3", "cp", local_path, object_url(filename))
     unless res[:success]
       return fail_upload((res[:stderr].presence || res[:output]).to_s.strip[0, 200])
     end
@@ -391,7 +422,7 @@ class DatabaseBackup
   # guard applies one step earlier — an upload that "succeeded" and stored
   # nothing is not a backup.
   def confirm_uploaded(ssh, vendor, filename)
-    res = ssh.execute_with_status(s3_head_command(vendor, filename))
+    res = storage(ssh, vendor).run("s3", "ls", object_url(filename))
     return fail_upload("uploaded object not found in bucket: #{filename}") unless res[:success]
 
     size = res[:output].to_s.split(/\s+/).find { |t| t.match?(/\A\d+\z/) }.to_i
@@ -400,24 +431,10 @@ class DatabaseBackup
     true
   end
 
-  def s3_head_command(vendor, filename)
-    cred = backup.credential
-    env = credential_env(vendor, cred)
-    cmd = [ "aws", "s3", "ls", esc("s3://#{backup.bucket_name}/#{filename}") ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-    "#{env.join(' ')} #{cmd.join(' ')}"
-  end
-
-  # One uniform `aws s3 cp` for every S3-compatible vendor. The vendor registry
-  # supplies the endpoint + region; the credential supplies the keys. A custom
-  # endpoint is added only when the vendor needs one (AWS S3 uses the default).
-  def s3_upload_command(vendor, local_path, filename)
-    cred = backup.credential
-    env = credential_env(vendor, cred)
-    cmd = [ "aws", "s3", "cp", local_path, esc("s3://#{backup.bucket_name}/#{filename}") ]
-    cmd += [ "--endpoint-url", esc(vendor.endpoint(cred)) ] if vendor.endpoint(cred).present?
-    "#{env.join(' ')} #{cmd.join(' ')}"
-  end
+  # One uniform `aws` for every S3-compatible vendor. The vendor registry supplies the
+  # endpoint + region; the credential supplies the keys.
+  def storage(ssh, vendor) = StorageCommand.new(ssh, vendor, backup.credential)
+  def object_url(filename) = "s3://#{backup.bucket_name}/#{filename}"
 
   def fail_upload(message)
     @error = message

@@ -1,8 +1,15 @@
 require "net/scp"
 require "fileutils"
+require "timeout"
 
 class SshConnection
   TIMEOUT = 10
+  # With a deadline set: how long to wait for the channel to close once the
+  # command has already reported its exit status.
+  DRAIN_GRACE = 2
+  # With a deadline set: the most of it a connect and handshake may use. A stalled
+  # handshake busy-polls inside net-ssh, so it must not get the whole budget.
+  CONNECT_BUDGET = 30
 
   attr_reader :server, :error
 
@@ -84,7 +91,19 @@ class SshConnection
     end
   end
 
-  def execute_with_status(command)
+  # `timeout:` (seconds, nil = wait forever) bounds the connect, handshake and
+  # command (not the policy lookup in connect_address). On expiry it stops WAITING and returns `timed_out: true` with the
+  # output so far — it does not kill the remote command, which may still be
+  # running. Callers inside an HTTP request need this: a layer in front of Rails
+  # cuts a slow response and renders its own error page, which no rescue here
+  # can turn back into a result.
+  #
+  # `input:` is sent to the command's standard input, for what must not be seen in
+  # the server's process list. It is meant for a few lines: net-ssh does not close a
+  # channel that still has something to send, so without a deadline a command that
+  # leaves more than SSH's window (about 2 MB) unread is waited for forever. And a
+  # deadline that passes while input is being sent ends that input where it is.
+  def execute_with_status(command, input: nil, timeout: nil)
     @error = nil
     @output = nil
 
@@ -94,16 +113,18 @@ class SshConnection
     stdout = +""
     stderr = +""
     exit_code = nil
+    timed_out = false
+    deadline = timeout && monotonic_now + timeout
 
-    Net::SSH.start(
-      connect_address,
-      login_user,
-      **ssh_options
-    ) do |ssh|
+    with_session(deadline) do |ssh|
       channel = ssh.open_channel do |ch|
         ch.exec(command) do |ch2, success|
           raise "Could not execute command on remote" unless success
 
+          unless input.nil?
+            ch2.send_data(input)
+            ch2.eof!
+          end
           # utf8 at the point of accumulation — once a binary chunk lands in
           # the buffer the whole buffer is binary, and the error surfaces later.
           ch2.on_data { |_channel, data| stdout << self.class.utf8(data) }
@@ -111,12 +132,42 @@ class SshConnection
           ch2.on_request("exit-status") { |_channel, data| exit_code = data.read_long }
         end
       end
-      channel.wait
-      ssh.loop
+      ssh.loop(0.1) do
+        next false unless channel.active?
+        next true unless deadline && monotonic_now >= deadline
+
+        timed_out = true
+        false
+      end
+      # Session#loop runs one last process(0) after the predicate turns false, and
+      # that pass can deliver the exit status. A command that finished is a result,
+      # not a timeout — misreporting it invites a blind retry of a mutation.
+      timed_out = false if timed_out && (exit_code || !channel.active?)
+
+      if !deadline
+        ssh.loop
+      elsif !timed_out
+        # The result is in; the close is a courtesy. Bound the wait for it.
+        drain_until = monotonic_now + DRAIN_GRACE
+        ssh.loop(0.1) { channel.active? && monotonic_now < drain_until }
+      end
+    end
+
+    @output = stdout.presence || stderr.presence
+
+    if timed_out
+      @error = "Timed out after #{timeout}s"
+      return { success: false, exit_code: nil, timed_out: true, stdout: stdout, stderr: stderr, output: @output }
+    end
+
+    # sshd sends no exit status when the remote shell was killed by a signal. That
+    # is not a success. Callers without a deadline keep the older reading.
+    if deadline && exit_code.nil?
+      @error = "The remote command ended without an exit status (killed?) — it may have partly run"
+      return { success: false, exit_code: nil, stdout: stdout, stderr: stderr, output: @output, error: @error }
     end
 
     exit_code ||= 0
-    @output = stdout.presence || stderr.presence
 
     if exit_code.zero?
       { success: true, exit_code: exit_code, stdout: stdout, stderr: stderr, output: @output }
@@ -271,6 +322,33 @@ class SshConnection
 
   private
 
+  def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  # Without a deadline this is plain Net::SSH.start. With one, two of its waits
+  # have to be bounded from outside:
+  # - the key exchange, which net-ssh polls with no timeout of its own, so a host
+  #   that sends its banner and then stalls would spin here forever;
+  # - the block form's graceful close, which waits on the remote. Only the connect
+  #   is wrapped in Timeout, and the session is always dropped, never awaited.
+  def with_session(deadline, &block)
+    address = connect_address
+    return Net::SSH.start(address, login_user, **ssh_options, &block) unless deadline
+
+    options = ssh_options
+    budget = (deadline - monotonic_now).clamp(0.01, CONNECT_BUDGET)
+    begin
+      ssh = Timeout.timeout(budget) { Net::SSH.start(address, login_user, **options) }
+    rescue Timeout::Error
+      raise Net::SSH::ConnectionTimeout, "no SSH session in time — the command was not started"
+    end
+
+    begin
+      yield ssh
+    ensure
+      ssh.shutdown! unless ssh.closed?
+    end
+  end
+
   # Where Net::SSH actually dials. For an org the operator vetted this is the
   # stored address, exactly as before. For any other org it is gated here, at
   # connect time, on every connection — not at save — so a hostname that
@@ -349,6 +427,6 @@ class SshConnection
 
   def failure_result(message)
     @error = message
-    { success: false, exit_code: 1, stdout: "", stderr: "", output: nil }
+    { success: false, exit_code: 1, stdout: "", stderr: "", output: nil, error: message }
   end
 end

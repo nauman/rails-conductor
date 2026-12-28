@@ -1,0 +1,30 @@
+<% app = @backup.app %>
+<% content_for :title, "Restore #{app.name} · Conductor" %>
+<%= render partial: "shared/page_head", locals: { title: "Bring back #{@run.dispatched_at.strftime("%-d %B, %H:%M UTC")}?",
+      lede: "#{app.name} goes back to the data it had then. Everything saved since is set aside, not deleted." } %>
+<section class="max-w-3xl mx-auto px-4 py-8 space-y-6">
+  <div class="rounded-large border border-border bg-surface p-6 shadow-soft">
+    <ol class="list-decimal space-y-2 pl-5 text-sm text-body">
+      <li>The backup is rebuilt in an empty Postgres on <%= app.server.name %> and checked. The app keeps running.</li>
+      <li>It is copied next to the live database, and the two are switched in one step.</li>
+      <li>The app restarts, and runs any database changes your code has made since.</li>
+    </ol>
+    <p class="mt-4 text-sm text-body">
+      The database in use now is kept, so you can switch back. It takes disk space until you delete it.
+      What visitors save while the restore runs stays in that copy.
+      Waiting background jobs, uploaded files and caches are not part of this.
+    </p>
+  </div>
+
+  <%= form_with url: backup_restores_path(@backup), class: "rounded-large border border-warning/40 bg-surface p-6 shadow-soft space-y-4" do |f| %>
+    <%= f.hidden_field :run_id, value: @run.id %>
+    <div>
+      <%= f.label :confirm_name, "Type #{app.name} to confirm", class: "block text-sm font-medium text-ink" %>
+      <%= f.text_field :confirm_name, required: true, autocomplete: "off", class: "mt-1 block w-full rounded-control border-border-strong text-sm shadow-soft focus:border-primary focus:ring-primary" %>
+    </div>
+    <div class="flex items-center justify-between">
+      <%= link_to "Cancel", backup_path(@backup), class: "text-sm font-medium text-body hover:text-ink" %>
+      <%= f.submit "Restore", class: "inline-flex items-center rounded-control bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-body cursor-pointer" %>
+    </div>
+  <% end %>
+</section>
