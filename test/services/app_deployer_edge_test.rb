@@ -98,6 +98,34 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     assert_empty ssh.commands.grep(/kamal-proxy deploy/)
   end
 
+  # Nobody has looked at this domain yet, and the container its route names is gone when the
+  # containers are listed. Only the route itself says whether that is because its site was
+  # deployed in that moment.
+  {
+    "still names a container that is gone is taken" => [ "15c72f2e2f9e", true ],
+    "moved to a new container meanwhile is left alone" => [ "eeeeeeeeeeee", false ],
+    "cannot be read again is left alone" => [ nil, false ]
+  }.each do |what, (after, taken)|
+    test "a route that #{what}" do
+      @app.update_columns(domain: "other.example.com", route_status: "pending")
+      target, listed = "15c72f2e2f9e", false
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) do |cmd|
+        if cmd.start_with?("docker ps -a --no-trunc --format")
+          target, listed = after, true
+          { success: true, output: "#{"e" * 64} other-new\n", stderr: "" }
+        elsif cmd.include?("kamal-proxy ls")
+          next { success: false, output: "", stderr: "gone" } if listed && target.nil?
+          { success: true, output: "other-web  other.example.com  #{target}:3000  running  yes\n", stderr: "" }
+        else super(cmd)
+        end
+      end
+      assert_equal taken, republish(ssh)
+      assert_equal (taken ? 1 : 0), ssh.commands.grep(/kamal-proxy deploy/).size
+      assert listed
+    end
+  end
+
   # The proxy CLI is `ls`; StrayProxyCleaner uses the same. `list` silently
   # returns nothing, which would fall back to a derived key and create a SECOND
   # service for the host — the intermittent-502 failure this fix exists to avoid.
