@@ -49,18 +49,26 @@ class RemoteRailsRunnerTest < ActiveSupport::TestCase
   # no kamal checkout, so each call came back ok:false with empty output — while the
   # docker path beside it worked — and that silence reached the whole fleet.
   class FakeOps
-    Res = Struct.new(:ok, :output, :error, keyword_init: true) { def ok? = ok }
+    Res = Struct.new(:ok, :output, :error, :timed_out, keyword_init: true) do
+      def ok? = ok
+      def timed_out? = !!timed_out
+    end
 
     def initialize(available) = @available = available
     def available? = @available
     def unavailable_reason = @available ? nil : "no checkout"
-    def exec(_command) = Res.new(ok: true, output: "ran via kamal")
+    def exec(_command, timeout: nil)
+      @timeout = timeout
+      Res.new(ok: true, output: "ran via kamal")
+    end
+
+    attr_reader :timeout
   end
 
   class RecordingSsh
     attr_reader :command
 
-    def execute_with_status(command)
+    def execute_with_status(command, timeout: nil)
       @command = command
       { success: true, output: "ran via docker", exit_code: 0 }
     end
@@ -131,5 +139,47 @@ class RemoteRailsRunnerTest < ActiveSupport::TestCase
       assert_equal "ran via kamal", RemoteRailsRunner.new(app, ssh: ssh).run_task("db:migrate").output
     end
     assert_nil ssh.command
+  end
+
+  class TimedOutSsh
+    attr_reader :timeout
+
+    def execute_with_status(_command, timeout: nil)
+      @timeout = timeout
+      { success: false, output: "partial", exit_code: nil, timed_out: true }
+    end
+  end
+
+  test "run passes its timeout to SSH and reports a timeout as timed_out" do
+    app = App.new(name: "Dock", slug: "dock", deploy_method: "docker")
+    ssh = TimedOutSsh.new
+
+    result = RemoteRailsRunner.new(app, ssh: ssh).run("puts 1", timeout: 90)
+
+    assert_equal 90, ssh.timeout
+    assert result.timed_out?
+    refute result.ok?
+    assert_equal "partial", result.output
+  end
+
+  test "a run without a timeout waits as before, so long-running callers are unchanged" do
+    app = App.new(name: "Dock", slug: "dock", deploy_method: "docker")
+    ssh = TimedOutSsh.new
+
+    RemoteRailsRunner.new(app, ssh: ssh).run("puts 1")
+
+    assert_nil ssh.timeout
+  end
+
+  test "a kamal task honours the deadline too" do
+    app = App.new(name: "MyApp", slug: "myapp", deploy_method: "kamal",
+                  server: Server.new(name: "box", ip_address: "203.0.113.10"))
+    ops = FakeOps.new(true)
+
+    KamalOps.stub(:new, ops) do
+      RemoteRailsRunner.new(app, ssh: RecordingSsh.new).run_task("db:migrate", timeout: 90)
+    end
+
+    assert_equal 90, ops.timeout
   end
 end
