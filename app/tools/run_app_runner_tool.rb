@@ -12,6 +12,11 @@ class RunAppRunnerTool
   # A bare rails/rake task: letters, digits, underscore, colon (namespaces). No
   # shell metacharacters — the task is interpolated straight into the command.
   TASK_RE = /\A[a-z0-9_][a-z0-9_:]*\z/i
+  # How long the runner waits before answering anyway. It must end INSIDE the
+  # proxy's response_timeout (120s, config/deploy.yml), leaving room for the SSH
+  # connect and the reply: past that budget the proxy, not Rails, writes the
+  # response — an HTML 502/504 page in place of this tool's JSON.
+  DEADLINE = 100
 
   def initialize(user:)
     @user = user
@@ -39,13 +44,17 @@ class RunAppRunnerTool
 
     runner = RemoteRailsRunner.new(app)
     kind, ran = task.present? ? [ "task", task ] : [ "ruby", ruby ]
-    res = task.present? ? runner.run_task(task) : runner.run(ruby)
+    res = task.present? ? runner.run_task(task, timeout: DEADLINE) : runner.run(ruby, timeout: DEADLINE)
 
     output = res.output.to_s
-    no_container = res.exit_code == 3 || output.include?("NO_CONTAINER")
+    timed_out = res.timed_out?
+    no_container = !timed_out && (res.exit_code == 3 || output.include?("NO_CONTAINER"))
 
     message =
-      if no_container
+      if timed_out
+        "Conductor stopped waiting after #{DEADLINE}s. The #{kind} was not killed and may still be running " \
+          "in #{app.name}'s container — check its effect before retrying anything that writes."
+      elsif no_container
         "No running container found for #{app.name} — is it deployed and up? (sync_status to check)"
       elsif res.ok?
         "Ran #{kind} in #{app.name}'s container (exit #{res.exit_code})."
@@ -58,9 +67,10 @@ class RunAppRunnerTool
       deploy_method: app.deploy_method,
       kind:          kind,
       ran:           ran.to_s[0, 400],
-      ok:            res.ok? && !no_container,
+      ok:            res.ok? && !no_container && !timed_out,
       exit_code:     res.exit_code,
       no_container:  no_container,
+      timed_out:     timed_out,
       output:        truncate(output),
       message:       message,
       _organization: app.organization || app.server&.organization

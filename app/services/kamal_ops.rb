@@ -21,7 +21,8 @@ require "tmpdir"
 # to KamalDeployer's explicit transaction boundary.
 class KamalOps
   include RepoCheckout
-  Result = Struct.new(:ok, :output, :via, :error, keyword_init: true) do
+  Result = Struct.new(:ok, :output, :via, :error, :timed_out, keyword_init: true) do
+    def timed_out? = !!timed_out
     def ok? = ok
   end
 
@@ -94,8 +95,8 @@ class KamalOps
 
   # A command in the live release, through kamal rather than a hand-built
   # `docker exec` against a container name we guessed.
-  def exec(command)
-    run(gateway.exec_live(command))
+  def exec(command, timeout: nil)
+    run(gateway.exec_live(command), timeout:)
   end
 
   # The interactive form is exposed for callers that can attach a TTY. Keeping
@@ -111,16 +112,20 @@ class KamalOps
 
   private
 
-  def run(verb)
+  def run(verb, timeout: nil)
     return unavailable unless available?
 
     ssh_home, key_file = prepare_ssh_home
     write_secrets_file
-    result = @shell.run("bash", "-lc", "#{kamal_bin} #{verb}",
-                        chdir: app_dir, env: ops_env(key_file, ssh_home))
+    shell_opts = { chdir: app_dir, env: ops_env(key_file, ssh_home) }
+    shell_opts[:timeout] = timeout if timeout
+    result = @shell.run("bash", "-lc", "#{kamal_bin} #{verb}", **shell_opts)
+    timed_out = result.timed_out?
 
-    Result.new(ok: result.success?, output: result.output.to_s, via: "kamal",
-               error: result.success? ? nil : "kamal #{verb} failed (exit #{result.exit_code})")
+    Result.new(ok: result.success?, output: result.output.to_s, via: "kamal", timed_out: timed_out,
+               error: if timed_out then "kamal #{verb} timed out after #{timeout}s"
+                      elsif !result.success? then "kamal #{verb} failed (exit #{result.exit_code})"
+                      end)
   ensure
     # Never leave a private key or SSH config on disk after an ops read.
     FileUtils.remove_entry(ssh_home) if ssh_home && Dir.exist?(ssh_home)
