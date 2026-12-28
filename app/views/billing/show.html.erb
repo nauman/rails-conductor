@@ -1,0 +1,52 @@
+<% content_for :title, "Billing · Conductor" %>
+<%= render partial: "shared/page_head", locals: { title: "Billing", lede: "#{current_organization.name}: #{billing_summary(@standing)}." } %>
+<section class="mx-auto max-w-5xl space-y-6 px-4 py-8">
+  <% servers = current_organization.servers.count %>
+  <% people = current_organization.memberships.count %>
+  <div class="flex flex-wrap items-start justify-between gap-4 rounded-large border border-border bg-surface px-6 py-5 shadow-soft">
+    <div class="space-y-1 text-sm text-body">
+      <p><%= servers %> of <%= @standing.server_limit || "unlimited" %> servers, <%= people %> of <%= @standing.people_limit || "unlimited" %> people</p>
+      <% if @subscription&.live? %>
+        <p>
+          <%= @subscription.price %>.
+          <% if @subscription.cancel_at %>
+            Cancelled: it works until <%= billing_date(@subscription.cancel_at) %> and is not charged again.
+          <% elsif @subscription.paid? && @subscription.current_period_end %>
+            Next payment on <%= billing_date(@subscription.current_period_end) %>.
+          <% end %>
+        </p>
+      <% elsif @standing.trial? %>
+        <p>You are not charged when the trial ends. Choose a plan to go on after it.</p>
+      <% elsif @standing.locked? %>
+        <p>Deploys and new servers and apps are paused. Your apps keep running.
+          <%= @standing.backups_stopped? ? "Scheduled backups have stopped." : "Scheduled backups go on until #{billing_date(@standing.backups_end_at)}." %>
+          You can still restore a backup and read logs.</p>
+      <% end %>
+    </div>
+    <% if @owner && current_organization.stripe_customer_id.present? && (@subscription || !@standing.trial?) %>
+      <%= rui_button_to(@standing.grace? ? "Update the card" : "Card, invoices and cancelling", manage_billing_path, variant: :outline, data: { turbo: false }) %>
+    <% end %>
+  </div>
+
+  <% unless @standing.complimentary? %>
+    <div class="flex justify-center"><%= render "billing/interval", interval: @interval %></div>
+    <% changing = @subscription&.live? %>
+    <%= render "billing/plans", interval: @interval, action: lambda { |plan|
+          current = changing && @subscription.plan == plan.key && @subscription.interval == @interval
+          if current
+            tag.p("Your plan", class: "text-sm font-medium text-primary")
+          elsif !@owner
+            tag.p("An owner can choose this.", class: "text-sm text-muted")
+          elsif !plan.covers_servers?(servers)
+            tag.p("You have #{servers} servers.", class: "text-sm text-muted")
+          else
+            rui_button_to(changing ? "Change to #{plan.name}" : "Choose #{plan.name}", changing ? change_billing_path(plan: plan.key, interval: @interval) : subscribe_billing_path(plan: plan.key, interval: @interval),
+                          color: :primary, data: { turbo: false })
+          end
+        } %>
+    <p class="text-center text-sm text-muted">
+      Prices in <%= Plan.currency.upcase %>. Tax may be added at checkout. You are charged from the day you choose a plan, and pay on Stripe's page. Conductor never sees the card number.
+      A larger plan starts at once and you pay the difference. A smaller one starts when the time you paid for ends.
+    </p>
+  <% end %>
+</section>

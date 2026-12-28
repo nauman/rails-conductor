@@ -27,7 +27,10 @@ class BackupConfigTool
     if input["credential_id"].present?
       cred = app.organization&.credentials&.find_by(id: input["credential_id"])
       return Result.fail("Credential #{input['credential_id']} is not in #{app.name}'s organization") unless cred
-      return Result.fail("Credential #{cred.name.inspect} has no S3 access key and secret; it cannot upload a backup") unless storage_keys?(cred)
+      return Result.fail("Credential #{cred.name.inspect} has no S3 access key and secret; it cannot upload a backup") unless cred.storage_keys?
+      if cred.object_storage? && !cred.verified?
+        return Result.fail("Storage connection #{cred.name.inspect} has not passed its test yet; test it under Credentials first")
+      end
       mismatch = backups.find { |b| !fits?(cred, b.provider) }
       if mismatch
         return Result.fail("Credential #{cred.name.inspect} (#{cred.provider}) cannot upload to backup #{mismatch.id}'s " \
@@ -59,13 +62,14 @@ class BackupConfigTool
 
   private
 
-  def storage_keys?(cred) = cred.api_key.present? && cred.api_secret.present?
-
   # A credential fits a destination when it carries what the vendor's endpoint
   # needs, such as R2's account id. The credential's KIND is not checked: R2 keys
   # are S3 keys, and this fleet stores them as `aws` credentials. An AWS key with
   # no account id still cannot be pointed at R2.
+  # A storage connection brings its own vendor and bucket, and the backup follows it.
   def fits?(cred, provider)
+    return true if cred.object_storage?
+
     vendor = BackupVendors[provider]
     return true unless vendor
     vendor.fields.all? { |field| field == :region || cred.public_send(field).present? }
@@ -93,11 +97,8 @@ class BackupConfigTool
   # The organization's credentials a backup could upload with, so a repoint can
   # name one without guessing.
   def storage_choices(app)
-    return [] unless app.organization
-
-    app.organization.credentials.where(provider: BackupDefaults::PROVIDER_BY_CREDENTIAL.keys, active: true)
-       .order(:id).select { |c| storage_keys?(c) }
-       .map { |c| { id: c.id, name: c.name, provider: c.provider, verified: c.verified_at.present?,
-                    has_account_id: c.account_id.present? } }
+    BackupDefaults.storage_credentials(app.organization)
+                  .map { |c| { id: c.id, name: c.name, provider: c.backup_provider, bucket: c.bucket_name,
+                               verified: c.verified?, has_account_id: c.account_id.present? } }
   end
 end

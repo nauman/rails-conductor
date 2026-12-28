@@ -53,6 +53,7 @@ class DockerRollback
     return false unless domain_allowed?
 
     @previous_edge_upstream = current_edge_upstream
+    @edge_move = EdgeMove.new(app, ssh: @ssh, allowed: @allowed_route).look if edge_follows?
     return false unless swap_to(version)
 
     unless republish_edge(version)
@@ -181,6 +182,8 @@ class DockerRollback
     (parts + [ deploy_env_flags, esc(ref(version)) ]).join(" ")
   end
 
+  def edge_follows? = app.domain.present? && !app.server.edge_type.in?([ nil, "", "none" ])
+
   # A rollback replaces the container, so ANY edge that points at the old one
   # must follow — kamal-proxy by container id, Caddy by host:port. Skipping the
   # Caddy case left the edge on the container we just removed.
@@ -190,20 +193,12 @@ class DockerRollback
 
     # Without a domain too: one that is saved later is routed to the container on record.
     app.update!(container_id: container)
-    return true if app.domain.blank?
-    return true if app.server.edge_type.blank? || app.server.edge_type == "none"
+    return true unless edge_follows?
 
-    if app.server.edge_type == "kamal_proxy"
-      Edge.for(app.server, ssh: @ssh).publish(domain: app.domain, upstream: "#{container}:#{app.runtime_port}",
-                                              health_check_path: app.health_check_path) do |route|
-        # What was allowed before the container went still is: gone, it is nobody's any more.
-        route == @allowed_route || DomainRoute.may_take?(app, route, ssh: @ssh)
-      end
-    else
-      # The rolled-back container binds the app's own port again, so Caddy points
-      # back at the stable loopback address.
-      Edge.for(app.server).publish(domain: app.domain, upstream: "127.0.0.1:#{app.published_port}")
-    end
+    # On Caddy the rolled-back container binds the app's own port again, so every
+    # hostname goes back to that stable loopback address.
+    upstream = app.server.edge_type == "kamal_proxy" ? "#{container}:#{app.runtime_port}" : "127.0.0.1:#{app.published_port}"
+    @edge_move.to(upstream)
     true
   rescue StandardError => e
     fail_with("Edge republish failed after rollback: #{e.message}")

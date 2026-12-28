@@ -1,6 +1,6 @@
 # Per-organization limits for `new` tenants (plan 02 § 5.3, adopted as the
-# "Delegated defaults (2026-11-21)"). Trusted orgs get the plan limit, which is
-# unlimited until billing exists (plan 01).
+# "Delegated defaults (2026-11-21)"), and the limits of the plan an organization pays for
+# (Billing::Standing). Without billing, trusted orgs have no limits.
 #
 # Counters live in Rails.cache (Solid Cache in production). A cache that cannot
 # count (the null store) allows the call: these are abuse brakes on top of the
@@ -31,15 +31,54 @@ module TenantLimits
     limits_for(organization)&.fetch(key)
   end
 
-  def server_limit_reached?(organization)
-    cap = limit(organization, :servers)
-    cap && organization.servers.count >= cap
+  # Why this organization may not add a server, or nil. Paying lifts the new-account limit:
+  # each server still has to prove it is theirs.
+  def server_refusal(organization)
+    standing = Billing.standing(organization)
+    return standing.refusal if standing.locked?
+
+    one_at_a_time(organization)
+    count = Organization.uncached { organization.servers.count }
+    if standing.active? || standing.complimentary? || standing.grace?
+      return over_plan(standing.plan, "#{standing.plan.servers} servers") unless standing.plan.covers_servers?(count + 1)
+    elsif (cap = [ limit(organization, :servers), standing.server_limit ].compact.min) && count >= cap
+      return standing.trial? ? over_plan(standing.plan, "#{cap} servers", trial: true) : "New organizations can register up to #{cap} servers"
+    end
+
+    nil
   end
 
-  def invitation_limit_reached?(organization)
+  # Why this organization may not invite somebody, or nil.
+  def invitation_refusal(organization)
+    standing = Billing.standing(organization)
+    return standing.refusal if standing.locked?
+
+    one_at_a_time(organization)
     cap = limit(organization, :invitations)
-    cap && organization.invitations.count >= cap
+    return "New organizations can send up to #{cap} invitations" if cap && organization.invitations.count >= cap
+
+    return if standing.exempt? || standing.plan.covers_people?(people(organization) + 1)
+
+    over_plan(standing.plan, "#{standing.plan.people} people, open invitations included", trial: standing.trial?)
   end
+
+  # Invitations first: somebody who accepts one in between is then counted twice, not missed.
+  def people(organization) = Organization.uncached { organization.invitations.pending.count + organization.memberships.count }
+
+  # The count and what is added to it belong together. This runs inside the transaction of
+  # the save it is asked for, so the next one counts when this one is in.
+  def one_at_a_time(organization)
+    return if organization.new_record? || (limits_for(organization).nil? && Billing.standing(organization).exempt?)
+
+    Organization.where(id: organization.id).lock("FOR NO KEY UPDATE").pick(:id)
+  end
+
+  def over_plan(plan, covers, trial: false)
+    "#{trial ? 'The trial' : "The #{plan.name} plan"} covers #{covers}. Choose a larger plan on the Billing page."
+  end
+
+  # Why this organization may not make a new app, or nil.
+  def app_refusal(organization) = Billing.standing(organization).refusal
 
   # Why this app may not start a deploy right now, or nil. Checked before the
   # preflight and NOT overridable with force.
@@ -48,6 +87,9 @@ module TenantLimits
     return nil if org.nil?
     return "#{org.name} is suspended" if org.suspended?
     return app.control_plane_refusal if app.kamal? && app.control_plane_refusal
+
+    unpaid = Billing.standing(org).refusal
+    return unpaid if unpaid
 
     if org.untrusted_network_origin? && app.server && !app.server.ownership_verified?
       return "#{app.server.name} has not proved ownership — finish the server verification step first"

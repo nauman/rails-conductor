@@ -141,6 +141,18 @@ class CredentialTest < ActiveSupport::TestCase
     assert_equal [], @cf.zones_list, "cached zones describe the old token's account"
   end
 
+  test "a proof that was given after a credential was loaded does not pass to its new values" do
+    c = @org.credentials.create!(name: "r2", provider: "object_storage", storage_vendor: "wasabi", api_key: "AK", api_secret: "SK", region: "eu-west-2", bucket_name: "acme")
+    early = Credential.find(c.id)
+    c.update!(verified_at: Time.current)
+    early.update!(region: "eu-west-1")
+    refute c.reload.verified?
+
+    c.update!(verified_at: Time.current)
+    early.verify_storage!(check: -> { StorageCheck::Result.new(ok: false, message: "no") })
+    refute c.reload.verified?, "the last test counts"
+  end
+
   test "an unrelated edit keeps the verification" do
     @cf.update!(verified_at: Time.current, zones: [ { "id" => "z1", "name" => "example.com" } ].to_json)
     @cf.update!(name: "Renamed")

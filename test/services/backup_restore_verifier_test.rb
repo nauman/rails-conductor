@@ -17,7 +17,8 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
       @commands = []
     end
 
-    def execute_with_status(cmd)
+    def execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       key = @responses.keys.select { |k| cmd.include?(k.to_s) }.max_by { |k| k.to_s.length }
       value = key ? @responses[key] : ""
@@ -127,14 +128,14 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     _, ssh = verify(healthy_responses)
     joined = ssh.commands.join("\n")
 
-    assert_match(/docker rm -f conductor-verify-/, joined)
+    assert_match(/docker rm -f -v conductor-verify-/, joined)
     assert_match(%r{rm -f /tmp/conductor-verify-}, joined)
   end
 
   test "cleanup still runs when the restore fails" do
     _, ssh = verify(healthy_responses.merge("gunzip" => :fail))
 
-    assert_match(/docker rm -f conductor-verify-/, ssh.commands.join("\n"),
+    assert_match(/docker rm -f -v conductor-verify-/, ssh.commands.join("\n"),
                  "a failed verification must not leak a container onto the box")
   end
 
@@ -142,7 +143,8 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     _, ssh = verify(healthy_responses)
     cp = ssh.commands.find { |c| c.include?("aws s3 cp") }
 
-    assert_match "AWS_ACCESS_KEY_ID=AK", cp
+    assert_no_match(/AK/, cp)
+    assert_match(/\AAK\n/, ssh.instance_variable_get(:@inputs).sole)
     assert_match "s3://mybucket/mybucket_20260803_030000.sql.gz", cp
     assert_match "acct1.r2.cloudflarestorage.com", cp
   end
@@ -262,7 +264,7 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
   end
 
   # What the count that leaves out a cache's or queue's own tables is known by.
-  def of_an_app = Shellwords.escape(BackupRestoreVerifier::NO_DATA)
+  def of_an_app = Shellwords.escape(ScratchRestore::NO_DATA)
 
   # An app about work may well call its database that.
   test "a dump from before that whose only database is called like a queue counts what is in it" do

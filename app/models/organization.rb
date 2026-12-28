@@ -2,10 +2,12 @@ class Organization < ApplicationRecord
   has_many :memberships, dependent: :destroy
   has_many :users, through: :memberships
   has_many :invitations, dependent: :destroy
+  has_one :subscription, dependent: :destroy
 
   has_many :servers, dependent: :nullify
   has_many :apps, dependent: :nullify
   has_many :database_clusters, dependent: :destroy
+  has_many :backup_restores, dependent: :delete_all
   has_many :databases, dependent: :destroy
   has_many :cron_jobs, dependent: :destroy
   has_many :credentials, dependent: :nullify
@@ -244,6 +246,10 @@ class Organization < ApplicationRecord
   def treat_as_team!(by:)
     with_lock do
       raise SourceChangeRefused, "#{name} is not a customer organization." unless customer?
+      # Nobody would look at its subscription any more, and Stripe would go on charging.
+      if subscription&.live? && subscription.cancel_at.nil?
+        raise SourceChangeRefused, "#{name} pays for a subscription. Cancel it in Stripe first."
+      end
 
       change_source!(nil, reason: "marked as the operator's team", by: by)
     end

@@ -1,0 +1,4 @@
+<%= render layout: "billing_mailer/message", locals: { button: "Choose a plan" } do %>
+  <p>Scheduled backups for <strong><%= @organization.name %></strong> stop on <strong><%= day(@date) %></strong>, because it has no active plan.</p>
+  <p>The backups already in your bucket stay there.</p>
+<% end %>

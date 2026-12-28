@@ -15,6 +15,7 @@ class Database < ApplicationRecord
   belongs_to :organization
   belongs_to :database_cluster
   belongs_to :app, optional: true
+  has_many :backup_restores, dependent: :delete_all
 
   encrypts :password
 

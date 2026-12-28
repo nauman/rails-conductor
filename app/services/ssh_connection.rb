@@ -97,7 +97,13 @@ class SshConnection
   # running. Callers inside an HTTP request need this: a layer in front of Rails
   # cuts a slow response and renders its own error page, which no rescue here
   # can turn back into a result.
-  def execute_with_status(command, timeout: nil)
+  #
+  # `input:` is sent to the command's standard input, for what must not be seen in
+  # the server's process list. It is meant for a few lines: net-ssh does not close a
+  # channel that still has something to send, so without a deadline a command that
+  # leaves more than SSH's window (about 2 MB) unread is waited for forever. And a
+  # deadline that passes while input is being sent ends that input where it is.
+  def execute_with_status(command, input: nil, timeout: nil)
     @error = nil
     @output = nil
 
@@ -115,6 +121,10 @@ class SshConnection
         ch.exec(command) do |ch2, success|
           raise "Could not execute command on remote" unless success
 
+          unless input.nil?
+            ch2.send_data(input)
+            ch2.eof!
+          end
           # utf8 at the point of accumulation — once a binary chunk lands in
           # the buffer the whole buffer is binary, and the error surfaces later.
           ch2.on_data { |_channel, data| stdout << self.class.utf8(data) }

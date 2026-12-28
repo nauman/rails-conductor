@@ -3,8 +3,8 @@ require "shellwords"
 # Replicates a Postgres database from a source server to a target server by
 # staging through S3-compatible object storage (R2 by default) — the same path
 # Conductor already uses for backups. On the SOURCE: `pg_dump | gzip` → upload.
-# On the TARGET: download → `gunzip | psql`. Mirrors DatabaseBackup /
-# DatabaseRestore command-building, reusing the BackupVendors registry for the
+# On the TARGET: download → `gunzip | psql`. Mirrors DatabaseBackup's
+# command-building, reusing the BackupVendors registry for the
 # endpoint/region. Used by the app-transfer pipeline (spec 26, Part 3) to move a
 # database's data as part of a cold cut-over.
 #
@@ -61,15 +61,13 @@ class DatabaseReplicator
   def dump_and_upload!
     tmp = remote_tmp
     run_on(source_ssh, "#{pg_dump_cmd(@source_url)} | gzip > #{tmp}", "dump source database")
-    run_on(source_ssh, "#{aws_env} aws s3 cp #{tmp} s3://#{@bucket}/#{@object_key}#{endpoint_flag}",
-           "upload dump to #{@provider}")
+    copy_on(source_ssh, tmp, object_url, "upload dump to #{@provider}")
     source_ssh.execute_with_status("rm -f #{tmp}")
   end
 
   def download_and_restore!
     tmp = remote_tmp
-    run_on(target_ssh, "#{aws_env} aws s3 cp s3://#{@bucket}/#{@object_key} #{tmp}#{endpoint_flag}",
-           "download dump on target")
+    copy_on(target_ssh, object_url, tmp, "download dump on target")
     run_on(target_ssh, "gunzip -c #{tmp} | #{psql_cmd(@target_url)}", "restore into target database")
     target_ssh.execute_with_status("rm -f #{tmp}")
   end
@@ -97,27 +95,27 @@ class DatabaseReplicator
 
   def run_on(ssh, command, label)
     append_log("→ #{label}")
-    result = ssh.execute_with_status(command)
+    check(ssh, ssh.execute_with_status(command), label)
+  end
+
+  def copy_on(ssh, from, to, label)
+    append_log("→ #{label}")
+    check(ssh, StorageCommand.new(ssh, vendor, @credential).run("s3", "cp", from, to, private_files: true), label)
+  end
+
+  def check(ssh, result, label)
     return if result[:success]
 
     raise Error, "#{label} failed: #{ssh.error.presence || result[:stderr].presence || 'command failed'}"
   end
 
   def vendor = BackupVendors[@provider]
-
-  def aws_env
-    "AWS_ACCESS_KEY_ID=#{@credential.api_key} AWS_SECRET_ACCESS_KEY=#{@credential.api_secret} " \
-      "AWS_DEFAULT_REGION=#{vendor.region(@credential)}"
-  end
-
-  def endpoint_flag
-    ep = vendor.endpoint(@credential)
-    ep.present? ? " --endpoint-url #{ep}" : ""
-  end
+  def object_url = "s3://#{@bucket}/#{@object_key}"
 
   def source_ssh = @source_ssh ||= SshConnection.new(@source_server)
   def target_ssh = @target_ssh ||= SshConnection.new(@target_server)
-  def remote_tmp = "/tmp/conductor-repl-#{@object_key.to_s.tr('/', '_')}.sql.gz"
+  # Only what a file name needs: this one goes into redirections.
+  def remote_tmp = "/tmp/conductor-repl-#{@object_key.to_s.gsub(/[^A-Za-z0-9_.-]/, '_')}.sql.gz"
   def esc(value) = Shellwords.escape(value.to_s)
   def append_log(line) = (@log << "#{line}\n")
 end

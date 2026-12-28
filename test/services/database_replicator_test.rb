@@ -7,14 +7,15 @@ class DatabaseReplicatorTest < ActiveSupport::TestCase
   class FakeSsh
     attr_reader :commands
     def initialize(fail_on: nil) = (@commands = []; @fail_on = fail_on)
-    def execute_with_status(cmd)
+    def execute_with_status(cmd, input: nil)
+      @inputs = [ *@inputs, input ].compact
       @commands << cmd
       { success: @fail_on.nil? || !cmd.include?(@fail_on), stderr: "err" }
     end
     def error = nil
   end
 
-  Cred = Struct.new(:api_key, :api_secret, :account_id, :region, keyword_init: true)
+  Cred = Struct.new(:api_key, :api_secret, :account_id, :region, :jurisdiction, keyword_init: true)
 
   def cred = Cred.new(api_key: "AK", api_secret: "SK", account_id: "acc123", region: "auto")
 
@@ -37,7 +38,8 @@ class DatabaseReplicatorTest < ActiveSupport::TestCase
     upload = src.commands.find { |c| c.include?("aws s3 cp") }
     assert_includes upload, "s3://conductor-transfers/transfers/app/1.sql.gz"
     assert_includes upload, "--endpoint-url https://acc123.r2.cloudflarestorage.com"
-    assert_includes upload, "AWS_ACCESS_KEY_ID=AK"
+    assert_no_match(/AK|SK/, src.commands.join)
+    assert_equal [ "AK\nSK\n" ], src.instance_variable_get(:@inputs)
 
     # Target: aws s3 cp down, then gunzip | psql into the target DB.
     download = dst.commands.find { |c| c.include?("aws s3 cp s3://") }

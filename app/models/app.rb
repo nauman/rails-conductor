@@ -23,6 +23,7 @@ class App < ApplicationRecord
 
   belongs_to :organization, optional: true
   belongs_to :server, optional: true
+  has_many :backup_restores, dependent: :delete_all
   has_many :backups, dependent: :nullify
   # Runtime env: what the app's containers are given. Scoped, so every reader
   # that walks `env_variables` — config generation, .kamal/secrets, the docker
@@ -421,6 +422,19 @@ class App < ApplicationRecord
   # unused host port.
   def published_port = port.presence
 
+  # The loopback ports that only this app's zero-downtime candidates use. 10-wide,
+  # non-overlapping: `id % 20_000` gave neighbouring ids overlapping ranges.
+  def candidate_ports
+    base = 20_000 + ((id % 4_000) * 10)
+    (base...(base + 10)).to_a
+  end
+
+  # Everywhere on the server's loopback this app may be serving from now.
+  def loopback_upstreams = [ home_upstream, *candidate_ports.map { |port| "127.0.0.1:#{port}" } ].compact
+
+  # The one address of those that nothing else has.
+  def home_upstream = published_port && "127.0.0.1:#{published_port}"
+
   # Where a docker release publishes its port on the host.
   #
   # An app WITH a domain is served through its edge, and the published port is
@@ -589,6 +603,12 @@ class App < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :deploy_method, inclusion: { in: DEPLOY_METHODS }
   validates :app_type, inclusion: { in: AppType::KEYS }
+  validate :organization_may_add_apps, on: :create
+  def organization_may_add_apps
+    refusal = organization && TenantLimits.app_refusal(organization)
+    errors.add(:base, refusal) if refusal
+  end
+
   validate :native_is_for_rails, if: -> { app_type_changed? || deploy_method_changed? }
   # A self-managed app is Conductor's own release, reconciled as such.
   validate :self_managed_is_for_the_operator, if: -> { self_managed_changed? && self_managed? }
@@ -644,16 +664,16 @@ class App < ApplicationRecord
   # Stricter than dockerfile_path on purpose. This value is both joined onto the
   # workspace path AND used as a shell `cd` target, so a `..` segment would walk
   # the deploy out of the checkout and run Kamal against whatever it landed in.
-  # A dot is fine inside a segment (`alfaaz-rails.v2`); a segment that IS `.` or
+  # A dot is fine inside a segment (`apps/web.v2`); a segment that IS `.` or
   # `..` is refused.
   validates :app_root, format: {
               with: %r{\A[\w\-.]+(?:/[\w\-.]+)*\z},
-              message: "must be a relative path such as alfaaz-rails, with no leading or trailing slash"
+              message: "must be a relative path such as apps/web, with no leading or trailing slash"
             }, allow_blank: true
   validate :app_root_is_not_traversal
 
-  # Trim whitespace and strip surrounding slashes before validating, so "/alfaaz-rails/"
-  # and "alfaaz-rails" are the same stored value rather than one valid and one not.
+  # Trim whitespace and strip surrounding slashes before validating, so "/apps/web/"
+  # and "apps/web" are the same stored value rather than one valid and one not.
   normalizes :app_root, with: ->(value) { value.to_s.strip.gsub(%r{\A/+|/+\z}, "").presence }
   # What people paste is often a whole address.
   normalizes :domain, with: ->(value) { value.to_s.strip.downcase.sub(%r{\A[a-z]+://}, "").sub(%r{[/?#].*\z}, "").sub(/:(80|443)\z/, "").delete_suffix(".").presence }
