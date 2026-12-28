@@ -49,9 +49,10 @@ class AppDeployer
 
     steps.each do |step|
       log "Running: #{step.to_s.humanize}"
-      unless send(step)
-        return fail_with("Step failed: #{step}")
-      end
+      next if send(step)
+
+      # A step that said why has already failed the deploy with that reason.
+      return @error ? false : fail_with("Step failed: #{step}")
     end
 
     # Record the EXACT tag that shipped. Deployment.rollbackable requires it, so
@@ -145,8 +146,18 @@ class AppDeployer
     app.app_dir
   end
 
+  # Docker, usable by the user Conductor logs in as, and the network the app's
+  # container joins. PrepareServer sets all of it up; this is the last look before
+  # a build that would otherwise fail minutes later with Docker's own words.
   def ensure_docker
-    run("which docker || (curl -fsSL https://get.docker.com | sh)")
+    ready = run("command -v docker >/dev/null || (curl -fsSL https://get.docker.com | sh)") && run("docker info >/dev/null")
+    unless ready
+      fail_with("#{app.server.ssh_user_or_default} cannot use Docker on #{app.server.name}. Open the server's page and use Prepare this server.")
+      return false
+    end
+    return true unless app.deploy_network == PrepareServer::NETWORK
+
+    run("docker network inspect #{PrepareServer::NETWORK} >/dev/null 2>&1 || docker network create #{PrepareServer::NETWORK}")
   end
 
   # Private repositories use the app's existing read-only deploy key. Materialize
@@ -257,9 +268,14 @@ class AppDeployer
     record_target_build
     deployment.mark_deploying!
 
-    dockerfile = app.dockerfile_path || "Dockerfile"
+    dockerfile = app.dockerfile_path.presence || "Dockerfile"
     tags = [ "-t #{esc(image_ref(release_tag))}" ]
     tags << "-t #{esc("#{app.image_name}:latest")}"
+    # As Docker reads the path: "gone/../Dockerfile" is one, whether "gone" exists or not.
+    unless run("cd #{esc(app_dir)} && test -f #{esc(Pathname.new(dockerfile).cleanpath)}")
+      return fail_step("There is no #{dockerfile} in the repository. Conductor builds a docker app from its Dockerfile: " \
+                       "add one, or set the app's Dockerfile path.")
+    end
     run("cd #{esc(app_dir)} && docker build #{tags.join(' ')} -f #{esc(dockerfile)} .")
   end
 
@@ -384,9 +400,9 @@ class AppDeployer
 
     if created
       # Get container ID
-      run("docker ps -q -f name=#{app.container_name}")
-      if ssh.output.present?
-        app.update!(container_id: ssh.output.strip)
+      container = container_id_of(app.container_name)
+      if container.present?
+        app.update!(container_id: container)
         true
       else
         false
@@ -503,7 +519,7 @@ class AppDeployer
   end
 
   def container_id_of(name)
-    run("docker ps -q -f name=#{Shellwords.escape(name)} | head -n1")
+    run(app.running_container_command(name))
     ssh.output.to_s.strip
   end
 
@@ -665,8 +681,7 @@ class AppDeployer
     found = ssh.output.to_s.strip
     return found if found.present?
 
-    run("docker ps -q -f name=#{Shellwords.escape(app.container_name)} | head -n1")
-    ssh.output.to_s.strip
+    container_id_of(app.container_name)
   end
 
   # NEVER REMOVE THE CONTAINER THAT IS SERVING. On a retry, start_candidate adopts a
@@ -763,7 +778,7 @@ class AppDeployer
       # traces back to a schema. We cannot tell which from here — probing the image
       # is what failed open twice — so it says what actually goes wrong and lets a
       # human settle it.
-      log app.migration_gate_off_warning
+      log app.migration_gate_off_warning if app.rails?
       return true
     end
 
@@ -944,19 +959,12 @@ class AppDeployer
     end
   end
 
+  # How long a route change that is already running is waited for. One takes a minute or
+  # so. A cutover that gives up here has moved nothing yet.
+  EDGE_WAIT = 120
+
   def publish_edge(upstream, incumbent_upstream: nil)
-    # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
-    # talks to its Admin API. Only pass what the chosen edge accepts.
-    edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
-    domains = [ app.domain ]
-    if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
-      domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
-    end
-    domains.compact_blank.uniq.each do |domain|
-      log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
-      result = edge.publish(domain: domain, upstream: upstream)
-      log "Edge published (#{result[:service] || result[:route_id]})"
-    end
+    EdgeLock.hold(app, wait: EDGE_WAIT) { move_edge(upstream, incumbent_upstream) }
     true
   # Any edge failure, not just the two typed ones — reaching the outer rescue
   # would skip compensation and strand both the candidate and a database row
@@ -964,6 +972,36 @@ class AppDeployer
   rescue StandardError => e
     compensate_failed_cutover
     fail_step("edge republish failed: #{e.message}")
+  end
+
+  def move_edge(upstream, incumbent_upstream)
+    app.reread_domain
+    # Taken away while this was building. The job that was started by that removes its route.
+    return note("The app has no domain any more, so no route was made") if app.domain.blank? && proxy_targets_container?
+
+    # Adapters take different collaborators: kamal-proxy runs over SSH, Caddy
+    # talks to its Admin API. Only pass what the chosen edge accepts.
+    edge = proxy_targets_container? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server)
+    # Only kamal-proxy checks a target before it uses it.
+    checks = proxy_targets_container? ? { health_check_path: app.health_check_path } : {}
+    domains = [ app.domain ]
+    if incumbent_upstream && edge.respond_to?(:managed_domains_for_upstream)
+      domains.concat(edge.managed_domains_for_upstream(incumbent_upstream))
+    end
+    domains.compact_blank.uniq.each do |domain|
+      log "Republishing #{domain} (#{app.server.edge_type}) -> #{upstream}"
+      result = edge.publish(domain: domain, upstream: upstream, **checks) { |route| DomainRoute.may_take?(app, route, ssh: ssh) }
+      note "Edge published (#{result[:service] || result[:route_id]})"
+    end
+    DomainRoute.deployed!(app)
+  end
+
+  # Said after traffic has moved, when an error would undo the cutover and remove the
+  # container that is serving.
+  def note(message)
+    log message
+  rescue StandardError => e
+    Rails.logger.warn("[Deploy:#{app.slug}] could not log #{message.inspect}: #{e.class}: #{e.message}")
   end
 
   # Undo what a half-finished cutover changed. The old container is still serving

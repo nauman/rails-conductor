@@ -214,4 +214,74 @@ class BackupRestoreVerifierTest < ActiveSupport::TestCase
     assert ssh.commands.any? { |c| c.include?("rm -f") },
            "the dump is ours by construction and must never be left behind"
   end
+
+  # An app's own Postgres holds its cache and queue too. Those coming back proves
+  # nothing about the data people would miss.
+  def give_the_app_its_own_postgres(companions: Database::RAILS_COMPANIONS, made: 1.day.ago)
+    cluster = @org.database_clusters.create!(name: "own", kind: "dedicated", container_name: @app.dedicated_db_container_name,
+                                             server: @server, admin_username: "conductor", admin_password: "x", port: 5432)
+    cluster.databases.create!(organization: @org, app: @app, name: "shop_production", username: "shop",
+                              password: "x", status: "active", companions: companions, created_at: made)
+  end
+
+  test "it counts the app's main database, not one beside it" do
+    give_the_app_its_own_postgres
+    result, ssh = verify(healthy_responses.merge("pg_database" => "shop_production_cache\nshop_production"))
+
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d shop_production ") }
+  end
+
+  test "a dump without the main database fails, whatever else came back" do
+    [ Database::RAILS_COMPANIONS, [] ].each do |companions|
+      @org.database_clusters.destroy_all
+      give_the_app_its_own_postgres(companions: companions)
+      result, = verify(healthy_responses.merge("pg_database" => "something_else", "psql -U postgres -d shop_production -tAc" => :fail))
+
+      assert_equal "failed", result.status
+    end
+  end
+
+  test "a dump from before the app got this database is judged by what it holds" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "earlier"))
+
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d earlier ") }
+  end
+
+  test "a dump from before that with only the cache in it is no backup" do
+    [ [ "shop_production_cache", Database::RAILS_COMPANIONS ], [ "shop_production_cache", [] ],
+      [ "oldshop_production_queue", Database::RAILS_COMPANIONS ] ].each do |held, companions|
+      @org.database_clusters.destroy_all
+      give_the_app_its_own_postgres(made: 1.minute.from_now, companions: companions)
+      result, = verify(healthy_responses.merge("pg_database" => held, of_an_app => "0"))
+
+      assert_equal "failed", result.status, held
+    end
+  end
+
+  # What the count that leaves out a cache's or queue's own tables is known by.
+  def of_an_app = Shellwords.escape(BackupRestoreVerifier::NO_DATA)
+
+  # An app about work may well call its database that.
+  test "a dump from before that whose only database is called like a queue counts what is in it" do
+    give_the_app_its_own_postgres(made: 1.minute.from_now)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "work_queue", of_an_app => "12"))
+    assert_equal [ "verified", 12 ], [ result.status, result.tables ]
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d work_queue ") }
+
+    result, ssh = verify(healthy_responses.merge("pg_database" => "work_queue\nwork"))
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d work ") && cmd.exclude?("solid_") }
+  end
+
+  test "a dump of a Postgres that Conductor did not make for the app is counted by what came back" do
+    give_the_app_its_own_postgres
+    @app.env_variables.create!(key: "DATABASE_URL", value: "postgres://elsewhere/main", secret: true)
+    result, ssh = verify(healthy_responses.merge("pg_database" => "elsewhere"))
+
+    assert_equal "verified", result.status
+    assert ssh.commands.grep(/information_schema/).all? { |cmd| cmd.include?("-d elsewhere ") }
+  end
 end

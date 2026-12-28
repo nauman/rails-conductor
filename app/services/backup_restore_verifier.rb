@@ -112,9 +112,10 @@ class BackupRestoreVerifier
   end
 
   def scratch_image
-    slug = backup.app&.slug
-    if slug.present?
-      out = capture("docker inspect --format '{{.Config.Image}}' #{esc("#{slug}-db")} 2>/dev/null")
+    app = backup.app
+    recorded = app&.dedicated_database(server: @server)&.database_cluster&.container_name
+    [ recorded, ("#{app.slug}-db" if app) ].compact.uniq.each do |container|
+      out = capture("docker inspect --format '{{.Config.Image}}' #{esc(container)} 2>/dev/null")
       return out.strip if out.to_s.strip.present?
     end
     PostgresContainerClient::DEFAULT_IMAGE
@@ -148,14 +149,33 @@ class BackupRestoreVerifier
     return @restored_database if defined?(@restored_database)
 
     sql = "select datname from pg_database " \
-          "where datname not in ('postgres','template0','template1') limit 1"
-    out = capture("docker exec #{esc(token)} psql -U postgres -tAc #{esc(sql)}")
-    @restored_database = out.to_s.strip.presence || "postgres"
+          "where datname not in ('postgres','template0','template1') order by oid"
+    names = capture("docker exec #{esc(token)} psql -U postgres -tAc #{esc(sql)}").to_s.split
+
+    # A dump of the whole server can hold several. The app's own is the one that has to
+    # be there: its cache coming back proves nothing about its data. A dump of one
+    # database names none, and lands in `postgres`. One from before this database was
+    # made is of an earlier one, whose name nobody has to know: it is judged by what it
+    # holds. One that is called like a cache or a queue comes last, and what Rails keeps in
+    # those is not counted (NO_DATA).
+    expected = backup.app&.dedicated_database(server: @server) if backup.app&.derived_database_url(server: @server)
+    if expected && run.created_at < expected.created_at && names.exclude?(expected.name)
+      companions, names = names.partition { |name| name.end_with?(*Database::RAILS_COMPANIONS.map { |suffix| "_#{suffix}" }) }
+      @maybe_companion = names.empty? && companions.any?
+      names += companions
+      expected = nil
+    end
+    @restored_database = (names.any? && expected&.name) || names.first || "postgres"
   end
 
+  # The tables of a Rails cache, queue or cable database, which are nobody's data.
+  NO_DATA = "^(solid_(cache|queue|cable)_.*|schema_migrations|ar_internal_metadata)$".freeze
+
   def count_tables
+    database = restored_database
     sql = "select count(*) from information_schema.tables where table_schema='public'"
-    capture("docker exec #{esc(token)} psql -U postgres -d #{esc(restored_database)} -tAc #{esc(sql)}")
+    sql += " and table_name !~ '#{NO_DATA}'" if @maybe_companion
+    capture("docker exec #{esc(token)} psql -U postgres -d #{esc(database)} -tAc #{esc(sql)}")
       .to_s.strip.to_i
   end
 

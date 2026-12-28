@@ -68,6 +68,86 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/retained releases/i, @deployment.reload.log.to_s)
   end
 
+  test "stops nothing while another change to the app's route will not end" do
+    ssh = FakeSsh.new
+    EdgeLock.stub(:hold, ->(*, **) { raise EdgeLock::Busy, "another change is still running" }) do
+      assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    end
+    assert_empty ssh.commands.grep(/docker (stop|rm|run)/)
+    assert_match(/Nothing was stopped/, @deployment.reload.log.to_s)
+  end
+
+  # The hostname before this one still works, by way of the container that would go.
+  test "stops nothing when the domain is another app's, or the proxy cannot be asked" do
+    @org.apps.create!(name: "Other", server: @server, deploy_method: "docker", container_id: "ffffffffffff")
+    @deployment.update!(status: "failed")
+    { { success: true, output: "blog-web  shop.example.com  ffffffffffff:80  running  yes\n", stderr: "" } => /already used by something else/,
+      { success: false, output: "", stderr: "gone" } => /could not read the current routes/i }.each do |answer, said|
+      deployment = @app.deployments.create!(status: "pending")
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) { |cmd| cmd.include?("kamal-proxy ls") ? answer : super(cmd) }
+      assert_not DockerRollback.new(@app, deployment, ssh: ssh).rollback!("abc1234")
+      assert_empty ssh.commands.grep(/docker (stop|rm|run)/)
+      assert_match said, deployment.reload.log
+      assert_match(/Nothing was stopped/, deployment.log)
+    end
+  end
+
+  # The route still says the container that has just been removed.
+  test "a route that was the app's before its container went is the app's after that" do
+    @app.update_columns(route_status: "pending", container_id: "aaaaaaaaaaaa")
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      next super(cmd) unless cmd.include?("kamal-proxy ls")
+      { success: true, output: "shop-example-com  shop.example.com  aaaaaaaaaaaa:3000  running  yes\n", stderr: "" }
+    end
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234"), @deployment.reload.log
+    assert_match(/--target newcid123:3000/, ssh.commands.grep(/kamal-proxy deploy/).sole)
+  end
+
+  test "the container is on record without a domain too, for one that is saved later" do
+    @app.update!(domain: nil)
+    assert DockerRollback.new(@app, @deployment, ssh: FakeSsh.new).rollback!("abc1234")
+    assert_equal "newcid123", @app.reload.container_id
+  end
+
+  # Docker's name filter takes any part of a name. These answer as Docker does.
+  { "a neighbour whose name begins the same" => [ "/conductor-shop-admin", "abc1234" ],
+    "the old container, which would not go away" => [ "/conductor-shop", "0ldc0de" ] }.each do |what, (name, release)|
+    test "#{what} does not pass for a release that stopped at once" do
+      @app.update_columns(domain: nil, container_id: "livecid777")
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) do |cmd|
+        next super(cmd) unless cmd.start_with?("docker ps -q") && cmd.include?("name=")
+        found = name.match?(cmd[/name=([^\s"]+)/, 1]) && [ nil, release ].include?(cmd[/conductor\.release=(\S+)/, 1])
+        { success: true, output: found ? "0therc0nta1n\n" : "", stderr: "" }
+      end
+      assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+      assert_match(/exited immediately/, @deployment.reload.log)
+      assert_equal "livecid777", @app.reload.container_id
+    end
+  end
+
+  test "a domain saved while the rollback waited for its turn is the one that is routed" do
+    ssh = FakeSsh.new
+    waited = ->(*, **, &work) { App.find(@app.id).update_columns(domain: "new.example.com"); work.call }
+    EdgeLock.stub(:hold, waited) { assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234") }
+    assert_match(/--host new\.example\.com/, ssh.commands.grep(/kamal-proxy deploy/).sole)
+  end
+
+  # The older release may not have the path the app is checked at today.
+  test "an older release that only answers at /up is routed all the same" do
+    @app.update!(health_check_path: "/healthz")
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      next super(cmd) unless cmd.include?("--health-check-path")
+      @commands << cmd
+      { success: false, output: "", stderr: "Error: target failed to become healthy within configured timeout (30s)" }
+    end
+    assert DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    assert_equal 2, ssh.commands.grep(/kamal-proxy deploy/).size
+  end
+
   test "repoints a container-targeting edge at the rolled-back container" do
     ssh = FakeSsh.new
 
@@ -147,6 +227,16 @@ class DockerRollbackTest < ActiveSupport::TestCase
     assert_match(/exited immediately|did not start/i, @deployment.reload.log.to_s)
   end
 
+  test "a server that does not answer after the start is not taken for a release that stopped" do
+    ssh = FakeSsh.new
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      cmd.start_with?("docker ps -q") && cmd.include?("name=") ? { success: false, output: "", stderr: "" } : super(cmd)
+    end
+    assert_not DockerRollback.new(@app, @deployment, ssh: ssh).rollback!("abc1234")
+    assert_match(/did not answer/, @deployment.reload.log)
+    assert_no_match(/exited immediately/, @deployment.log)
+  end
+
   test "a blank version fails rather than booting something arbitrary" do
     assert_not DockerRollback.new(@app, @deployment, ssh: FakeSsh.new).rollback!("")
     assert_equal "failed", @deployment.reload.status
@@ -217,5 +307,4 @@ class DockerRollbackTest < ActiveSupport::TestCase
 
     assert_nothing_raised { r.rollback!("abc1234") }
   end
-
 end

@@ -8,7 +8,7 @@ class AppsController < ApplicationController
   # Generating a deploy key destroys the existing encrypted private key and
   # stores a new one — a credential write, not app config.
   owner_only :credentials, :generate_deploy_key
-  before_action :set_app, only: [ :show, :edit, :update, :destroy, :deploy, :stop, :restart, :logs, :jobs, :env_vars, :sync_status, :provision_database, :generate_deploy_key, :toggle_auto_deploy, :toggle_deploy_hold, :toggle_seed_on_next_deploy, :deploy_config, :toggle_self_describing, :update_runbook, :check_site, :put_behind_cloudflare, :edge ]
+  before_action :set_app, only: [ :show, :edit, :update, :destroy, :deploy, :stop, :restart, :logs, :jobs, :env_vars, :sync_status, :provision_database, :generate_deploy_key, :toggle_auto_deploy, :toggle_deploy_hold, :toggle_seed_on_next_deploy, :deploy_config, :toggle_self_describing, :update_runbook, :check_site, :put_behind_cloudflare, :route_domain, :edge ]
   # Needs @app loaded to compare against the requested repository.
   before_action :require_repository_capability!, only: :update
 
@@ -136,6 +136,14 @@ class AppsController < ApplicationController
     else
       redirect_to @app, alert: "This app has no public domain to check."
     end
+  end
+
+  # Make the domain's route again: after the DNS record or the app was put right.
+  def route_domain
+    return redirect_to @app, alert: "This app's domain is not routed by Conductor." unless DomainRoute.handles?(@app) && @app.domain.present?
+
+    @app.route_domain!
+    redirect_to @app, notice: "Setting up #{@app.domain}…"
   end
 
   # One-shot seed request: the next deploy runs db:seed + records a SeedApplication,
@@ -304,25 +312,18 @@ class AppsController < ApplicationController
     redirect_to @app, alert: "Could not generate deploy key: #{e.message}"
   end
 
-  # Provision a Postgres database for this app on a registered cluster.
+  # Give this app a Postgres database: on the shared cluster of its server if there is
+  # one, else a Postgres of its own there.
   def provision_database
-    cluster = current_organization.database_clusters.find_by(server_id: @app.server_id) ||
-              current_organization.database_clusters.first
-    unless cluster
-      return redirect_to @app, alert: "No database cluster registered. Add one under Databases first."
+    return provision_on(@app.shared_cluster) if @app.shared_cluster
+
+    own = AppPostgres.new(@app)
+    if (refusal = own.refusal)
+      return redirect_to @app, alert: refusal
     end
 
-    # Composed here AND in the MCP tool, which is how the two paths drifted apart.
-    # App owns the convention now; every caller asks it (ADR 0011).
-    # Scoped to the CLUSTER's server, not the app's — an operator can provision on a
-    # box the app does not run on, and asking "what is this app's database called"
-    # without saying where is what the transfer case showed to be ambiguous.
-    cluster.provision_database!(name: @app.database_name(server: cluster.server),
-                                username: @app.database_username(server: cluster.server),
-                                app: @app)
-    redirect_to @app, notice: "Database provisioned for #{@app.name}."
-  rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
-    redirect_to @app, alert: "Could not provision database: #{e.message}"
+    database = own.start!
+    redirect_to @app, notice: database.active? ? "#{@app.name} already has a database." : "Setting up Postgres for #{@app.name}."
   end
 
   def sync_all
@@ -336,13 +337,29 @@ class AppsController < ApplicationController
 
   private
 
+  # Composed here AND in the MCP tool, which is how the two paths drifted apart.
+  # App owns the convention now; every caller asks it (ADR 0011). Scoped to the
+  # CLUSTER's server, not the app's: an operator can provision on a box the app does
+  # not run on, and asking "what is this app's database called" without saying where is
+  # what the transfer case showed to be ambiguous.
+  def provision_on(cluster)
+    database = cluster.provision_database!(name: @app.database_name(server: cluster.server),
+                                           username: @app.database_username(server: cluster.server),
+                                           app: @app, companions: @app.rails? ? Database::RAILS_COMPANIONS : [])
+    set = database.set_urls_on_app!
+    redirect_to @app, notice: "Database provisioned for #{@app.name}." +
+      (set.any? ? " The next deploy gives the app #{set.to_sentence}." : "")
+  rescue PostgresClusterClient::Error, ActiveRecord::RecordInvalid => e
+    redirect_to @app, alert: "Could not provision database: #{e.message}"
+  end
+
   def set_app
     @app = current_organization.apps.find(params[:id])
   end
 
   def app_params
     params.require(:app).permit(
-      :name, :slug, :server_id, :port, :domain, :status,
+      :name, :slug, :app_type, :server_id, :port, :domain, :status,
       :repository_url, :branch, :app_root, :dockerfile_path, :image_name,
       :health_check_path, :ssl_enabled, :deploy_method, :notes, :self_managed,
       :migrates, :migrate_command, :seeds_needed, :build_venue

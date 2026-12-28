@@ -175,6 +175,44 @@ class HardenServerTest < ActiveSupport::TestCase
     ENV.delete("CONDUCTOR_FAIL2BAN_ALLOWLIST")
   end
 
+  test "the operator's own addresses are not written on a customer's server" do
+    ENV["CONDUCTOR_FAIL2BAN_ALLOWLIST"] = "203.0.113.7"
+    @org.update!(signup_source: "customer")
+    script = HardenServer.new(@server.reload).firewall_script
+    refute_includes script, "203.0.113.7"
+    assert_match(/ignoreip = 127\.0\.0\.1/, script)
+  ensure
+    ENV.delete("CONDUCTOR_FAIL2BAN_ALLOWLIST")
+  end
+
+  # PROVISION with the host's paths in the sandbox.
+  def provision(dir)
+    stubs = { sudo: 'exec "$@"', id: "exit 0", chown: "exit 0", chmod: "exit 0", visudo: "exit 0", getent: "exit 1",
+              install: 'for a; do d=$a; done; mkdir -p "$d"' }
+    stubs.each { |name, body| File.write("#{dir}/#{name}", "#!/bin/sh\n#{body}\n"); File.chmod(0o755, "#{dir}/#{name}") }
+    FileUtils.mkdir_p("#{dir}/etc/sudoers.d")
+    run_shell(HardenServer::PROVISION.gsub(%r{/(home/deploy|root|etc)/}) { "#{dir}/#{$1}/" }, env: { "PATH" => "#{dir}:/usr/bin:/bin" })
+  end
+
+  test "root's keys are carried over once and in order, and a root without any is no failure" do
+    in_a_sandbox do |dir|
+      out, err, status = provision(dir)
+      assert_equal 0, status, err
+      assert_includes out, "PROVISION_OK"
+
+      FileUtils.mkdir_p("#{dir}/root/.ssh")
+      File.write("#{dir}/home/deploy/.ssh/authorized_keys", "restrict ssh-ed25519 AAA mine") # no last newline
+      File.write("#{dir}/root/.ssh/authorized_keys", "ssh-ed25519 BBB one\nrestrict ssh-ed25519 AAA mine\n")
+      2.times { assert_equal 0, provision(dir).last }
+      assert_equal [ "restrict ssh-ed25519 AAA mine", "ssh-ed25519 BBB one" ],
+                   File.readlines("#{dir}/home/deploy/.ssh/authorized_keys", chomp: true).reject(&:empty?)
+
+      File.write("#{dir}/grep", "#!/bin/sh\nexit 2\n")
+      File.chmod(0o755, "#{dir}/grep")
+      refute_equal 0, provision(dir).last, "a real error is one"
+    end
+  end
+
   test "operator_allowlist rejects non-IP junk (no shell injection into the script)" do
     ENV["CONDUCTOR_FAIL2BAN_ALLOWLIST"] = "1.2.3.4 ; rm -rf / , 5.6.7.8"
     assert_equal "1.2.3.4 5.6.7.8", HardenServer.operator_allowlist
