@@ -14,7 +14,7 @@ class DomainRouteTest < ActiveSupport::TestCase
   # A box: its routes change as kamal-proxy's would.
   class Box
     attr_reader :routes, :commands
-    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :all_ids, :inspect_answer, :remove_fails, :others
+    attr_accessor :running, :refuse, :refuse_path, :list_fails, :on_deploy, :on_inspect, :on_list, :on_containers, :all_ids, :inspect_answer, :remove_fails, :others
 
     def initialize(routes = {})
       @routes = routes # host => [ service, target ]
@@ -31,7 +31,9 @@ class DomainRouteTest < ActiveSupport::TestCase
         ok(HEADER + routes.map { |host, (service, target)| "#{service}  #{host}  /  #{target}  running  yes\n" }.join)
       when /docker ps -a .*label=conductor.infra_revision.*Label "service"/ then ok(others.to_s)
       when /docker ps -a .*label=conductor.infra_revision/ then ok("#{FULL_ID} app-1-r1-abc\n")
-      when /docker ps -a --no-trunc --format/ then ok(all_ids || "#{FULL_ID} app-1-r1-abc\n#{"f" * 64} abcdef123456\n")
+      when /docker ps -a --no-trunc --format/
+        on_containers&.call
+        ok(all_ids || "#{FULL_ID} app-1-r1-abc\n#{"f" * 64} abcdef123456\n")
       when /docker inspect/
         on_inspect&.call
         return inspect_answer if inspect_answer
@@ -156,6 +158,22 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_equal %w[new.example.com old.example.com], @app.reload.routed_domains, "it is still to be taken away"
   end
 
+  # The other site is deployed between the two looks: its route moves to a new container and
+  # the old one is deleted. The route that was read says a container that is gone by then.
+  test "an old domain whose site changes containers meanwhile keeps its route" do
+    { "moved on" => ->(box) { box.routes["old.example.com"] = [ "blog", "eeeeeeeeeeee:80" ] },
+      "not to be read again" => ->(box) { box.list_fails = true } }.each do |what, meanwhile|
+      @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com")
+      box = Box.new("old.example.com" => [ "blog", "0123456789ab:80" ])
+      box.on_containers = -> { meanwhile.(box) }
+      route(box)
+      assert_includes box.routes.keys, "old.example.com", what
+      assert_empty box.commands.grep(/kamal-proxy remove/), what
+    end
+    assert_equal "failed", @app.reload.route_status
+    assert_equal %w[new.example.com old.example.com], @app.routed_domains, "nobody could tell, so it is still to be looked at"
+  end
+
   test "a hostname that something else serves is never taken over or taken away" do
     foreign = { "shop.example.com" => [ "blog-web", "ffffffffffff:80" ] }
     @app.update!(domain: "shop.example.com")
@@ -241,6 +259,51 @@ class DomainRouteTest < ActiveSupport::TestCase
     foreign = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
     assert_equal :failed, route(foreign).status
     refute may.(at.("ffffffffffff:80")), "it was refused when the domain was saved"
+
+    @app.reload.route_domain!
+    assert_equal "pending", @app.reload.route_status
+    refute may.(at.("ffffffffffff:80")), "it is only being asked for again"
+    foreign.list_fails = true
+    assert_equal :failed, route(foreign).status
+    refute may.(at.("ffffffffffff:80")), "no answer takes nothing back"
+
+    @app.reload.update!(domain: "shop.example.net")
+    assert_equal [ "pending", nil ], @app.reload.values_at(:route_status, :route_detail)
+    refute may.(at.("ffffffffffff:80")), "a domain that was just saved, and nobody has looked at it yet"
+    assert may.(at.("#{CONTAINER}:80"))
+    route(Box.new.tap { |empty| empty.running = false })
+    assert_equal "waiting", @app.reload.route_status
+    assert may.(at.("ffffffffffff:80")), "the refusal was about another domain"
+  end
+
+  test "a domain whose first check got no answer is not a deploy's for the taking" do
+    @app.update!(domain: "shop.example.com")
+    box = Box.new("shop.example.com" => [ "blog-web", "ffffffffffff:80" ])
+    box.list_fails = true
+    assert_equal :failed, route(box).status
+    assert_nil DomainRoute.refusal(@app), "nobody has said that it is taken"
+
+    at = ->(target) { Edge::KamalProxyAdapter::Route.new(service: "x", hosts: [ "shop.example.com" ], targets: [ target ]) }
+    may = ->(route) { DomainRoute.may_take?(@app.reload, route, ssh: box) }
+    refute may.(at.("ffffffffffff:80")), "another site is served there"
+    assert may.(nil), "nothing has it"
+    assert may.(at.("#{CONTAINER}:80")), "it is the app's own"
+    box = Box.new("shop.example.com" => [ "x", "eeeeeeeeeeee:80" ])
+    assert may.(at.("eeeeeeeeeeee:80")), "that container is gone, so it serves nobody"
+
+    # A deploy still running after an hour: the route job never came to look.
+    @app.record_route(status: "failed", detail: "A deploy was still running after an hour.")
+    refute may.(at.("ffffffffffff:80"))
+  end
+
+  test "a refusal ends with the route, also when an older route cannot be taken away" do
+    @app.update_columns(domain: "new.example.com", routed_domain: "old.example.com", route_status: "failed",
+                        route_detail: "new.example.com #{Edge::KamalProxyAdapter::TAKEN}, so it was left as it is.")
+    box = Box.new("old.example.com" => [ "old-example-com", "#{CONTAINER}:3000" ])
+    box.remove_fails = true
+    assert_equal :failed, route(box).status
+    assert_includes box.routes.keys, "new.example.com"
+    assert_nil DomainRoute.refusal(@app)
   end
 
   test "a deploy goes first" do
@@ -334,6 +397,7 @@ class DomainRouteTest < ActiveSupport::TestCase
       box.routes.values.sole.first
     end
     assert_equal names.uniq, names
+    assert_equal names.drop(1), names.grep(/--\h{8}\z/), "with two dashes, which no plain name has"
 
     foreign = { "other.example.com" => [ names[1], "ffffffffffff:80" ], "service.target" => [ "service-target", "ffffffffffff:80" ] }
     @app.update_columns(domain: "a-b.example.com", routed_domain: nil)
@@ -411,8 +475,11 @@ class DomainRouteTest < ActiveSupport::TestCase
     assert_equal "live", @app.reload.route_status, "a deploy routed it meanwhile"
 
     @app.update_columns(route_status: "pending")
-    assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, 1 ]) { DomainRouteJob.perform_now(@app.id) }
-    assert_no_enqueued_jobs(only: DomainRouteJob) { DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES) }
+    assert_enqueued_with(job: DomainRouteJob, args: [ @app.id, 1, { domain: "shop.example.com" } ]) { DomainRouteJob.perform_now(@app.id) }
+    last = ->(domain) { assert_no_enqueued_jobs(only: DomainRouteJob) { DomainRouteJob.perform_now(@app.id, DomainRouteJob::MAX_TRIES, domain: domain) } }
+    last.("older.example.com")
+    assert_equal "pending", @app.reload.route_status, "the hour of a domain saved since has not passed"
+    last.("shop.example.com")
     assert_equal "failed", @app.reload.route_status
   end
 

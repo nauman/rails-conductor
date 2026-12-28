@@ -107,6 +107,24 @@ class StorageConnectionTest < ActionDispatch::IntegrationTest
     assert_equal [ "eu-central-2", "theirs-too", false ], [ connection.reload.region, connection.api_secret, connection.verified? ]
   end
 
+  test "a connection that somebody else got to work is not changed without a test" do
+    tested(false) { post storage_connections_path, params: { credential: WASABI } }
+    connection = @org.credentials.last
+    tested_by_them = false
+    theirs = lambda do |*, payload|
+      next if tested_by_them || !payload[:sql].match?(/FROM "credentials" WHERE .*"credentials"."id" = /)
+      tested_by_them = true
+      connection.update_columns(verified_at: Time.current)
+    end
+    tested(false) do
+      ActiveSupport::Notifications.subscribed(theirs, "sql.active_record") do
+        patch storage_connection_path(connection), params: { credential: { region: "eu-central-2" } }
+      end
+    end
+    assert_match(/Nothing was changed.*somebody else/, response.body)
+    assert_equal [ "eu-central-1", true ], [ connection.reload.region, connection.verified? ]
+  end
+
   test "changing how long a backup is kept does not move it to other storage" do
     connections = %w[acme-old acme-new].map do |bucket|
       @org.credentials.create!(name: bucket, provider: "object_storage", storage_vendor: "wasabi", api_key: "AK", api_secret: "SK",

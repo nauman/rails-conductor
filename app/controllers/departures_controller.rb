@@ -22,7 +22,7 @@ class DeparturesController < ApplicationController
     user = current_user
     # One lock over both, or a checkout could open in between and be paid for nothing.
     Billing.lock(organization) do
-      BillingCheckout.new(organization).settle! if Billing.enabled?
+      BillingCheckout.new(organization).settle!
       OrganizationDeletion.new(organization).call(by: user, account: params[:account] == "1")
     end
     session.delete(:organization_id)

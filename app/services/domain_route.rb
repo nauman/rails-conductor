@@ -49,8 +49,18 @@ class DomainRoute
   # May a deploy or a rollback point this route at the app? Unlike a saved domain, those
   # have always taken a hostname over from whatever served it, and an app that moves from
   # Kamal to Docker needs that. What they may not take is a route to a container that is
-  # known to be another app's, or one that was refused when the domain was saved.
+  # known to be another app's, or one that was refused when the domain was saved. And while
+  # nobody knows what a domain that was saved belongs to, because the route job has not
+  # looked or got no answer, only what that job may take, or one that serves nobody any more.
   def self.may_take?(app, route, ssh:) = new(app, ssh: ssh).may_take?(route)
+
+  # That the domain belongs to something else, if that was the last answer about it. It
+  # stands until there is another one, also while that is being asked for ("pending").
+  # Asked anew: a deploy may have loaded the app before the answer was there.
+  def self.refusal(app)
+    status, detail = App.where(id: app.id).pick(:route_status, :route_detail)
+    detail if %w[failed pending].include?(status) && detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
+  end
 
   # After a deploy: does the domain exist at all? One that points somewhere else is not
   # mentioned here. Behind a proxy that is right, and it would be said on every deploy.
@@ -74,7 +84,8 @@ class DomainRoute
 
   def may_take?(route)
     return true if route.nil? || only_mine?(route)
-    return false if refused?
+    return false if refusal
+    return dead?(route) if %w[pending failed].include?(App.where(id: @app.id).pick(:route_status))
 
     others = others_containers
     route.targets.none? do |target|
@@ -118,14 +129,11 @@ class DomainRoute
   rescue Edge::KamalProxyAdapter::NotAllowed => e
     record(:failed, e.message)
   rescue Edge::KamalProxyAdapter::Error, SshConnection::Refused => e
-    record(:failed, explain(e.message))
+    # A server that did not answer has not taken its refusal back.
+    record(:failed, refusal || explain(e.message))
   end
 
-  # Asked anew: the deploy may have loaded the app before the answer was there.
-  def refused?
-    status, detail = App.where(id: @app.id).pick(:route_status, :route_detail)
-    status == "failed" && detail.to_s.include?(Edge::KamalProxyAdapter::TAKEN)
-  end
+  def refusal = self.class.refusal(@app)
 
   # Holding the lock. A deploy that exists by the time the container was looked at may
   # have been replacing it, so what was seen then says nothing: that look comes last.
@@ -148,8 +156,9 @@ class DomainRoute
 
     publish(domain, container)
     # Before anything else can fail: this route exists now, and so do the older ones.
-    # One that nobody wrote down is one that nobody ever takes away.
-    @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous))
+    # One that nobody wrote down is one that nobody ever takes away. And the domain is no
+    # longer refused, whatever becomes of the rest.
+    @app.update_columns(routed_domain: App.routed_domain_list([ domain ], previous), route_detail: nil)
     now = App.where(id: @app.id).pick(:domain, :container_id)
     if now != [ saved, container ] || deploying?
       # A deploy or another save came in meanwhile, so this is not the last word.
@@ -175,17 +184,25 @@ class DomainRoute
   # deploy that came first has removed the container it was for.
   def withdraw(domain)
     own_containers
-    edge.unpublish(domain: domain) { |route| only_mine?(route) || (route.hosts.one? && dead?(route)) }
+    edge.unpublish(domain: domain) { |route| only_mine?(route) || dead?(route) }
   end
 
-  # The containers are listed after the routes were read: one that started in between,
-  # with a route of its own, must not look like one that is gone.
+  # A route of one hostname whose container is gone. The containers are listed after the
+  # routes were read: one that started in between, with a route of its own, must not look
+  # like one that is gone. And the route is read again after that: a site that was deployed
+  # in between has a new container, and only the old one is gone. No answer raises.
+  #
+  # What is left is the moment between this second look and the proxy's own command. The
+  # proxy cannot be told to change a route only if it is still the same.
   def dead?(route)
+    return false unless route.hosts.one? && route.targets.any?
+
     ids, names = containers
-    route.targets.any? && route.targets.all? do |target|
+    gone = route.targets.all? do |target|
       host = target.split(":").first.to_s
       host.match?(/\A\h{12,64}\z/) && names.exclude?(host) && ids.none? { |id| id.start_with?(host) }
     end
+    gone && edge.route_for(route.hosts.first) == route
   end
 
   # Ids and names: a container may be called something that looks like an id.

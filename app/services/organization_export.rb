@@ -25,8 +25,10 @@ class OrganizationExport
   private
 
   # https://name:token@host is a secret in the middle of something that is none. It ends
-  # before the first "/", "?" or "#": an "@" after that is part of the address.
-  def without_logins(text) = text&.gsub(%r{(\w+://)[^/?#\s"']+@}, '\1')
+  # before the first "/", "?" or "#": an "@" after that is part of the address. Up to the
+  # last "@" before that, whatever is in between: a password can have any of it, and rather a
+  # changed command than a piece of a password.
+  def without_logins(text) = text&.gsub(%r{(\w+://)[^/?#\s"]+@}, '\1')
 
   def app_row(app)
     app.slice(:name, :source_image, :volumes, :memory_limit, :cpu_limit, :pids_limit, :branch, :deploy_method, :app_type, :domain, :health_check_path)

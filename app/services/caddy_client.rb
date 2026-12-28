@@ -74,29 +74,31 @@ class CaddyClient
   def domains_on(upstreams) = hosts_sent_to(dials(upstreams), fetch_config)
 
   # Where an app's hostnames are now: the ones on this address, and the ones that #move_app
-  # would still move there.
-  def app_now(domain:, upstream:, window:, home: nil, keep: [])
+  # would still move there. One that has two routes, say on two http servers, can be in both.
+  def app_now(domain:, upstream:, window:, own: [], keep: [])
     config = fetch_config
-    from = own_addresses(domain, window, home, keep, config) - dials(upstream)
+    from = own_addresses(domain, window, own, keep, config) - dials(upstream)
     here = hosts_sent_to(dials(upstream), config) - keep
-    { here: here, elsewhere: ((hosts_sent_to(from, config) - keep) | [ domain ]) - here }
+    { here: here, elsewhere: (hosts_sent_to(from, config) - keep) | ([ domain ].compact - here) }
   end
 
   # Sends an app to a new address: its own domain, and every other route that goes to an
   # address of its own now. It is one config load, which Caddy applies as a whole or
   # refuses as a whole. The hostnames in `keep` belong to other apps.
   #
-  # window: where the app may be serving from, and home the port that is surely its own.
-  # An address that another app's own domain goes to is that app's, with everything else on
-  # it, unless this app's domain goes there as well. Nothing keeps other programs out of
-  # the window, so an address in it needs a sign that it is this app's: a hostname of the
-  # app, or a route that Conductor made.
-  def move_app(domain:, upstream:, window:, home: nil, keep: [])
+  # window: where the app may be serving from, and own the addresses in it that are known to
+  # be its own. An address that another app's own domain goes to is that app's, with
+  # everything else on it, unless this app's domain goes there as well. Nothing keeps other
+  # programs out of the window, and a route made by Conductor can be to one of those: any
+  # other address in it is the app's only if its domain goes there.
+  #
+  # Without a domain nothing is added, and what the app has moves.
+  def move_app(domain:, upstream:, window:, own: [], keep: [])
     moved = nil
     change do |config|
-      from = own_addresses(domain, window, home, keep, config)
+      from = own_addresses(domain, window, own, keep, config)
 
-      config = place_app_route(config, domain, upstream)
+      config = place_app_route(config, domain, upstream) if domain
       http_servers(config).each_value do |server_config|
         server_config["routes"] = Array(server_config["routes"]).flat_map { |route| redirected(route, from, upstream, keep) }
       end
@@ -301,12 +303,8 @@ class CaddyClient
 
   def hosts_sent_to(wanted, config) = each_route(config).select { |route| (addresses(route) & wanted).any? }.flat_map { |route| route_hosts(route) }.uniq
 
-  def own_addresses(domain, window, home, keep, config)
-    signs = each_route(config).select do |route|
-      managed_route?(route) || route_hosts(route).any? { |host| host == domain || host.end_with?(".#{domain}") }
-    end
-    ours = signs.flat_map { |route| addresses(route) } | dials(home)
-    dials(window) & (addresses_of([ domain ], config) | (ours - addresses_of(keep, config)))
+  def own_addresses(domain, window, own, keep, config)
+    dials(window) & (addresses_of([ domain ], config) | (dials(own) - addresses_of(keep, config)))
   end
 
   def dials(upstreams) = Array(upstreams).map { |upstream| canonical(upstream) }

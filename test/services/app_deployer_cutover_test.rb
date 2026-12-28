@@ -64,6 +64,21 @@ class AppDeployerCutoverTest < ActiveSupport::TestCase
     @deployer = AppDeployer.new(@app, @deployment)
   end
 
+  # Docker's name filter takes any part of a name. What is found here is stopped later.
+  test "a neighbour whose name begins the same is not the container a deploy replaces" do
+    neighbour = Class.new(FakeSsh) do
+      def output_for(cmd)
+        return @last_output = "" if cmd.include?("label=service=")
+        return super unless cmd.start_with?("docker ps -q") && (pattern = cmd[/name=([^\s"]+)/, 1]) && !pattern.include?("app-")
+
+        @last_output = "/conductor-shop-admin".match?(pattern) ? "adm1nc1d" : ""
+      end
+    end.new
+    cutover(neighbour)
+    assert_empty neighbour.commands.grep(/adm1nc1d/)
+    assert_match(/Previous container: \(none\)/, @deployment.reload.log)
+  end
+
   # Drives the cutover steps in order against a recording fake.
   def cutover(ssh)
     @deployer.stub(:ssh, ssh) do

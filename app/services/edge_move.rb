@@ -1,3 +1,5 @@
+require "shellwords"
+
 # Moves every hostname of an app to a new upstream, together or not at all.
 #
 # On Caddy an app can have more hostnames than the one in its record: a www alias, a
@@ -14,10 +16,20 @@
 class EdgeMove
   class Unclear < StandardError; end
 
-  def initialize(app, ssh:, edge: nil)
+  # allowed: on kamal-proxy, the route that the caller asked about before it removed the
+  # container behind it. It is the app's still: with that container gone it is nobody's.
+  def initialize(app, ssh:, edge: nil, allowed: nil)
     @app = app
     @ssh = ssh
+    @allowed = allowed
     @edge = edge || (container_edge? ? Edge.for(app.server, ssh: ssh) : Edge.for(app.server))
+  end
+
+  # Where the app serves from now, for a caller that removes its container before it moves
+  # the hostnames. #to does this by itself.
+  def look
+    own_addresses unless container_edge?
+    self
   end
 
   # The hostnames that were moved.
@@ -32,21 +44,33 @@ class EdgeMove
   attr_reader :app, :edge
 
   def container_edge? = app.server&.edge_type == "kamal_proxy"
-  def domain = app.domain.downcase
+  def domain = app.domain&.downcase
 
   def publish(upstream)
     return edge.move_app(**on_caddy(upstream)) unless container_edge?
 
     # Only kamal-proxy checks a target before it uses it.
     edge.publish(domain: domain, upstream: upstream, health_check_path: app.health_check_path) do |route|
-      DomainRoute.may_take?(app, route, ssh: @ssh)
+      route == @allowed || DomainRoute.may_take?(app, route, ssh: @ssh)
     end
     [ domain ]
   end
 
   def on_caddy(upstream)
     others = App.where(server_id: app.server_id).where.not(id: app.id).pluck(:domain).compact_blank.map(&:downcase)
-    { domain: domain, upstream: upstream, window: app.loopback_upstreams, home: app.home_upstream, keep: others - [ domain ] }
+    { domain: domain, upstream: upstream, window: app.loopback_upstreams, own: own_addresses, keep: others - [ domain ] }
+  end
+
+  # The fixed port, and what the app's own containers publish: Docker knows whose a port in
+  # the candidate window is, and the look of a route does not say.
+  def own_addresses
+    @own_addresses ||= begin
+      res = @ssh.execute_with_status("docker ps --filter #{Shellwords.escape("label=service=#{app.resource_key}")} " \
+                                     "--filter label=conductor.infra_revision --format '{{.Ports}}'")
+      raise CaddyClient::Error, "could not list the app's containers" unless res[:success]
+
+      [ app.home_upstream, *res[:output].to_s.scan(/:(\d+)->/).flatten.uniq.map { |port| "127.0.0.1:#{port}" } ].compact
+    end
   end
 
   # They are one change, but some can have been on the new address before it.

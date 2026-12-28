@@ -115,9 +115,14 @@ class DepartureTest < ActionDispatch::IntegrationTest
       get export_departure_path
       assert_equal command, response.parsed_body["scheduled_jobs"].first["command"]
     end
-    @org.cron_jobs.first.update_columns(command: "psql postgres://u:p@w9@db/x")
-    get export_departure_path
-    assert_equal "psql postgres://db/x", response.parsed_body["scheduled_jobs"].first["command"]
+    { "psql postgres://u:p@w9@db/x" => "psql postgres://db/x",
+      %(curl "https://u:pa'ss@api.example/ping") => %(curl "https://api.example/ping"),
+      %(curl "https://u:pa>ss@api.example/ping") => %(curl "https://api.example/ping"),
+      %(curl "https://u:p@a>ss@api.example/ping") => %(curl "https://api.example/ping") }.each do |command, shown|
+      @org.cron_jobs.first.update_columns(command: command)
+      get export_departure_path
+      assert_equal shown, response.parsed_body["scheduled_jobs"].first["command"]
+    end
     @org.apps.first.update_columns(repository_url: "git@github.com:x/y.git")
     get export_departure_path
     assert_includes response.body, "git@github.com:x/y.git"
@@ -215,6 +220,8 @@ class DepartureTest < ActionDispatch::IntegrationTest
       BillingCheckout.new(@org).subscribe(Plan.trial, "month", email: "owner@example.com", success_url: "https://x.test/", cancel_url: "https://x.test/")
       @org.subscription.destroy!
 
+      # Stripe takes the money whatever this instance is set to by then.
+      ENV["STRIPE_WEBHOOK_SECRET"] = nil
       # Paid a moment ago, and the webhook has not arrived.
       price = stripe.prices.first
       paid = stripe.subscribe(@org.reload.stripe_customer_id, price)

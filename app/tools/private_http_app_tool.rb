@@ -27,10 +27,10 @@ class PrivateHttpAppTool
   # 512 in dash, so the limit is set in KiB: at most this, at least half of it.
   # Only MAX_OUTPUT bytes come back.
   MAX_DOWNLOAD = 10 * 1024 * 1024
-  # The whole call fits inside the shortest timeout on Conductor's own request
-  # path: Thruster's HTTP_WRITE_TIMEOUT (30s by default; kamal-proxy allows
-  # 120s). It also keeps one of Conductor's six request slots from being held
-  # long. Upload + preflight + run slack + curl: 4 + 3 + 4 + 15 = 26s.
+  # The whole call fits inside 30s, Thruster's default HTTP_WRITE_TIMEOUT, so it
+  # is safe even where config/deploy.yml's longer budget is not set. It also
+  # keeps one of Conductor's six request slots from being held long.
+  # Upload + preflight + run slack + curl: 4 + 3 + 4 + 15 = 26s.
   DEFAULT_TIMEOUT = 12
   MAX_TIMEOUT = 15
   UPLOAD_DEADLINE = 4
