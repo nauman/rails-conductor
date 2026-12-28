@@ -29,15 +29,35 @@ class DeploymentVerifier
   VERIFY_ITEM_IDS = %w[verify verify-origin verify-release].freeze
 
   # Net::HTTP behind one method, so a test can answer without a network.
+  #
+  # Given an `address`, the socket goes there and nowhere else: `ipaddr` keeps the
+  # hostname for TLS and the Host header without resolving it a second time, and
+  # no proxy is consulted, because a proxy would do that second lookup for us.
+  # Redirects are never followed — a 302 is an answer, and not a 200. A pinned
+  # request does not read the body either: only the status is asked for, and the
+  # far end is not one anybody vetted, so it does not choose how much we read.
   class Http
-    def get(uri)
+    def get(uri, address: nil)
       request = Net::HTTP::Get.new(uri)
       request["Cache-Control"] = "no-cache"
       request["Pragma"] = "no-cache"
       request["User-Agent"] = "Conductor deploy verification"
-      Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 10) do |h|
-        h.request(request)
-      end.code.to_i
+      client(uri, address).start do |h|
+        return h.request(request).code.to_i unless address
+
+        h.request(request) { |response| return response.code.to_i }
+      end
+    end
+
+    private
+
+    def client(uri, address)
+      http = address ? Net::HTTP.new(uri.hostname, uri.port, nil) : Net::HTTP.new(uri.hostname, uri.port)
+      http.ipaddr = address if address
+      http.use_ssl = uri.scheme == "https"
+      http.open_timeout = 5
+      http.read_timeout = 10
+      http
     end
   end
 
@@ -89,7 +109,9 @@ class DeploymentVerifier
     HEALTH_ATTEMPTS.times do |attempt|
       @sleeper.call(HEALTH_BACKOFF * attempt) if attempt.positive?
       code = begin
-        @http.get(uri)
+        @http.get(uri, address: address_to_dial(uri))
+      rescue EgressGuard::Refused => e
+        return check("health", "unknown", "#{display(uri)} was not checked: #{e.message}")
       rescue StandardError => e
         "#{e.class}: #{e.message}"
       end
@@ -98,9 +120,26 @@ class DeploymentVerifier
     check("health", "fail", "#{display(uri)} answered #{code} after #{HEALTH_ATTEMPTS} attempts")
   end
 
+  # This check runs FROM the control plane, so for an org the operator did not vet
+  # it is an egress like any SSH connection or uptime probe (plan 02 § 5.4): the
+  # domain is resolved through EgressGuard on EVERY attempt, and that answer is
+  # what gets dialled. nil for a vetted org — its apps may live on a private
+  # network or on loopback behind a host proxy, and are checked as before.
+  def address_to_dial(uri)
+    org = @app.organization
+    return nil unless org&.untrusted_network_origin?
+
+    EgressGuard.resolve!(uri.hostname, organization: org)
+  end
+
   def registry_check
     unless @app.kamal?
       return check("registry_private", "skip", "#{@app.deploy_method} app — Conductor pushes no image to a registry")
+    end
+    # The registry host is the org's to choose, so for one Conductor runs no Kamal
+    # for, asking would be an unguarded request to an address nobody vetted.
+    if @app.control_plane_refusal
+      return check("registry_private", "unknown", "not asked — #{@app.control_plane_refusal}")
     end
     if DeployPreflight::PUBLIC_ACK.then { |key| @app.env_hash[key].to_s.strip.downcase.in?(%w[true 1 yes]) }
       return check("registry_private", "skip", "#{DeployPreflight::PUBLIC_ACK} declares this image public on purpose")

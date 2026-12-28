@@ -123,10 +123,13 @@ Rails.application.routes.draw do
   # Platform admin (webmaster) — cross-org administration
   namespace :admin do
     root to: "organizations#index"
-    resources :organizations, only: [:index, :show] do
+    resources :organizations, only: [:index, :show, :new, :create] do
       member do
         post :suspend
         post :reinstate
+        post :customer
+        post :team
+        post :resend_invitations
       end
     end
     resources :users, only: [:index]
@@ -165,6 +168,7 @@ Rails.application.routes.draw do
       post :reboot
       post :reclaim_swap
       post :install_packages
+      post :prepare
       post :apply_updates
     end
     resources :cron_jobs, only: [:create, :update, :destroy] do
@@ -188,6 +192,7 @@ Rails.application.routes.draw do
       patch :toggle_deploy_hold
       patch :toggle_seed_on_next_deploy
       post :check_site
+      post :route_domain
       post :put_behind_cloudflare
       post :edge
       get :deploy_config
@@ -207,6 +212,7 @@ Rails.application.routes.draw do
   resources :backups do
     member do
       post :run
+      post :verify
     end
     collection do
       # One button for the whole fleet (design B1): 0 of 12 apps were protected because

@@ -53,6 +53,8 @@ module ToolAuthorization
       "remove" => :destroy,
       # Arbitrary shell over the server's SSH identity; root-level host mutation.
       "run_script" => :execute, "harden" => :execute, "install_packages" => :execute,
+      # The fixed first setup of a server: creates the deploy user, ends root logins.
+      "prepare" => :prepare_server,
       # Generates and stores an encrypted private key.
       "add_ssh_key" => :credentials,
       # Writes into a server's authorized_keys — it grants Conductor durable access

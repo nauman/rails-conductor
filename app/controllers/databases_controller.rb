@@ -16,7 +16,10 @@ class DatabasesController < ApplicationController
     database = current_organization.databases.find(params[:id])
     cluster = database.database_cluster
     begin
-      PostgresClusterClient.new(cluster).drop_database(name: database.name, username: database.username)
+      PostgresClusterClient.new(cluster).drop_database(
+        name: database.name, username: database.username,
+        **(database.companions.any? ? { companions: database.companion_names } : {})
+      )
     rescue PostgresClusterClient::Error => e
       # KEEP THE RECORD. Destroying it after a failed drop leaves a live database
       # nothing tracks — it stops appearing in Conductor, keeps its disk and its

@@ -32,6 +32,12 @@ class EgressGuardTest < ActiveSupport::TestCase
     assert_equal "1.1.1.1", resolve("ok.example.com", %w[1.1.1.1])
   end
 
+  test "a dual-stack name dials IPv4, which a control plane without IPv6 can reach" do
+    assert_equal "1.1.1.1", resolve("dual.example.com", %w[2606:4700:4700::1111 1.1.1.1])
+    assert_equal "2606:4700:4700::1111", resolve("v6.example.com", %w[2606:4700:4700::1111])
+    assert_raises(EgressGuard::Refused) { resolve("mixed.example.com", %w[1.1.1.1 ::1]) }
+  end
+
   test "an unresolvable name is refused" do
     assert_raises(EgressGuard::Refused) { resolve("nothing.example.com", []) }
   end

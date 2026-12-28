@@ -67,6 +67,65 @@ class AppDeployerEdgeTest < ActiveSupport::TestCase
     assert_not_includes publish, "starrrs-com"
   end
 
+  test "a hostname that another app's container serves is not taken, and the deploy says so" do
+    @org.apps.create!(name: "Other", server: @server, deploy_method: "docker", container_id: "15c72f2e2f9e")
+    ssh = FakeSsh.new
+    assert_not republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+    assert_match(/already used by something else/, @deployment.reload.log)
+  end
+
+  test "a domain changed during the build is the one that is routed, one taken away is not" do
+    App.find(@app.id).update_columns(domain: "new.example.com")
+    ssh = FakeSsh.new
+    assert republish(ssh)
+    assert_equal [ "new.example.com" ], ssh.commands.grep(/kamal-proxy deploy/).map { |cmd| cmd[/--host (\S+)/, 1] }
+
+    # It is another site's, and the job that would have said so waits for this deploy.
+    App.find(@app.id).update_columns(domain: "other.example.com", route_status: "pending", routed_domain: "new.example.com")
+    ssh = FakeSsh.new(list_output: "other-web  other.example.com   15c72f2e2f9e:3000  running  yes\n")
+    ssh.define_singleton_method(:execute_with_status) do |cmd|
+      cmd.start_with?("docker ps -a --no-trunc --format") ? { success: true, output: "15c72f2e2f9e#{"0" * 52} other\n", stderr: "" } : super(cmd)
+    end
+    assert_not republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+    assert_match(/other\.example\.com is already used/, @deployment.reload.log)
+    assert_equal [ "new.example.com" ], @app.routed_domains, "what was remembered meanwhile is not lost"
+
+    App.find(@app.id).update_columns(domain: nil)
+    ssh = FakeSsh.new
+    assert republish(ssh)
+    assert_empty ssh.commands.grep(/kamal-proxy deploy/)
+  end
+
+  # Nobody has looked at this domain yet, and the container its route names is gone when the
+  # containers are listed. Only the route itself says whether that is because its site was
+  # deployed in that moment.
+  {
+    "still names a container that is gone is taken" => [ "15c72f2e2f9e", true ],
+    "moved to a new container meanwhile is left alone" => [ "eeeeeeeeeeee", false ],
+    "cannot be read again is left alone" => [ nil, false ]
+  }.each do |what, (after, taken)|
+    test "a route that #{what}" do
+      @app.update_columns(domain: "other.example.com", route_status: "pending")
+      target, listed = "15c72f2e2f9e", false
+      ssh = FakeSsh.new
+      ssh.define_singleton_method(:execute_with_status) do |cmd|
+        if cmd.start_with?("docker ps -a --no-trunc --format")
+          target, listed = after, true
+          { success: true, output: "#{"e" * 64} other-new\n", stderr: "" }
+        elsif cmd.include?("kamal-proxy ls")
+          next { success: false, output: "", stderr: "gone" } if listed && target.nil?
+          { success: true, output: "other-web  other.example.com  #{target}:3000  running  yes\n", stderr: "" }
+        else super(cmd)
+        end
+      end
+      assert_equal taken, republish(ssh)
+      assert_equal (taken ? 1 : 0), ssh.commands.grep(/kamal-proxy deploy/).size
+      assert listed
+    end
+  end
+
   # The proxy CLI is `ls`; StrayProxyCleaner uses the same. `list` silently
   # returns nothing, which would fall back to a derived key and create a SECOND
   # service for the host — the intermittent-502 failure this fix exists to avoid.

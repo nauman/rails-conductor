@@ -79,10 +79,12 @@ class PostgresContainerClient
   end
 
   # Poll pg_isready inside the container; give the volume/init a bounded window.
-  def wait_ready(container_name, admin_username, tries: 30)
+  # Over TCP: while the image initialises a new volume it runs a server of its own that
+  # answers on the unix socket only, and then stops it.
+  def wait_ready(container_name, admin_username, tries: 60)
     tries.times do
       result = @ssh.execute_with_status(
-        "docker exec #{esc(container_name)} pg_isready -U #{esc(admin_username)} -q"
+        "docker exec #{esc(container_name)} pg_isready -h 127.0.0.1 -U #{esc(admin_username)} -q"
       )
       return true if result[:success]
 
