@@ -31,7 +31,10 @@ class KamalConfig
 
   attr_reader :app, :vault
 
-  def initialize(app, vault: nil, target_server: nil)
+  # side_by_side_port: this release starts next to the one that serves, on this port, and
+  # waits for its visitors before it calls itself healthy (SideBySideRelease).
+  def initialize(app, vault: nil, target_server: nil, side_by_side_port: nil)
+    @side_by_side_port = side_by_side_port
     @app = app
     # localvault vault holding this app's secrets. Convention: key = <slug>.<KEY>.
     @vault = vault.presence || "devops"
@@ -82,6 +85,7 @@ class KamalConfig
       "service" => service_name,
       "image"   => image_repository,
       "servers" => servers_block,
+      "deploy_timeout" => (SideBySideRelease::DEPLOY_TIMEOUT if @side_by_side_port),
       "ssh"     => { "user" => @server&.ssh_user_or_default || "deploy" },
       "proxy"   => proxy_block,
       "registry" => {
@@ -161,7 +165,7 @@ class KamalConfig
     hosts = [@server&.ip_address].compact
     return { "web" => hosts } if kamal_proxy_edge?
 
-    host_port = app.published_port
+    host_port = @side_by_side_port || app.published_port
     raise Error, "#{app.name} host-published port is not recorded" if host_port.blank?
 
     runtime_port = app.runtime_port
@@ -171,7 +175,8 @@ class KamalConfig
         "proxy" => false,
         "options" => {
           "publish" => "127.0.0.1:#{host_port}:#{runtime_port}",
-          "health-cmd" => "curl -f http://127.0.0.1:#{runtime_port}#{app.health_check_path.presence || '/up'} || exit 1",
+          "health-cmd" => "#{"test -f #{SideBySideRelease::GATE} && " if @side_by_side_port}" \
+                          "curl -f http://127.0.0.1:#{runtime_port}#{app.health_check_path.presence || '/up'} || exit 1",
           "health-interval" => "5s",
           "health-timeout" => "3s",
           "health-retries" => 10,

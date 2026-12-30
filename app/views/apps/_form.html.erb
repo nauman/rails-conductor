@@ -162,6 +162,16 @@
       <p class="mt-1 text-2xs text-muted">Runs from the NEW image in a one-off container on the app's server, before traffic switches; a failure stops the deploy. It gets the app's env plus its migration-only secrets, which the running app never sees. <span data-app-type-target="rails">Blank keeps the default <code>db:migrate</code> gate.</span></p>
     </div>
 
+    <% if f.object.kamal? && f.object.server&.edge_type == "caddy" %>
+    <div class="flex items-start gap-3">
+      <%= f.check_box :start_before_stop, class: "mt-0.5 rounded border-border-strong text-ink focus:ring-primary" %>
+      <div>
+        <%= f.label :start_before_stop, "Start the new release before the old one stops", class: "text-sm text-body" %>
+        <p class="mt-1 text-2xs text-muted">Visitors move over once the new release answers, so a deploy has no gap. The host port changes with every release. An app with a database needs a migration command, and both releases must work with the migrated database.</p>
+      </div>
+    </div>
+    <% end %>
+
     <div class="flex items-start gap-3" data-app-type-target="rails">
       <%= f.check_box :seeds_needed, class: "mt-0.5 rounded border-border-strong text-ink focus:ring-primary" %>
       <div>

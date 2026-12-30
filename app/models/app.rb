@@ -631,6 +631,7 @@ class App < ApplicationRecord
   # unrelated save (deployed_at, status) fail. What a later secret collides with
   # is caught by scrubbing the command wherever it is logged or recorded.
   validate :migrate_command_is_one_command, if: :will_save_change_to_migrate_command?
+  validate :side_by_side_is_possible, if: -> { start_before_stop? && (will_save_change_to_start_before_stop? || will_save_change_to_migrates? || will_save_change_to_migrate_command?) }
   # ADR 0003: one deploy path, and Kamal is the contract. A kamal app that is not
   # self-describing does not honour it — Conductor writes `.kamal/secrets` with raw
   # values instead of the generated overlay and git-safe pointers, so marking a
@@ -1233,6 +1234,15 @@ class App < ApplicationRecord
     else
       "docker logs (service: #{resource_key})"
     end
+  end
+
+  # Both releases serve at once, so the schema has to be ready before the new one starts:
+  # the gate that migrates in the new container comes too late.
+  def side_by_side_is_possible
+    return errors.add(:start_before_stop, "is only for Kamal apps; a Docker app always starts the new release first") unless kamal?
+    return unless migrates? && migrate_command.blank?
+
+    errors.add(:start_before_stop, "needs a migration command (bin/rails db:migrate), so that the database is ready before the new release starts")
   end
 
   # What the pre-swap migration runs with: the release's own env plus the

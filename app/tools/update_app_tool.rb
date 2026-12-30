@@ -24,6 +24,7 @@ class UpdateAppTool
         health_check_path: { type: 'string', description: 'Path that answers 200 when the app is up' },
         dockerfile_path: { type: 'string', description: 'Dockerfile, relative to the repository root' },
         migrates:       { type: 'boolean', description: 'Run db:migrate before each release (rails apps)' },
+        start_before_stop: { type: 'boolean', description: 'Kamal app behind host Caddy: start the new release next to the old one, move the visitors, then stop the old one. The host port changes with every release. Needs migrate_command when the app migrates.' },
         deploy_hold:    { type: 'boolean', description: 'Hold deploys for this app (deploy preflight blocks). Set true when a coordination thread is owed; set false to clear.' },
         deploy_hold_reason: { type: 'string', description: 'Why the deploy is held (shown in the preflight block message).' },
         seed_on_next_deploy: { type: 'boolean', description: 'One-shot: run db:seed on the next deploy and record it to the seed ledger, then auto-clear.' },
@@ -37,7 +38,7 @@ class UpdateAppTool
 
   UPDATABLE = %w[deploy_method repository_url branch app_root domain port notes deploy_hold deploy_hold_reason
                  seed_on_next_deploy migrate_command seeds_needed build_venue
-                 app_type health_check_path dockerfile_path migrates].freeze
+                 app_type health_check_path dockerfile_path migrates start_before_stop].freeze
 
   def initialize(user:)
     @user = user
@@ -90,6 +91,8 @@ class UpdateAppTool
       health_check_path: app.health_check_path,
       migrates:      app.migrates,
       build_venue:   app.build_venue,
+      start_before_stop: app.start_before_stop,
+      port:          app.port,
       message:       "Updated #{app.name}.",
       _organization: app.organization || resolve_organization(input).first
     })

@@ -95,6 +95,7 @@ class KamalDeployer
     return false unless verify_required_secrets
     materialize_master_key
     write_secrets_file
+    return false unless prepare_side_by_side
     write_self_describing_config if app.self_describing?
     # Before anything is built or pushed: the last point at which stopping keeps
     # the source unpublished. See ImageVisibilityGate for why it lives here and
@@ -119,7 +120,7 @@ class KamalDeployer
     # leaves the incumbent serving exactly as it was.
     return false unless run_pre_swap_migration
     return false unless stop_prior_container_if_fixed_port
-    unless run_kamal_deploy(prebuilt: prebuilt_release?)
+    unless side_by_side { run_kamal_deploy(prebuilt: prebuilt_release?) }
       recover_after_stop_first
       return false
     end
@@ -178,10 +179,11 @@ class KamalDeployer
     return false unless verify_required_secrets
     materialize_master_key
     write_secrets_file
+    return false unless prepare_side_by_side
     write_self_describing_config if app.self_describing?
     log_ssh_diagnostics
 
-    return false unless run_kamal_rollback(version)
+    return false unless side_by_side { run_kamal_rollback(version) }
 
     deployment.succeed!
     log "Rollback to #{version} completed successfully!"
@@ -579,8 +581,41 @@ class KamalDeployer
     false
   end
 
+  # Only for the app's own server: a transfer stands the app up where nothing serves yet.
+  def side_by_side?
+    app.start_before_stop? && app.self_describing? && fixed_port_app? && !app.self_managed? && deploy_server == app.server
+  end
+
+  def prepare_side_by_side
+    return true unless side_by_side?
+
+    if active_native_units.any?
+      fail_with("#{app.name} still runs as a native service. Deploy it once with start_before_stop off, so that Kamal takes it over")
+      return false
+    end
+    @side_by_side = SideBySideRelease.new(app, ssh: ssh, log: ->(line) { log(line) }).prepare!
+    true
+  rescue SideBySideRelease::Refused => e
+    fail_with("#{e.message}. Nothing was built and nothing was stopped")
+    false
+  end
+
+  # Kamal starts the new release and stops the old one; the visitors move in between.
+  def side_by_side(&kamal)
+    return kamal.call unless @side_by_side
+    return true if @side_by_side.around(&kamal)
+
+    reason = @side_by_side.error || "the visitors were not moved to the new release"
+    return fail_with(reason) unless @error
+
+    # Kamal's failure is recorded and reported already, and says only that the container
+    # never became healthy. The last error is what the deployment gives as its reason.
+    log("ERROR: #{reason}") if @side_by_side.error
+    false
+  end
+
   def stop_prior_container_if_fixed_port
-    return true if app.self_managed?
+    return true if app.self_managed? || @side_by_side
     return true unless fixed_port_app?
 
     log "=== proxy-less (host-Caddy) fixed-port app: stopping prior container so the port frees before boot ==="
@@ -916,18 +951,24 @@ class KamalDeployer
     operation = prebuilt ? "kamal deploy --skip-push" : "kamal deploy"
     command = kamal_command(prebuilt: prebuilt)
     log "Running: #{operation}"
-    result = @shell.run(*command, chdir: app_dir, env: deploy_env) { |line| log(line) }
+    result = @shell.run(*command, chdir: app_dir, env: deploy_env) { |line| kamal_line(line) }
     return true if result.success?
 
     if result.output.to_s.include?("Deploy lock found") && reclaimable_lock?
       log "Stale kamal deploy lock detected (a prior deploy was killed mid-run). Releasing and retrying once."
       @shell.run(*kamal_lock_release_command, chdir: app_dir, env: deploy_env) { |line| log(line) }
-      result = @shell.run(*command, chdir: app_dir, env: deploy_env) { |line| log(line) }
+      result = @shell.run(*command, chdir: app_dir, env: deploy_env) { |line| kamal_line(line) }
       return true if result.success?
     end
 
     fail_with("kamal deploy failed (exit #{result.exit_code})")
     false
+  end
+
+  # The switch runs beside Kamal, and its lines belong between Kamal's.
+  def kamal_line(line)
+    @side_by_side&.flush
+    log(line)
   end
 
   # `kamal rollback <version>` — boots the image already tagged <version> on the
@@ -1161,7 +1202,7 @@ class KamalDeployer
     # App#port, so the stored env value can neither drift nor follow an app onto
     # a kamal-proxy server and accidentally disable its proxy.
     if deploy_server.edge_type == "caddy" && app.published_port.present?
-      env["CADDY_PUBLISH_PORT"] = app.published_port.to_s
+      env["CADDY_PUBLISH_PORT"] = (@side_by_side&.port || app.published_port).to_s
     else
       env.delete("CADDY_PUBLISH_PORT")
     end
@@ -1392,7 +1433,7 @@ class KamalDeployer
   # real config/deploy.production.yml overlay + git-safe .kamal/secrets.production.
   # Secrets resolve from deploy_env (variable substitution), which Conductor injects.
   def write_self_describing_config
-    files = KamalConfig.new(app, target_server: @target_server).files
+    files = KamalConfig.new(app, target_server: @target_server, side_by_side_port: @side_by_side&.port).files
     @image_coordinates = image_coordinates_in(files)
     files.each do |rel_path, content|
       full = File.join(app_dir, rel_path)
