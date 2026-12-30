@@ -99,6 +99,12 @@ class EdgeDetectorTest < ActiveSupport::TestCase
     adopted = server.organization.apps.create!(name: "adopted", slug: "adopted", server: server, deploy_method: "docker")
     adopted.update_columns(container_status: "running")
     refute filled_in(server.reload, CADDY), "one that Conductor never deployed runs there too"
+    adopted.update_columns(container_status: nil)
+    tried = adopted.deployments.create!(user: User.first, status: "failed")
+    refute filled_in(server.reload, CADDY), "a deploy that failed may have left its release running"
+    tried.update_columns(status: "blocked")
+    assert filled_in(server.reload, CADDY), "one that was blocked never ran"
+    server.update!(edge_type: "none")
     adopted.destroy!
 
     app = server.organization.apps.create!(name: "live", slug: "live", server: server, deploy_method: "docker")
@@ -163,6 +169,8 @@ class EdgeDetectorTest < ActiveSupport::TestCase
     assert_equal 1, listens.("CADDY_LISTENS", "curl", '{"srv0":{"listen":[":443"],"routes":[]}}')
     assert_equal 1, listens.("CADDY_LISTENS", "curl", '{"srv0":{"listen":["[::]:8080","[::]:80"],"routes":[]}}')
     assert_equal 0, listens.("CADDY_LISTENS", "curl", '{"srv0":{"listen":[":8080"],"routes":[{"dial":"10.0.0.5:80"}]}}')
+    assert_equal 0, listens.("CADDY_LISTENS", "curl", '{"srv0":{"listen":["127.0.0.1:443","[::1]:80"],"routes":[]}}'), "one that only the server itself reaches"
+    assert_equal 1, listens.("CADDY_LISTENS", "curl", '{"srv0":{"listen":["127.0.0.1:9000","0.0.0.0:443"],"routes":[]}}')
     assert_equal 2, listens.("KAMAL_PROXY_LISTENS", "docker", "80/tcp -> 0.0.0.0:80\n80/tcp -> [::]:80\n443/tcp -> 0.0.0.0:443\n443/udp -> 0.0.0.0:443")
     assert_equal 0, listens.("KAMAL_PROXY_LISTENS", "docker", "80/tcp -> 127.0.0.1:8080\n443/tcp -> 127.0.0.1:443")
   end

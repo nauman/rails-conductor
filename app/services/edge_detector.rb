@@ -13,7 +13,7 @@ class EdgeDetector
     echo "KAMAL_PROXY_STATE:$(docker inspect kamal-proxy --format '{{.State.Status}}' 2>/dev/null || echo none)"
     echo "CADDY:$(pgrep -x caddy >/dev/null 2>&1 && echo yes || echo no)"
     echo "CADDY_ON_HOST:$(for pid in $(pgrep -x caddy 2>/dev/null); do grep -qE 'docker|containerd|libpod|kubepods|lxc' "/proc/$pid/cgroup" 2>/dev/null; [ $? -eq 1 ] && echo yes; done | head -1)"
-    echo "CADDY_LISTENS:$(curl -s --max-time 3 http://localhost:2019/config/apps/http/servers 2>/dev/null | grep -cE '"listen":[[][^{]*:(80|443)"')"
+    echo "CADDY_LISTENS:$(curl -s --max-time 3 http://localhost:2019/config/apps/http/servers 2>/dev/null | grep -cE '"listen":[[][^{]*"(0[.]0[.]0[.]0|[[]::[]])?:(80|443)"')"
     echo "KAMAL_PROXY_LISTENS:$(docker port kamal-proxy 2>/dev/null | grep '/tcp' | grep -cE '0[.]0[.]0[.]0:(80|443)$')"
     echo "CADDY_ADMIN:$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:2019/config/ 2>/dev/null || echo 000)"
     echo "PORT80:$(ss -tln 2>/dev/null | grep -cE ':80 ')"
@@ -52,16 +52,17 @@ class EdgeDetector
 
   # What runs unasked, before a Kamal deploy to a server whose web server is not on record.
   # The record decides how every app on the server is deployed, so it writes only what is
-  # proven, and only while no app was deployed or runs there: apps that run are left as they are,
-  # and `unrecorded` says what was seen. A person who asks (detect_and_update!) gets the
-  # best guess. True when the record was filled in.
-  def fill_in!
+  # proven, and only while nothing can run there: apps that run are left as they are, and
+  # `unrecorded` says what was seen. A person who asks (detect_and_update!) gets the
+  # best guess. True when the record was filled in. `rerun` says that the
+  # deploy that asks was started before, so its release may be running.
+  def fill_in!(rerun: false)
     return false if SETTLED.include?(server.edge_type)
 
     result = detect
     return false unless result&.dig(:proven)
 
-    if server.apps.any? { |app| app.ever_deployed? || app.container_running? }
+    if rerun || anything_deployed?
       @unrecorded = result[:edge_detail]
       return false
     end
@@ -142,6 +143,15 @@ class EdgeDetector
   end
 
   private
+
+  # Also a deploy that failed: its release may have started before a migration stopped it.
+  # Until it is marked deploying, a deploy has started nothing, so two first deploys at
+  # once don't keep each other from seeing the web server.
+  def anything_deployed?
+    server.apps.any? { |app| app.ever_deployed? || app.container_running? } ||
+      Deployment.where(app: server.apps).or(Deployment.where(server: server))
+                .where.not(status: %w[pending blocked building]).exists?
+  end
 
   def failure(message)
     @error = message

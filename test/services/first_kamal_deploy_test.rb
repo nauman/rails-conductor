@@ -127,6 +127,18 @@ class FirstKamalDeployTest < ActiveSupport::TestCase
     end
   end
 
+  test "a remote builder is found however deploy.yml writes it" do
+    named = ->(yaml) { write("config/deploy.yml", yaml); KamalDeployer.new(@app, @deployment, shell: @shell, ssh: Ssh.new).send(:remote_builder) }
+
+    assert_equal "ssh://deploy@builder", named.("builder:\n  remote: ssh://deploy@builder # fast\n")
+    assert_equal "ssh://deploy@builder", named.("builder: { arch: amd64, remote: ssh://deploy@builder }\n")
+    assert_equal "ssh://deploy@builder", named.("builder: {\"remote\": \"ssh://deploy@builder\", arch: amd64}\n")
+    assert_nil named.("builder:\n  # remote: ssh://deploy@builder\n  arch: amd64\n")
+    assert_nil named.("builder: { arch: amd64 } # or { remote: ssh://deploy@builder }\n")
+    assert_nil named.("builder:\n  remote:\n  arch: amd64\n")
+    assert_nil named.("builder:\n  remote: false\n")
+  end
+
   test "a transfer off a server that is down builds on the one it goes to, with that one's database" do
     box = @org.servers.create!(name: "box-b", status: "online", ip_address: "10.0.0.10", ssh_key: @server.ssh_key,
                                ssh_user: "deploy", edge_type: "caddy", edge_checked_at: Time.current)
@@ -177,6 +189,35 @@ class FirstKamalDeployTest < ActiveSupport::TestCase
 
     assert_nil @server.reload.edge_type
     assert_match(/looks like it runs behind Host Caddy.*Test connection/, @deployment.reload.log)
+  end
+
+  test "an earlier deploy of the same app that failed also leaves the record alone" do
+    @server.update_columns(edge_type: nil, edge_checked_at: nil)
+    @app.deployments.create!(user: @deployment.user, status: "failed", completed_at: 1.hour.ago)
+    @app.reload
+    SshConnection.stub(:new, ->(*, **) { Probe.new }) { deploy! }
+
+    assert_nil @server.reload.edge_type
+    assert_match(/looks like it runs behind Host Caddy/, @deployment.reload.log)
+  end
+
+  test "a deploy that is run again leaves the record alone, since its release may be running" do
+    @server.update_columns(edge_type: nil, edge_checked_at: nil)
+    @deployment.update_columns(status: "deploying", started_at: 5.minutes.ago)
+    @app.reload
+    SshConnection.stub(:new, ->(*, **) { Probe.new }) { deploy! }
+
+    assert_nil @server.reload.edge_type
+  end
+
+  test "two first deploys at once both see the web server" do
+    @server.update_columns(edge_type: nil, edge_checked_at: nil)
+    other = @org.apps.create!(name: "other", slug: "other", server: @server, deploy_method: "kamal")
+    other.deployments.create!(user: @deployment.user, status: "building", started_at: Time.current)
+    @app.reload
+    SshConnection.stub(:new, ->(*, **) { Probe.new }) { deploy! }
+
+    assert_equal "caddy", @server.reload.edge_type
   end
 
   class Probe

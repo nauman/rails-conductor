@@ -50,6 +50,7 @@ class KamalDeployer
   def deploy_server = @target_server || app.server
 
   def deploy!
+    @rerun = deployment.started_at.present? # a job that was interrupted runs again on the same row
     deployment.start!
     log "Deploying #{app.name} via Kamal (control machine: Conductor)"
     refusal = app.current_control_plane_refusal
@@ -242,11 +243,11 @@ class KamalDeployer
 
   def name_the_web_server
     detector = EdgeDetector.new(deploy_server)
-    if detector.fill_in!
+    if detector.fill_in!(rerun: @rerun)
       log "Web server on #{deploy_server.name}: #{deploy_server.edge_label}"
     elsif detector.unrecorded
       log "WARNING: #{deploy_server.name} looks like it runs behind #{detector.unrecorded}, which is not on record. " \
-          "Apps already run there, so this deploy leaves the record alone. Test connection, on the server's page, sets it."
+          "Apps were already deployed there, so this deploy leaves the record alone. Test connection, on the server's page, sets it."
     end
   end
 
@@ -458,8 +459,12 @@ class KamalDeployer
   # From deploy.yml alone: the overlay that Conductor writes names no builder.
   def remote_builder
     path = File.join(app_dir, "config", "deploy.yml")
-    remote = File.read(path)[/^\s*remote:[ \t]*([^\s#]+)/, 1] if File.exist?(path)
-    remote unless remote.to_s.delete(%("')).in?([ "", "false", "null", "~" ])
+    return unless File.exist?(path)
+
+    # Read as text, since it may hold ERB: in a block, or inline as `{ arch: amd64, remote: … }`.
+    lines = File.readlines(path).map { |line| line.sub(/(^|\s)#.*/, "") }
+    remote = lines.filter_map { |line| line[/(?:^|[{,])[ \t]*["']?remote["']?:[ \t]*["']?([^\s#,}"']+)/, 1] }.first
+    remote unless remote.in?([ "false", "null", "~" ])
   end
 
   def sync_repo_command
