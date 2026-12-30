@@ -72,4 +72,17 @@ class BuildContentionTest < ActiveSupport::TestCase
     assert_equal :failed, deployer.send(:build_outcome_for, 1)
     assert_equal :ok, deployer.send(:build_outcome_for, 0)
   end
+
+  # flock starts its command itself, with no shell in between. So does this one.
+  test "the locked build command starts Kamal" do
+    @app.update!(build_venue: "control")
+    in_a_sandbox(files: { "flock" => "#!/bin/sh\nshift 4\nexec \"$@\"\n",
+                          "bundle" => "#!/bin/sh\necho \"$BUNDLE_GEMFILE|$*\"\n" }) do |dir|
+      FileUtils.chmod(0o755, [ "#{dir}/flock", "#{dir}/bundle" ])
+      out, err, status = run_shell(deployer.send(:kamal_build_command).last, env: { "PATH" => "#{dir}:#{ENV["PATH"]}" })
+
+      assert_equal 0, status, err
+      assert_match(%r{Gemfile\|exec ruby .*kamal build push}, out)
+    end
+  end
 end

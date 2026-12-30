@@ -54,6 +54,11 @@ module NoRealRegistryInTests
 end
 RegistryVisibility.prepend(NoRealRegistryInTests)
 
+# Whether this machine happens to run Docker must not decide a test. It can build unless a
+# test says otherwise: `ControlMachine.stub(:builds_images?, false)`.
+ControlMachine.singleton_class.alias_method :remembered_builds_images?, :builds_images?
+ControlMachine.define_singleton_method(:builds_images?) { true }
+
 module ActiveSupport
   class TestCase
     # Run tests in parallel. The pg gem segfaults in forked workers on macOS, so

@@ -14,7 +14,8 @@ class PrepareServerTool
     return Result.fail("Verify that #{server.name} is yours first, on its page.") unless server.ownership_verified?
 
     unless input["confirm"] == true
-      return Result.ok(server: server.name, status: "not_started",
+      note = "Caddy already serves ports 80 and 443 here, so preparing will refuse. #{PrepareServer::BEHIND_CADDY}" if server.edge_type == "caddy"
+      return Result.ok(server: server.name, status: "not_started", **{ note: note }.compact,
                        will: [ "install Docker", "create the deploy user, with Docker access",
                                "turn on the firewall and harden SSH", "create the shared Docker network",
                                "start the web proxy on ports 80 and 443" ],

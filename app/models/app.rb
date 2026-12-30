@@ -134,16 +134,19 @@ class App < ApplicationRecord
   # NO SUBSTITUTION. A venue that cannot take the build stops the deploy and says
   # why; it does not quietly build somewhere else, because the point of choosing is
   # that the choice holds. Returns nil when the venue is usable.
-  # `control` is ALWAYS available: it means "do not hand the build to a remote
-  # daemon", and Conductor is by definition running where it is running. An earlier
-  # version required a registered self-managed app to identify the box and refused
-  # the deploy without one — which is every fresh install and every fleet that has
-  # not registered Conductor as one of its own apps. A venue check that fails for
-  # anyone who has not done unrelated bookkeeping is not a check, it is an outage.
-  def build_venue_unavailable_reason
+  # `control` needs a Docker daemon where Conductor runs, and nothing else: requiring a
+  # registered self-managed app to name the box once refused every fresh install. Only
+  # Kamal builds there; the others build on the app's server whatever this says.
+  #
+  # `server:` is the box being deployed to, which a transfer passes: the one an app is
+  # moved away from may well be the one that is down.
+  def build_venue_unavailable_reason(server: self.server)
     case build_venue
     when "control"
-      nil
+      return if !kamal? || ControlMachine.builds_images?
+
+      "Conductor's own machine has no Docker to build with. Set the build venue to target, " \
+        "the app's own server"
     when "target"
       return "#{slug} has no server" if server.nil?
       return "the target (#{server.name}) is #{server.status}" unless server.status == "online"
@@ -202,7 +205,7 @@ class App < ApplicationRecord
   def adopt_build_venue
     return unless new_record? && build_venue.blank?
 
-    self.build_venue = control_plane_permitted? ? DEFAULT_BUILD_VENUE : "target"
+    self.build_venue = control_plane_permitted? && ControlMachine.builds_images? ? DEFAULT_BUILD_VENUE : "target"
   end
 
   def rails? = app_type == "rails"

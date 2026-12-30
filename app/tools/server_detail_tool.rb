@@ -28,7 +28,7 @@ class ServerDetailTool
       status:   server.status,
       provider: server.provider.presence,
       region:   server.region.presence,
-      edge:     { type: server.edge_type, detail: server.edge_detail, detected: server.edge_detected? },
+      edge:     { type: server.edge_type, detail: server.edge_detail, detected: server.edge_detected?, checked_at: ts(server.edge_checked_at) },
       metrics: {
         cpu_percent: server.cpu_percent, # utilisation, not cores
         cpu_cores:   server.cpu_cores,   # nil = unknown
