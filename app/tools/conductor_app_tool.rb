@@ -80,6 +80,7 @@ class ConductorAppTool
         deploy_hold_reason:{ type: "string",  description: "update: why the deploy is held (shown in the preflight block)" },
         seed_on_next_deploy:{ type: "boolean", description: "update: one-shot — run db:seed on the next deploy + record it to the seed ledger, then auto-clear" },
         migrate_command:   { type: "string",  description: "create/update: pre-swap migration command, run from the NEW image in a one-off container on the app's server BEFORE traffic switches (bin/migrate, bin/rails db:migrate, or any command); gets the app's env + migration-only secrets (conductor_app_config set_env scope=migration); a failure stops the deploy. Blank clears" },
+        start_before_stop: { type: "boolean", description: "update: Kamal app behind host Caddy — start the new release next to the old one, move the visitors, then stop the old one. The host port changes with every release. Needs migrate_command when the app migrates" },
         seeds_needed:      { type: "boolean", description: "update: false = the app has no deploy seeds (silences the seed-ledger preflight warning)" },
         build_venue:       { type: "string",  enum: %w[control target], description: "update: where the image is built — control (Conductor's box) or target (the app's server)" },
         organization_slug: { type: "string",  description: "create: org slug (defaults to actor's first org)" },

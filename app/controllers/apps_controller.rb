@@ -362,7 +362,7 @@ class AppsController < ApplicationController
       :name, :slug, :app_type, :server_id, :port, :domain, :status,
       :repository_url, :branch, :app_root, :dockerfile_path, :image_name,
       :health_check_path, :ssl_enabled, :deploy_method, :notes, :self_managed,
-      :migrates, :migrate_command, :seeds_needed, :build_venue
+      :migrates, :migrate_command, :seeds_needed, :build_venue, :start_before_stop
     )
   end
 

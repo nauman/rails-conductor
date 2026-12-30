@@ -75,6 +75,25 @@ command, image, exit code and output (secrets redacted) are recorded on the depl
   with **migrates = false** for an app whose migrations are not Rails'.
 - Not available for **native** apps (no image to run it from).
 
+## Kamal behind host Caddy without a gap
+
+On a server where Caddy is the edge, Kamal has no proxy that can hold two releases, so by default Conductor stops the old release before the new one starts. Set `start_before_stop` to turn that around:
+
+1. The new release starts next to the old one, on a free port of the app's own.
+2. Conductor sends it real requests until it answers quickly.
+3. Every hostname of the app moves to it in one Caddy change, and one request through Caddy has to succeed.
+4. Only then does Kamal stop the old release.
+
+If any step fails, the visitors stay on the old release, or go back to it. Rollbacks work the same way.
+
+Before you turn it on:
+
+- An app that migrates needs a `migrate_command`, for example `bin/rails db:migrate`. Both releases use the database at once, so a migration must work with the old code too.
+- The server needs memory for two copies of the web container.
+- The image needs `sh`, `curl` and a writable `/tmp`.
+- The host port changes with every release. Read it from the app's `port`, and do not write it into other tools.
+- An app that still runs as a native service must be deployed once with the setting off.
+
 ## Verification
 
 After a deploy succeeds, Conductor checks it and records each result on the deployment

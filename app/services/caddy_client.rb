@@ -73,6 +73,9 @@ class CaddyClient
   # written by hand.
   def domains_on(upstreams) = hosts_sent_to(dials(upstreams), fetch_config)
 
+  # Where a hostname is sent, whatever the shape of its route.
+  def addresses_for(domain) = addresses_of([ domain.downcase ], fetch_config).uniq
+
   # Where an app's hostnames are now: the ones on this address, and the ones that #move_app
   # would still move there. One that has two routes, say on two http servers, can be in both.
   def app_now(domain:, upstream:, window:, own: [], keep: [])
