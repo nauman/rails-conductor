@@ -36,6 +36,38 @@ class CloudflareDnsRecordTest < ActiveSupport::TestCase
 
   def cf_creds = Credential.where(provider: "cloudflare")
 
+  # The same Cloudflare account connected a second time, as after replacing a token.
+  def connect_again(verified_at:)
+    @org.credentials.create!(name: "newer", provider: "cloudflare", api_key: "tok2",
+                             zones: @cred.zones, account_id: "a", verified_at: verified_at)
+  end
+
+  def connection_used(creds = cf_creds)
+    used = nil
+    CloudflareDnsRecord.new(creds, client_for: ->(c) { used = c; FakeClient.new })
+                       .set!(domain: "old.platepose.com", content: "203.0.113.10")
+    used
+  end
+
+  test "a connection that still passes the daily check is used before one that stopped" do
+    @cred.update_columns(verified_at: 29.days.ago)
+    newer = connect_again(verified_at: 1.day.ago)
+    assert_equal newer, connection_used
+    assert_equal newer, connection_used([ @cred, newer ])
+  end
+
+  test "between two healthy connections the choice does not depend on which was checked last" do
+    @cred.update_columns(verified_at: 2.hours.ago)
+    newer = connect_again(verified_at: 1.hour.ago)
+    assert_equal @cred, connection_used([ newer, @cred ])
+  end
+
+  test "with no healthy connection the most recently checked one is still tried" do
+    @cred.update_columns(verified_at: 29.days.ago)
+    newer = connect_again(verified_at: 5.days.ago)
+    assert_equal newer, connection_used
+  end
+
   test "upserts an A record in the owning (parent) zone" do
     fake = FakeClient.new
     res = CloudflareDnsRecord.new(cf_creds, client_for: ->(_c) { fake }).set!(domain: "old.platepose.com", content: "146.190.222.165")

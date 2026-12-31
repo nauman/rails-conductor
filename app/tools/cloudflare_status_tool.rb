@@ -4,6 +4,7 @@
 # how a fresh agent discovers the integration exists and how to use it.
 class CloudflareStatusTool
   include ActorScoped
+  include CloudflareZoneResolver
 
   DEFINITION = {
     name: "cloudflare_status",
@@ -43,7 +44,7 @@ class CloudflareStatusTool
 
     # Apps whose domain is owned by a connected zone → ready for put_behind_cloudflare.
     proxyable = visible_apps.where.not(domain: [ nil, "" ]).filter_map do |app|
-      owner = creds.find { |c| c.zones_list.any? { |z| app.domain == z["name"] || app.domain.to_s.end_with?(".#{z['name']}") } }
+      owner, = resolve_cloudflare_zone_in(creds, app.domain)
       { app: app.name, domain: app.domain, account: owner.name } if owner
     end
 
