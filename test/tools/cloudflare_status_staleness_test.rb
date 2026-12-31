@@ -47,4 +47,13 @@ class CloudflareStatusStalenessTest < ActiveSupport::TestCase
   test "a stale list carries the action that refreshes it" do
     assert_match(/verify/i, account[:zones_hint].to_s)
   end
+
+  test "an app is listed under the connection Conductor would really use" do
+    newer = @org.credentials.create!(name: "CF new", provider: "cloudflare", api_key: "tok2",
+                                     zones: @cred.zones, account_id: "acct", verified_at: Time.current)
+    @org.apps.create!(name: "Shop", repository_url: "git@github.com:acme/shop.git", domain: "shop.example.test")
+
+    listed = CloudflareStatusTool.new(user: @user).call({}).value[:proxyable_apps]
+    assert_equal [ newer.name ], listed.map { |a| a[:account] }
+  end
 end

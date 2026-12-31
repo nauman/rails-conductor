@@ -25,9 +25,22 @@ module CloudflareZoneResolver
     [ nil, nil ]
   end
 
-  # Array or relation in, usable credentials out. Kept tolerant of both because
-  # callers pass either an association or a plain list.
+  # The daily refresh re-verifies every connection, and a failure leaves the old
+  # verified_at in place. So an old date means the token has stopped answering,
+  # even though the connection still counts as verified. Two days allows for one
+  # missed refresh.
+  CLOUDFLARE_FRESH_FOR = 2.days
+
+  # Array or relation in, usable credentials out, best first. Kept tolerant of
+  # both because callers pass either an association or a plain list.
+  #
+  # Two connections can own the same zone, typically an old token and the one that
+  # replaced it. Those still passing the refresh come first, oldest connection
+  # first: by date alone, two healthy ones would swap places from day to day, and
+  # their permissions can differ. The rest stay as a last resort, latest first.
   def usable_cloudflare_credentials(credentials)
-    credentials.select { |c| c.active? && c.verified? }
+    fresh, stale = credentials.select { |c| c.active? && c.verified? }
+                              .partition { |c| c.verified_at > CLOUDFLARE_FRESH_FOR.ago }
+    fresh.sort_by(&:id) + stale.sort_by { |c| [ -c.verified_at.to_f, c.id ] }
   end
 end
