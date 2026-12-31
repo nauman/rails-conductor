@@ -83,7 +83,7 @@ nfpms:
     formats: [deb, rpm]
     maintainer: Conductor
     description: CLI for operating a self-hosted Rails fleet through Conductor.
-    license: MIT
+    license: AGPL-3.0-only
     bindir: /usr/bin
     # THE DEFECT THAT FAILED TWO RELEASES. Everything above is templated on
     # .Env.CLI_VERSION because .Version carries the `cli/` tag prefix — but nfpms
