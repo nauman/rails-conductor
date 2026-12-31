@@ -210,6 +210,16 @@ class FirstKamalDeployTest < ActiveSupport::TestCase
     assert_nil @server.reload.edge_type
   end
 
+  test "another app's deploy that is run again also keeps the record alone" do
+    @server.update_columns(edge_type: nil, edge_checked_at: nil)
+    other = @org.apps.create!(name: "other", slug: "other", server: @server, deploy_method: "kamal")
+    other.deployments.create!(user: @deployment.user, status: "deploying", started_at: 5.minutes.ago).start!
+    @app.reload
+    SshConnection.stub(:new, ->(*, **) { Probe.new }) { deploy! }
+
+    assert_nil @server.reload.edge_type
+  end
+
   test "two first deploys at once both see the web server" do
     @server.update_columns(edge_type: nil, edge_checked_at: nil)
     other = @org.apps.create!(name: "other", slug: "other", server: @server, deploy_method: "kamal")

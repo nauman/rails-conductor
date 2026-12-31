@@ -54,15 +54,14 @@ class EdgeDetector
   # The record decides how every app on the server is deployed, so it writes only what is
   # proven, and only while nothing can run there: apps that run are left as they are, and
   # `unrecorded` says what was seen. A person who asks (detect_and_update!) gets the
-  # best guess. True when the record was filled in. `rerun` says that the
-  # deploy that asks was started before, so its release may be running.
-  def fill_in!(rerun: false)
+  # best guess. True when the record was filled in.
+  def fill_in!
     return false if SETTLED.include?(server.edge_type)
 
     result = detect
     return false unless result&.dig(:proven)
 
-    if rerun || anything_deployed?
+    if anything_deployed?
       @unrecorded = result[:edge_detail]
       return false
     end

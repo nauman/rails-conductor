@@ -50,7 +50,6 @@ class KamalDeployer
   def deploy_server = @target_server || app.server
 
   def deploy!
-    @rerun = deployment.started_at.present? # a job that was interrupted runs again on the same row
     deployment.start!
     log "Deploying #{app.name} via Kamal (control machine: Conductor)"
     refusal = app.current_control_plane_refusal
@@ -243,7 +242,7 @@ class KamalDeployer
 
   def name_the_web_server
     detector = EdgeDetector.new(deploy_server)
-    if detector.fill_in!(rerun: @rerun)
+    if detector.fill_in!
       log "Web server on #{deploy_server.name}: #{deploy_server.edge_label}"
     elsif detector.unrecorded
       log "WARNING: #{deploy_server.name} looks like it runs behind #{detector.unrecorded}, which is not on record. " \

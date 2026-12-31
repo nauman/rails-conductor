@@ -198,8 +198,10 @@ class Deployment < ApplicationRecord
     line.sub(/\A\[[^\]]*\]\s*/, "").sub(/\AERROR:\s*/, "").strip.presence
   end
 
+  # A job that was interrupted runs again on the same row. Its release may be running
+  # by then, so the row never goes back to "building", which says nothing was started.
   def start!
-    update!(status: "building", started_at: Time.current)
+    update!(status: started_at ? "deploying" : "building", started_at: Time.current)
   end
 
   def mark_deploying!
