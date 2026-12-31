@@ -192,11 +192,13 @@ class KamalDeployerTest < ActiveSupport::TestCase
   test "refuses to deploy onto a host-Caddy box when config lacks an explicit proxy: false" do
     @server.update!(edge_type: "caddy")
     @app.update!(port: 9080)
+    @app.update_columns(self_describing: false) # one from before Conductor wrote the config
     write_checkout_file("config/deploy.yml", "service: appone\nservers:\n  web:\n    hosts:\n      - 10.0.0.9\n")
     shell = FakeShell.new(success: true)
     deploy_with(shell)
 
     assert_equal "failed", @deployment.reload.status
+    assert_match(/kamal-proxy must be OFF/, @deployment.log)
     cmds = shell.runs.map { |r| r[:command].last }
     refute cmds.any? { |c| c.include?("kamal deploy") }, "must block BEFORE kamal deploy"
   end

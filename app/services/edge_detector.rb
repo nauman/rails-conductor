@@ -4,22 +4,27 @@
 # kamal-proxy-configured app landing on a Caddy host).
 class EdgeDetector
   EDGE_TYPES = %w[caddy kamal_proxy other none unknown].freeze
+  # The two that decide how an app is deployed.
+  SETTLED = %w[caddy kamal_proxy].freeze
 
   # Non-privileged probes (deploy user is in the docker group; no sudo needed).
   DETECT_COMMAND = <<~BASH
     echo "KAMAL_PROXY:$(docker ps --filter 'name=^/kamal-proxy$' --format '{{.Image}}' 2>/dev/null | head -1)"
     echo "KAMAL_PROXY_STATE:$(docker inspect kamal-proxy --format '{{.State.Status}}' 2>/dev/null || echo none)"
     echo "CADDY:$(pgrep -x caddy >/dev/null 2>&1 && echo yes || echo no)"
+    echo "CADDY_ON_HOST:$(for pid in $(pgrep -x caddy 2>/dev/null); do grep -qE 'docker|containerd|libpod|kubepods|lxc' "/proc/$pid/cgroup" 2>/dev/null; [ $? -eq 1 ] && echo yes; done | head -1)"
+    echo "CADDY_LISTENS:$(curl -s --max-time 3 http://localhost:2019/config/apps/http/servers 2>/dev/null | grep -cE '"listen":[[][^{]*"(0[.]0[.]0[.]0|[[]::[]])?:(80|443)"')"
+    echo "KAMAL_PROXY_LISTENS:$(docker port kamal-proxy 2>/dev/null | grep '/tcp' | grep -cE '0[.]0[.]0[.]0:(80|443)$')"
     echo "CADDY_ADMIN:$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:2019/config/ 2>/dev/null || echo 000)"
     echo "PORT80:$(ss -tln 2>/dev/null | grep -cE ':80 ')"
     echo "PORT443:$(ss -tln 2>/dev/null | grep -cE ':443 ')"
   BASH
 
-  attr_reader :server, :ssh, :error
+  attr_reader :server, :ssh, :error, :unrecorded
 
-  def initialize(server)
+  def initialize(server, ssh: SshConnection.new(server))
     @server = server
-    @ssh = SshConnection.new(server)
+    @ssh = ssh
     @error = nil
   end
 
@@ -41,6 +46,30 @@ class EdgeDetector
     record_edge_change(previous, result[:edge_type]) if previous.present? && previous != result[:edge_type]
     true
   rescue => e
+    failure("Update failed: #{e.message}")
+    false
+  end
+
+  # What runs unasked, before a Kamal deploy to a server whose web server is not on record.
+  # The record decides how every app on the server is deployed, so it writes only what is
+  # proven, and only while nothing can run there: apps that run are left as they are, and
+  # `unrecorded` says what was seen. A person who asks (detect_and_update!) gets the
+  # best guess. True when the record was filled in.
+  def fill_in!
+    return false if SETTLED.include?(server.edge_type)
+
+    result = detect
+    return false unless result&.dig(:proven)
+
+    if anything_deployed?
+      @unrecorded = result[:edge_detail]
+      return false
+    end
+
+    server.update!(edge_type: result[:edge_type], edge_detail: result[:edge_detail], edge_checked_at: Time.current)
+    true
+  rescue StandardError => e
+    server.restore_attributes # the deploy goes on with what is on record
     failure("Update failed: #{e.message}")
     false
   end
@@ -99,9 +128,12 @@ class EdgeDetector
       # Flag the exact trap seen in production: a kamal-proxy container sitting
       # inert behind a Caddy edge.
       detail += " — note: an inert kamal-proxy container is also present" if proxy_present && !proxy_running
-      { edge_type: "caddy", edge_detail: detail }
+      # An app may run a Caddy of its own, and a Caddy may stand behind another web server.
+      proven = v["CADDY_ON_HOST"] == "yes" && v["CADDY_LISTENS"].to_i.positive? && port_edge && !proxy_running
+      { edge_type: "caddy", edge_detail: detail, proven: proven }
     elsif proxy_running
-      { edge_type: "kamal_proxy", edge_detail: "kamal-proxy (#{v['KAMAL_PROXY']})" }
+      { edge_type: "kamal_proxy", edge_detail: "kamal-proxy (#{v['KAMAL_PROXY']})",
+        proven: v["KAMAL_PROXY_LISTENS"].to_i == 2 }
     elsif port_edge
       { edge_type: "other", edge_detail: "Unrecognized service on :80/:443" }
     else
@@ -110,6 +142,15 @@ class EdgeDetector
   end
 
   private
+
+  # Also a deploy that failed: its release may have started before a migration stopped it.
+  # Until it is marked deploying, a deploy has started nothing, so two first deploys at
+  # once don't keep each other from seeing the web server.
+  def anything_deployed?
+    server.apps.any? { |app| app.ever_deployed? || app.container_running? } ||
+      Deployment.where(app: server.apps).or(Deployment.where(server: server))
+                .where.not(status: %w[pending blocked building]).exists?
+  end
 
   def failure(message)
     @error = message

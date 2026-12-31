@@ -65,14 +65,24 @@ class DeployPreflight
 
   def venue_check
     return skip(:venue, "Build venue", "native app — no image is built") if @app.build_location_summary.nil?
+    # Not a refusal: only the checkout says whether anything is built there at all, and
+    # the deploy asks it before it starts.
+    if @app.build_venue == "control" && !built_by_ci? && (reason = @app.build_venue_unavailable_reason)
+      return warn(:venue, "Build venue", "#{reason}, unless its deploy.yml names a remote builder.")
+    end
     unless @app.build_venue_inherited?
       return ok(:venue, "Build venue", "#{@app.build_venue} (chosen)")
     end
 
     warn(:venue, "Build venue",
          "this app has not chosen where it builds, so the venue is still whatever the SSH key " \
-         "configuration happens to select — today that is #{@app.build_location_summary}. " \
-         "Choosing `control` builds on Conductor's own box instead of the machine serving this app.")
+         "configuration happens to select — today that is #{@app.build_location_summary}. " +
+         (ControlMachine.builds_images? ? "Choosing `control` builds on Conductor's own box instead of the machine serving this app." : "Choosing `target` keeps it on the app's own server."))
+  end
+
+  # As in KamalDeployer: CI's image is used where one is needed before the swap.
+  def built_by_ci?
+    @app.ci_build_workflow.present? && (@app.migrate_command.present? || @app.server&.edge_type == "caddy")
   end
 
   # Where the image gets built, BEFORE the click rather than in a log afterwards.

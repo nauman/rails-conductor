@@ -82,6 +82,9 @@
                   <% if @server.edge_detail.present? %>
                     <span class="mt-1 block font-mono text-2xs text-muted"><%= @server.edge_detail %></span>
                   <% end %>
+                  <% if @server.edge_checked_at %>
+                    <span class="mt-1 block font-mono text-2xs text-muted">checked <%= time_ago_in_words(@server.edge_checked_at) %> ago</span>
+                  <% end %>
                 <% else %>
                   <span class="font-mono text-2xs text-muted">unknown — run Test connection</span>
                 <% end %>

@@ -69,4 +69,36 @@ class BuildVenueTest < ActiveSupport::TestCase
 
     assert_match(/ssh key/i, @app.build_venue_unavailable_reason.to_s)
   end
+
+  test "a new app builds on its own server where Conductor has no Docker" do
+    ControlMachine.stub(:builds_images?, false) do
+      app = @org.apps.create!(name: "apptwo", slug: "apptwo", server: @target, deploy_method: "kamal",
+                              port: 3001, repository_url: "https://github.com/x/z.git")
+      assert_equal "target", app.build_venue
+    end
+  end
+
+  test "a build Conductor's machine cannot do is named, and does not hold up a Docker app" do
+    @app.update!(build_venue: "control")
+    ControlMachine.stub(:builds_images?, false) do
+      assert_match(/no Docker.*target/, @app.build_venue_unavailable_reason)
+      assert_equal :warn, venue_row.status
+
+      @app.update!(deploy_method: "docker")
+      assert_nil @app.build_venue_unavailable_reason, "it builds on its own server whatever the venue says"
+      assert_equal :ok, venue_row.status
+    end
+  end
+
+  test "a transfer asks about the server that it goes to" do
+    key = @org.ssh_keys.create!(name: "k", private_key: valid_private_key)
+    @app.update!(build_venue: "target")
+    @target.update!(status: "offline", ssh_key: key)
+    @control.update!(ssh_key: key)
+
+    assert_match(/offline/, @app.build_venue_unavailable_reason)
+    assert_nil @app.build_venue_unavailable_reason(server: @control)
+  end
+
+  def venue_row = DeployPreflight.new(@app).check.checks.find { |c| c.key == :venue }
 end

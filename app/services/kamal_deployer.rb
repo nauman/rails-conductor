@@ -61,6 +61,10 @@ class KamalDeployer
     # discovering it after a clone buries it under whatever else went wrong first.
     return false unless verify_build_venue
 
+    # What fronts the server decides the config below, and a server nobody has looked at
+    # since it was added has no answer on record.
+    name_the_web_server
+
     deployment.mark_deploying!
     FileUtils.mkdir_p(workspace)
     @key_file = write_ssh_key
@@ -84,19 +88,23 @@ class KamalDeployer
 
     return false unless run_step("Syncing repo", sync_repo_command, env: git_env)
     return false unless verify_app_root
+    return false unless verify_control_build
     return false unless verify_synced_head
     # Caddy is only the edge; Kamal still owns this deploy transaction. The
     # Caddy-specific post-boot route assertion must run in this class, not in
     # AppDeployer: deploy_method=kamal always reaches KamalDeployer. The Caddy
     # path reuses one fixed host port, so it must validate every hostname after
     # boot rather than looking for a changed candidate port.
-    return false unless verify_proxy_off_on_caddy_edge
+    # A self-describing app says `proxy: false` in the overlay, which is not written
+    # yet: it is asked below.
+    return false unless app.self_describing? || verify_proxy_off_on_caddy_edge
     record_commit_sha
     return false unless verify_required_secrets
     materialize_master_key
     write_secrets_file
     return false unless prepare_side_by_side
     write_self_describing_config if app.self_describing?
+    return false unless !app.self_describing? || verify_proxy_off_on_caddy_edge
     # Before anything is built or pushed: the last point at which stopping keeps
     # the source unpublished. See ImageVisibilityGate for why it lives here and
     # not in the preflight.
@@ -218,7 +226,31 @@ class KamalDeployer
   # decorative — and relocating a build is exactly how an app ends up compiling on
   # the machine it serves from, which is the thing the choice exists to prevent.
   def verify_build_venue
-    reason = app.build_venue_unavailable_reason
+    return true if app.build_venue == "control" # verify_control_build, once there is a checkout
+
+    refuse_build_venue(app.build_venue_unavailable_reason(server: deploy_server))
+  end
+
+  # Whether anything is built here at all is for the repository to say: it may name a
+  # remote builder, and CI may make the image.
+  def verify_control_build
+    return true unless app.build_venue == "control"
+    return true if remote_builder || (app.ci_build_workflow.present? && prebuilt_release? && @target_sha.present?)
+
+    refuse_build_venue(app.build_venue_unavailable_reason(server: deploy_server))
+  end
+
+  def name_the_web_server
+    detector = EdgeDetector.new(deploy_server)
+    if detector.fill_in!
+      log "Web server on #{deploy_server.name}: #{deploy_server.edge_label}"
+    elsif detector.unrecorded
+      log "WARNING: #{deploy_server.name} looks like it runs behind #{detector.unrecorded}, which is not on record. " \
+          "Apps were already deployed there, so this deploy leaves the record alone. Test connection, on the server's page, sets it."
+    end
+  end
+
+  def refuse_build_venue(reason)
     return true if reason.nil?
 
     fail_with("build venue '#{app.build_venue}' cannot take this build: #{reason}. " \
@@ -236,7 +268,8 @@ class KamalDeployer
     end
     unless missing.empty?
       fail_with("Missing required env var(s): #{missing.join(', ')}. " \
-                "Add them under the app's Environment Variables (mark as secret), then redeploy.")
+                "Add them under the app's Environment Variables (mark as secret), then redeploy. " \
+                "One that this app is meant to run without can be added with an empty value.")
       return false
     end
 
@@ -408,10 +441,9 @@ class KamalDeployer
   # rather than discovering from a CPU graph. Read-only, and never fatal: failing
   # a deploy over a log line would be absurd.
   def record_build_location
-    config = Dir[File.join(app_dir, "config", "deploy*.yml")].min
-    return unless config
+    return if Dir[File.join(app_dir, "config", "deploy*.yml")].empty?
 
-    remote = File.read(config)[/^\s*remote:\s*(\S+)/, 1]
+    remote = remote_builder
     host = remote.presence || CONTROL_MACHINE
     log(remote ? "build host: REMOTE #{remote} — this app builds on another machine, and if that " \
                  "machine also serves traffic the build competes with it"
@@ -421,6 +453,17 @@ class KamalDeployer
     app.update_columns(build_host: host) if app.build_host != host
   rescue StandardError => e
     log("build host: could not be read from the checkout (#{e.class})")
+  end
+
+  # From deploy.yml alone: the overlay that Conductor writes names no builder.
+  def remote_builder
+    path = File.join(app_dir, "config", "deploy.yml")
+    return unless File.exist?(path)
+
+    # Read as text, since it may hold ERB: in a block, or inline as `{ arch: amd64, remote: … }`.
+    lines = File.readlines(path).map { |line| line.sub(/(^|\s)#.*/, "") }
+    remote = lines.filter_map { |line| line[/(?:^|[{,])[ \t]*["']?remote["']?:[ \t]*["']?([^\s#,}"']+)/, 1] }.first
+    remote unless remote.in?([ "false", "null", "~" ])
   end
 
   def sync_repo_command
@@ -1020,11 +1063,14 @@ class KamalDeployer
   #
   # Target-venue builds run on the app's own server, so locking them here would
   # serialise builds that never contend for the same CPU.
+  #
+  # `env`, because flock executes its argument itself: kamal_bin starts with a
+  # BUNDLE_GEMFILE= assignment, which only a shell or env understands.
   def with_build_lock(command)
     return "#{kamal_bin} #{command}" unless app.build_venue == "control"
 
     "flock --nonblock --conflict-exit-code #{LOCK_BUSY_EXIT} #{BUILD_LOCK_PATH} " \
-      "#{kamal_bin} #{command}"
+      "env #{kamal_bin} #{command}"
   end
 
   # A busy builder is CONTENTION, not a red build. Reporting it as a failure would
@@ -1197,6 +1243,9 @@ class KamalDeployer
     # inherited_registry_pairs already decided precedence (an app's own non-blank
     # value wins), so merge outright: `||=` would keep a blank app value over it.
     env.merge!(app.inherited_registry_pairs.to_h)
+    # The generated secrets file is pointers (DATABASE_URL=$DATABASE_URL), so an address
+    # Conductor derives has to be here too, or the container starts with an empty one.
+    env.merge!(app.derived_database_urls(server: deploy_server))
     # Some legacy app repos use this ERB selector to choose their Caddy branch.
     # Keep that grammar at the adapter boundary, derived from the canonical
     # App#port, so the stored env value can neither drift nor follow an app onto

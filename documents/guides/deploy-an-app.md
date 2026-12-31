@@ -37,7 +37,7 @@ Set the method on the app (UI **Edit app**, or the `update_app` MCP tool).
 Triggering a deploy (the **Deploy** button, or the `deploy_app` MCP tool) creates a `Deployment` and dispatches by method:
 
 1. **Clone / sync** the repo to the target commit (using your [GitHub connection](connect-github) for private repos).
-2. **Build** the release (Kamal builds on the target's daemon over SSH — no docker socket mounted into Conductor).
+2. **Build** the release (Kamal builds on the target's daemon over SSH — no docker socket mounted into Conductor). A Kamal app can be set to build on Conductor's own machine instead (`build_venue=control`), if that machine has Docker.
 3. **Release** + health-check, then mark the deployment succeeded or failed.
 
 Watch progress live:
@@ -74,6 +74,14 @@ command, image, exit code and output (secrets redacted) are recorded on the depl
 - The post-deploy check stays: `db:abort_if_pending_migrations` in the live release. Turn it off
   with **migrates = false** for an app whose migrations are not Rails'.
 - Not available for **native** apps (no image to run it from).
+
+## Kamal behind host Caddy
+
+Conductor needs to know that Caddy serves the server, because Kamal's own proxy must then stay off. If a server's web server is not on record yet, it looks before a Kamal deploy, and writes `proxy: false` into the config it generates. It records only what it is sure of, and leaves a server alone once apps have been deployed there: then the deploy log says what it saw. If the server's page shows the wrong one, or you switch from one to the other, run **Test connection** on its page.
+
+A server that already runs Caddy does not have to be prepared. The deploy user only has to be able to use Docker.
+
+A deploy stops when the repository's `deploy.yml` names a secret that the app does not have. If the app is meant to run without it, add it with an empty value.
 
 ## Kamal behind host Caddy without a gap
 

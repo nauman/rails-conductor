@@ -26,6 +26,9 @@ class PrepareServer
                     "today will work for the new deploy user instead. If you log in with a password, " \
                     "add your own SSH key to the server first.".freeze
 
+  BEHIND_CADDY = "Or keep Caddy: Conductor can deploy apps behind it without preparing the server, " \
+                 "once the deploy user can use Docker.".freeze
+
   Result = Struct.new(:ok, :steps, :audit_status, :error, keyword_init: true) do
     def ok? = ok
   end
@@ -187,7 +190,7 @@ class PrepareServer
 
     @privileged = @harden.privileged_ssh or return failed(@harden.no_privileged_access)
 
-    run("check", CHECK, @privileged) or return failed
+    run("check", CHECK, @privileged) or return failed(with_the_web_server_named(@error))
     run("packages", PACKAGES, @privileged) or return failed
     run("docker", DOCKER, @privileged) or return failed
 
@@ -236,6 +239,17 @@ class PrepareServer
   end
 
   def failed(message = @error) = Result.new(ok: false, steps: @steps, error: message)
+
+  # A refusal is often the first look at what runs there, so it is kept: an app can be
+  # deployed behind Caddy, and only the record says that it has to be.
+  def with_the_web_server_named(error)
+    return error unless error.include?("is already used by caddy")
+
+    EdgeDetector.new(@server, ssh: @privileged).fill_in!
+    return error unless @server.edge_type == "caddy"
+
+    "#{error} #{BEHIND_CADDY}"
+  end
 
   # So the pages and the deploy preflight see the server as it is now.
   def refresh_what_conductor_knows

@@ -80,6 +80,34 @@ class PrepareServerTest < ActiveSupport::TestCase
     assert_equal "port 80 is already used by nginx.", prepare(root: ssh).error
   end
 
+  # The one connection that a bare server accepts answers both questions.
+  def refused(message, probe)
+    ssh = FakeSsh.new(:root, @log)
+    ssh.define_singleton_method(:execute_with_status) do |_|
+      { success: false, exit_code: 3, stdout: "", output: "", stderr: "#{message}\n" }
+    end
+    ssh.define_singleton_method(:execute) { |_| probe }
+    ssh.define_singleton_method(:success?) { true }
+    prepare(root: ssh).error
+  end
+
+  CADDY_HERE = "KAMAL_PROXY:\nKAMAL_PROXY_STATE:none\nCADDY:yes\nCADDY_ON_HOST:yes\nCADDY_LISTENS:1\nCADDY_ADMIN:200\nPORT80:1\nPORT443:1\n".freeze
+
+  test "a refusal over Caddy says it can stay, and puts it on record" do
+    assert_match(/already used by caddy\. Or keep Caddy/, refused("port 80 is already used by caddy.", CADDY_HERE))
+    assert_equal "caddy", @server.reload.edge_type
+  end
+
+  test "a refusal never overturns what is on record, and one over something else does not look" do
+    @server.update!(edge_type: "kamal_proxy")
+    assert_equal "port 80 is already used by caddy.", refused("port 80 is already used by caddy.", CADDY_HERE)
+    assert_equal "kamal_proxy", @server.reload.edge_type
+
+    @server.update!(edge_type: nil)
+    assert_equal "Postgres accepts connections.", refused("Postgres accepts connections.", CADDY_HERE)
+    assert_nil @server.reload.edge_type
+  end
+
   # The way back is set before anything touches the way in, and taken away only by a
   # new login as deploy.
   test "a server deploy cannot reach after hardening is left to undo itself, and says so" do

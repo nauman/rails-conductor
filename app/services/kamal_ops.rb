@@ -140,6 +140,9 @@ class KamalOps
     # Same as a deploy: Kamal evaluates the repo's deploy.yml first, and it may
     # ENV.fetch the registry login the organization now supplies.
     env.merge!(@app.inherited_registry_pairs.to_h)
+    # And as in a deploy, the pointers in the generated secrets file resolve from here:
+    # `app boot` would otherwise restart the app with an empty DATABASE_URL.
+    env.merge!(@app.derived_database_urls(server: server))
     env["DEPLOY_SERVER_IP"] ||= server&.ip_address
     env["DEPLOY_SSH_USER"]  ||= server&.ssh_user_or_default
     env["APP_HOST"]         ||= @app.domain if @app.domain.present?
