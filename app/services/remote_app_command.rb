@@ -19,6 +19,8 @@ class RemoteAppCommand
   LOOKUP_BUDGET = 20
   # What the server prints before its answer. A login banner comes before these.
   LISTED = "__CONDUCTOR_CONTAINERS__"
+  # After the last container. A list without it may lack the one that shows a doubt.
+  LIST_ENDED = "__CONDUCTOR_CONTAINERS_END__"
   STARTED = "__CONDUCTOR_OUTPUT__"
   # After the last of the output. Without it some output did not arrive, even when the
   # exit status did: the two come separately.
@@ -49,11 +51,20 @@ class RemoteAppCommand
     container, problem = find_container([ LOOKUP_BUDGET, timeout ].min)
     return problem if problem
 
-    left = [ timeout - (monotonic_now - started), 1 ].max
+    left = timeout - (monotonic_now - started)
+    return outcome(:not_started, error: "Finding the container took all the time there was.") unless left.positive?
+    return outcome(:not_started, error: "#{@app.name} was moved or changed while its container was looked up. Try again.") if changed?
+
     read(@ssh.execute_with_status(exec_command(container.id, argv), timeout: left), container)
   end
 
   private
+
+  # The container was looked for on the server, and by the labels, that the app had then.
+  def changed?
+    form = %i[server_id deploy_method infra_revision]
+    App.where(id: @app.id).pick(*form) != form.map { |name| @app.public_send(name) }
+  end
 
   def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -64,15 +75,15 @@ class RemoteAppCommand
   def find_container(timeout)
     labels = %w[service role conductor.infra_revision destination].map { |label| %({{json (.Label "#{label}")}}) }
     format = "[#{[ '{{json .ID}}', *labels ].join(',')}]"
-    reply = @ssh.execute_with_status("echo #{LISTED}; docker ps --no-trunc --format #{Shellwords.escape(format)}", timeout: timeout)
+    reply = @ssh.execute_with_status("echo #{LISTED}; docker ps --no-trunc --format #{Shellwords.escape(format)} && echo #{LIST_ENDED}", timeout: timeout)
     unless reply[:success]
-      return nil, outcome(:not_started, error: reply[:error].presence || reply[:stderr].presence || "The server did not answer in time.")
+      return nil, outcome(:not_started, error: reply[:error].presence || reply[:stderr].presence || "The server did not answer in time.", cut: reply[:timed_out])
     end
 
-    _, listed, containers = reply[:stdout].to_s.partition("#{LISTED}\n")
-    return nil, outcome(:not_started, error: "The server's list of containers did not arrive.") if listed.empty?
+    *containers, last = reply[:stdout].to_s.partition("#{LISTED}\n").last.lines(chomp: true)
+    return nil, outcome(:not_started, error: "The server's list of containers did not arrive whole.") unless last == LIST_ENDED
 
-    choose(containers.lines.map { |line| Container.new(*JSON.parse(line)) })
+    choose(containers.map { |line| Container.new(*JSON.parse(line)) })
   rescue JSON::ParserError, ArgumentError
     [ nil, outcome(:not_started, error: "The server's list of containers could not be read.") ]
   end
@@ -80,16 +91,15 @@ class RemoteAppCommand
   # Docker lists the newest first, and that order is kept: while two releases overlap,
   # the new one is asked.
   def choose(running)
-    mine = running.select { |container| belongs?(container) && current?(container) }
-    web = mine.select { |container| container.role == "web" }
-    mine = web if web.any?
-    return nil, outcome(:no_container) if mine.empty?
+    current = running.select { |container| current?(container) }
+    mine = service_names.lazy.map { |name| current.select { |container| container.service == name && app_container?(container) } }.find(&:any?)
+    return nil, outcome(:no_container) unless mine
 
-    if mine.map(&:destination).uniq.many?
-      return nil, outcome(:ambiguous, error: "#{@app.name} runs here in more than one environment (#{mine.map { |c| c.destination.presence || 'none' }.uniq.to_sentence}), so Conductor cannot tell which one is meant.")
+    if (doubt = doubt_about(mine))
+      return nil, outcome(:ambiguous, error: doubt)
     end
 
-    container = mine.first
+    container = mine.find { |one| one.role == "web" } || mine.first
     if (other = also_claimed_by(container.service))
       return nil, outcome(:ambiguous, error: "#{other.name} can have containers with the label service=#{container.service} too, so Conductor cannot tell whose this is.")
     end
@@ -97,13 +107,32 @@ class RemoteAppCommand
     [ container, nil ]
   end
 
-  # By label only. The container name follows the app's name, which another app may have had.
+  # The service labels this app's containers can have, the surest first. Labels only: the
+  # container's name follows the app's name, which another app may have had.
+  # A Kamal config that Conductor wrote says the app's own service name. One from the app's
+  # repository may say it without separators.
+  def service_names
+    return [ @app.resource_key ] unless @app.kamal?
+
+    @app.self_describing? ? [ @app.kamal_service ] : @app.kamal_service_candidates
+  end
+
   # Kamal gives every container of an app a role, and none to an accessory: another app's
   # database can carry a service label that looks like this app's name.
-  def belongs?(container)
-    return true if container.service == @app.resource_key
+  def app_container?(container) = !@app.kamal? || container.role.present?
 
-    @app.kamal? && container.role.present? && @app.kamal_service_candidates.include?(container.service)
+  # Why it is not clear which of these is meant, or nil.
+  def doubt_about(containers)
+    environments = containers.map { |container| container.destination.to_s }.uniq
+    if environments.many?
+      return "#{@app.name} runs here in more than one environment (#{environments.map { |name| name.presence || 'none' }.to_sentence}), so Conductor cannot tell which one is meant."
+    end
+    unless [ "", KamalConfig::DESTINATION ].include?(environments.first)
+      return "Only the environment #{environments.first} of #{@app.name} runs here, and Conductor runs commands in #{KamalConfig::DESTINATION} only."
+    end
+
+    roles = containers.map(&:role).uniq
+    "#{@app.name} has no web container here and several others (#{roles.to_sentence}), so Conductor cannot tell which one is meant." if roles.many? && roles.exclude?("web")
   end
 
   # A container from before the app changed form runs old code. One without the label was
@@ -145,7 +174,7 @@ class RemoteAppCommand
       # Only the server's own refusal proves that nothing ran. Otherwise the marker may
       # have been lost on the way, and the program's output with it.
       _, refused, why = before.partition(REFUSED)
-      refused.present? ? outcome(:not_started, error: why.strip, **answer) : outcome(:unknown, error: reply[:stderr].presence, **answer)
+      refused.present? ? outcome(:not_started, error: why.strip, **answer) : outcome(:unknown, error: reply[:stderr].presence, cut: true, **answer)
     else outcome(reply[:exit_code].zero? ? :succeeded : :failed, exit_code: reply[:exit_code], **answer)
     end
   end
@@ -159,7 +188,8 @@ class RemoteAppCommand
     { output: @mask.mask(bytes.byteslice(0, MAX_OUTPUT), cut: truncated), truncated: truncated }
   end
 
-  def outcome(status, output: "", truncated: false, error: nil, **rest)
-    Result.new(status: status, output: output, truncated: truncated, error: error && @mask.mask(error), **rest)
+  # `cut:` says that the error may not have arrived whole.
+  def outcome(status, output: "", truncated: false, error: nil, cut: false, **rest)
+    Result.new(status: status, output: output, truncated: truncated, error: error && @mask.mask(error, cut: cut), **rest)
   end
 end

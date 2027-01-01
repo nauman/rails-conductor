@@ -59,6 +59,19 @@ class AppSecretMaskTest < ActiveSupport::TestCase
     assert_equal "[HIDDEN]", mask("first-line\nsec", "first-line\r\nsecond-line", cut: true)
   end
 
+  test "hides a secret as JSON prints it" do
+    assert_equal '{"a":"[HIDDEN]"}', mask({ a: 'pa"ss&word' }.to_json, 'pa"ss&word')
+    assert_equal '{"a":"[HIDDEN]"}', mask(JSON.generate(a: 'pa"ss&word'), 'pa"ss&word')
+  end
+
+  test "a line keeps the spaces at its ends when it is hidden" do
+    assert_equal "x [HIDDEN]", mask("x abcdefghijklmn  ", "first\nabcdefghijklmn  ")
+  end
+
+  test "a secret that is not valid text is hidden and breaks nothing" do
+    assert_equal "a [HIDDEN]", mask("a pa\xFFss".b, "pa\xFFss")
+  end
+
   test "a short line of a long secret is not hidden on its own" do
     assert_equal "a short-line", mask("a short-line", "0123456789abcdefghij\nshort-line")
   end
@@ -103,9 +116,32 @@ class AppSecretMaskTest < ActiveSupport::TestCase
       assert_equal "failed: [HIDDEN]", masked("failed: my-db-pass")
     end
 
+    test "hides settings that other logs treat as secret, but not an everyday value" do
+      { "BASIC_AUTH" => "admin-login", "WEBHOOK_SIGNATURE" => "sig-value", "PASSWORD_SALT" => "salt-value" }.each { |key, value| @app.env_variables.create!(key: key, value: value, secret: false) }
+      @app.env_variables.create!(key: "AUTH_ENABLED", value: "true", secret: false)
+
+      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] true", masked("admin-login sig-value salt-value true")
+    end
+
+    test "knows the app's webhook secret and deploy key" do
+      key = valid_private_key
+      @app.create_deploy_key!(private_key: key, public_key: "ssh-rsa AAAA")
+
+      assert_equal "[HIDDEN]", masked(@app.webhook_secret)
+      assert_equal "[HIDDEN]", masked(key.lines[1].chomp)
+    end
+
+    test "an address whose password decodes to broken text does not stop every command" do
+      @app.env_variables.create!(key: "QUEUE", value: "amqp://u:pass%FFword@queue/", secret: false)
+
+      assert_equal "[HIDDEN] [HIDDEN]", masked("pass%FFword pass\xFFword".b)
+    end
+
     test "hides a password in an address that should have been encoded and was not" do
       { "redis+tls://default:p?ss/w#rd@redis:6379/0" => "p?ss/w#rd", "postgres://u:plain-pass@db/app?note=a@b" => "plain-pass",
-        "postgres://app:abc+def%21@db:5432/prod" => "abc+def!" }.each do |url, password|
+        "postgres://app:abc+def%21@db:5432/prod" => "abc+def!", "postgres://u:two words@db/app" => "two words",
+        "postgres://u:sl/ash@db/app?mail=a@b.example" => "sl/ash", "postgres://db/app?user=u&password=in-query" => "in-query",
+        "host=db user=u password=in-dsn dbname=app" => "in-dsn" }.each do |url, password|
         @app.env_variables.destroy_all
         @app.env_variables.create!(key: "ADDRESS", value: url, secret: false)
         assert_equal "[HIDDEN]", masked(password), url

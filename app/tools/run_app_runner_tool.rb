@@ -117,7 +117,7 @@ class RunAppRunnerTool
     organization = app.organization || app.server.organization
     record = AppCommandRun.create!(
       organization: organization, app: app, app_name: app.name, server: app.server, server_name: app.server.name,
-      user: @user, command: argv.map { |part| mask.mask(part) }
+      user: @user, command: mask.mask_parts(argv)
     )
     res = RemoteAppCommand.new(app, mask: mask).run(argv, timeout: DEADLINE)
     record.finish!(res.status, exit_code: res.exit_code)
@@ -138,6 +138,10 @@ class RunAppRunnerTool
       message:        command_message(app, res),
       _organization:  organization
     })
+  rescue StandardError => e
+    # The message goes to the caller, the MCP log and the chat, and may quote the command.
+    doubt = record ? "Conductor failed while it ran the command, which may have run. Check its effect before trying again." : "Nothing ran."
+    Result.fail("#{doubt} #{mask&.mask(e.message)}".strip)
   ensure
     record.finish!(:unknown) if record&.status == "running"
   end

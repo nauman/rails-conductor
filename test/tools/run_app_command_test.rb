@@ -234,6 +234,25 @@ class RunAppCommandTest < ActiveSupport::TestCase
     assert_equal "unknown", AppCommandRun.sole.status
   end
 
+  test "a secret in the message of a crash is hidden" do
+    @app.env_variables.create!(key: "API_TOKEN", value: "stored-secret-1", secret: true)
+
+    with_server(-> { raise "cannot use stored-secret-1" }) do
+      res = call(command: [ "true" ])
+      assert_match(/cannot use \[HIDDEN\]/, res.error)
+    end
+  end
+
+  test "a stored secret typed as several arguments is not put together again in the record" do
+    @app.env_variables.create!(key: "PASSPHRASE", value: "correct horse", secret: true)
+
+    with_server do |ran|
+      res = call(command: [ "unlock", "correct", "horse" ])
+      assert_equal [ "unlock", "correct", "horse" ], ran.first.first
+      refute_match(/correct|horse/, [ AppCommandRun.sole.command_line, res.value[:ran] ].join)
+    end
+  end
+
   test "the record outlives the app" do
     with_server { call(command: [ "true" ]) }
     @app.destroy!
@@ -258,7 +277,7 @@ class RunAppCommandTest < ActiveSupport::TestCase
   # With the real RemoteAppCommand: the app's own container is asked, and its secrets are hidden.
   test "a stored secret that the command prints is hidden in the answer" do
     @app.env_variables.create!(key: "API_TOKEN", value: "stored-secret-1", secret: true)
-    listed = "#{RemoteAppCommand::LISTED}\n#{[ "a" * 64, @app.resource_key, "web", @app.infra_revision.to_s, "" ].to_json}\n"
+    listed = "#{RemoteAppCommand::LISTED}\n#{[ "a" * 64, @app.resource_key, "web", @app.infra_revision.to_s, "" ].to_json}\n#{RemoteAppCommand::LIST_ENDED}\n"
     replies = [ listed, "#{RemoteAppCommand::STARTED}#{Base64.encode64("token: stored-secret-1\n")}" ]
     ssh, asked = Object.new, nil
     ssh.define_singleton_method(:execute_with_status) { |*, **| { success: true, exit_code: 0, stdout: replies.shift, stderr: "" } }

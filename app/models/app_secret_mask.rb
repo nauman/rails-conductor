@@ -10,28 +10,50 @@ class AppSecretMask
   SHORTEST = 4
   # A line of a longer secret, such as a private key, that is worth hiding on its own.
   SHORTEST_LINE = 16
-  SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn/i
-  # The password in scheme://user:password@host. The second is for one that was not encoded
-  # as it should be, so that it may have any sign in it: it takes all up to the last @.
-  PASSWORD_IN_URL = [ %r{\w+://[^/?#\s:@]*:([^/?#\s]+)@}, %r{\w+://[^/?#\s:@]*:(\S+)@} ].freeze
+  SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn|auth|signature|salt/i
+  # What a setting such as AUTH_ENABLED holds. Hidden, it would be gone from every text.
+  EVERYDAY = /\A(true|false|none|null|\d{1,5})\z/i
+  USER_IN_URL = %r{://[^/?#\s:@]*:}n
+  PASSWORD_PARAMETER = /(?:\A|[?&;\s])(?:password|passwd|pwd)=([^&;\s]+)/in
 
   def self.for(app)
     settings = app.env_variables.to_a + app.migration_env_variables.to_a
-    secret, plain = settings.partition { |setting| setting.secret? || setting.key.match?(SECRET_NAME) }
-    values = secret.map(&:value) + app.derived_database_urls.values + app.databases.map(&:password) + app.inherited_registry_pairs.map(&:last)
+    secret, plain = settings.partition { |setting| setting.secret? || (setting.key.match?(SECRET_NAME) && !setting.value.to_s.match?(EVERYDAY)) }
+    values = secret.map(&:value) + app.derived_database_urls.values + app.databases.map(&:password) +
+             app.inherited_registry_pairs.map(&:last) + [ app.webhook_secret, app.deploy_key&.private_key ]
 
     new(values + passwords_in(values + plain.map(&:value)))
   end
 
   def self.passwords_in(values)
-    passwords = values.compact.flat_map { |value| PASSWORD_IN_URL.flat_map { |pattern| value.scan(pattern).flatten } }
+    passwords = values.compact.flat_map { |value| value.b.lines(chomp: true) }.flat_map { |line| line.scan(PASSWORD_PARAMETER).flatten + passwords_in_addresses(line) }
     # Programs disagree on whether "+" means a space.
     passwords + passwords.flat_map { |password| %i[decode_www_form_component decode_uri_component].map { |how| URI.public_send(how, password) rescue password } }
   end
 
+  # The password in scheme://user:password@host. One that was not encoded as it should be
+  # can have any sign in it, "@" too, so it may end at each "@" that follows.
+  def self.passwords_in_addresses(line)
+    _, user, rest = line.partition(USER_IN_URL)
+    return [] if user.empty?
+
+    ends = rest.enum_for(:scan, "@").map { Regexp.last_match.begin(0) }
+    ends.first(8).map { |at| rest.byteslice(0, at) } + passwords_in_addresses(rest)
+  end
+  private_class_method :passwords_in_addresses
+
   def initialize(secrets)
-    @secrets = secrets.compact.flat_map { |secret| forms_of(secret.to_s) }.map(&:b)
+    @secrets = secrets.compact.flat_map { |secret| forms_of(secret.to_s.b) }.map(&:b)
                       .reject { |secret| secret.bytesize < SHORTEST }.uniq
+  end
+
+  # A command's parts. A secret with a space in it may have been typed as several of them;
+  # then they are kept as one, because they are shown next to each other.
+  def mask_parts(parts)
+    masked = parts.map { |part| mask(part) }
+    line = masked.join(" ")
+    hidden = mask(line)
+    hidden == line ? masked : [ hidden ]
   end
 
   # `cut:` says that the text was cut off, so that its end may be the start of a secret.
@@ -46,15 +68,20 @@ class AppSecretMask
 
   private
 
+  # As it was saved and without the space around it, since a line break at the end is often
+  # saved and seldom printed; with either kind of line break; as JSON prints it; and each
+  # longer line of it.
   def forms_of(secret)
-    # Often saved with a line break at its end, and printed without.
-    bare = secret.strip
-    lines = bare.lines(chomp: true)
-    return [ secret, bare ] if lines.size < 2
+    saved = [ secret, secret.strip ]
+    whole = saved.flat_map { |form| [ form, form.gsub(/\r?\n/n, "\n".b), form.gsub(/\r?\n/n, "\r\n".b) ] }.uniq
+    lines = saved.flat_map { |form| form.lines(chomp: true) }.select { |line| line.bytesize >= SHORTEST_LINE }
 
-    # As it is, with either kind of line break, as JSON prints it, and each line of it.
-    whole = [ secret, bare, lines.join("\n"), lines.join("\r\n") ]
-    [ *whole, *whole.map { |form| form.to_json[1..-2] }, *lines.select { |line| line.length >= SHORTEST_LINE } ]
+    [ *whole, *whole.flat_map { |form| json_forms(form) }, *lines ]
+  end
+
+  def json_forms(form)
+    text = form.dup.force_encoding(Encoding::UTF_8)
+    text.valid_encoding? ? [ JSON.generate(text), text.to_json ].map { |json| json[1..-2] } : []
   end
 
   def places(bytes, secret)
@@ -67,8 +94,11 @@ class AppSecretMask
   end
 
   def split_by_cut(bytes)
+    last = bytes.getbyte(-1)
     longest = @secrets.filter_map { |secret|
-      (secret.bytesize - 1).downto(1).find { |size| bytes.end_with?(secret.byteslice(0, size)) }
+      [ secret.bytesize - 1, bytes.bytesize ].min.downto(1).find { |size|
+        secret.getbyte(size - 1) == last && bytes.end_with?(secret.byteslice(0, size))
+      }
     }.max
     [ bytes.bytesize - longest, bytes.bytesize ] if longest
   end

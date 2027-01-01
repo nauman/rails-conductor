@@ -38,6 +38,9 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     @org.apps.create!(name: name, slug: name, server: @server, deploy_method: method, repository_url: "https://example.com/r.git")
   end
 
+  # A kamal app from before Conductor wrote the Kamal config: its repository names the service.
+  def make_older_kamal_app(name) = make_app(name, "kamal").tap { |app| app.update_columns(self_describing: false) }
+
   # One line of `docker ps`, as the command asks for it. Ids are 64 hex digits.
   def container(name, service:, role: "web", revision: nil, destination: nil)
     [ id_of(name), service, role, revision, destination ].map(&:to_s).to_json
@@ -122,7 +125,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   test "a login banner is not taken for the command's output" do
     ssh = Object.new
     decoy = container("decoy", service: @app.resource_key)
-    replies = [ "Welcome!\n#{decoy}\n#{RemoteAppCommand::LISTED}\n#{live}\n", "Welcome!\n#{RemoteAppCommand::STARTED}#{Base64.encode64('hello')}#{RemoteAppCommand::ENDED}" ]
+    replies = [ "Welcome!\n#{decoy}\n#{RemoteAppCommand::LISTED}\n#{live}\n#{RemoteAppCommand::LIST_ENDED}\n", "Welcome!\n#{RemoteAppCommand::STARTED}#{Base64.encode64('hello')}#{RemoteAppCommand::ENDED}" ]
     ssh.define_singleton_method(:execute_with_status) { |*, **| { success: true, exit_code: 0, stdout: replies.shift, stderr: "" } }
 
     result = RemoteAppCommand.new(@app, ssh: ssh, mask: AppSecretMask.new([])).run([ "true" ], timeout: 100)
@@ -157,6 +160,13 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "refuses to choose between several roles when none of them is web" do
+    result = run_in([ container("j", service: @app.resource_key, role: "jobs"), container("f", service: @app.resource_key, role: "frontend") ], [ "true" ])
+
+    assert_equal :ambiguous, result.status
+    assert_nil @ran_in
+  end
+
   # The stand-in answers whatever it is asked, so what it is asked is checked here.
   test "asks Docker for running containers only, with whole ids, in the order the answer is read" do
     run_in(live, [ "true" ])
@@ -187,10 +197,11 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "a kamal app is found under its service name" do
-    app = make_app("my-shop", "kamal")
-    run_in(container("k", service: "myshop"), [ "true" ], app: app)
-
+    run_in(container("k", service: "my-shop"), [ "true" ], app: make_app("my-shop", "kamal"))
     assert_equal id_of("k"), @ran_in
+
+    run_in(container("older", service: "oldshop"), [ "true" ], app: make_older_kamal_app("old-shop"))
+    assert_equal id_of("older"), @ran_in
   end
 
   test "refuses a container that another app on the server could claim" do
@@ -206,7 +217,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
 
   test "a container that an app of the same organization left behind when it moved is not used" do
     elsewhere = @org.servers.create!(name: "s2", status: "online", ip_address: "10.0.0.2")
-    app = make_app("my-app", "kamal")
+    app = make_older_kamal_app("my-app")
     moved = make_app("myapp", "kamal")
     left_behind = container("old", service: "myapp")
 
@@ -252,6 +263,40 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     assert_equal id_of("aaa"), @ran_in
   end
 
+  test "a kamal app's own service name wins over the one without separators" do
+    app = make_older_kamal_app("my-store")
+    both = [ container("stripped", service: "mystore"), container("own", service: "my-store") ]
+
+    [ both, both.reverse ].each do |running|
+      run_in(running, [ "true" ], app: app)
+      assert_equal id_of("own"), @ran_in
+    end
+  end
+
+  test "the name without separators does not count when Conductor wrote the app's Kamal config" do
+    app = make_app("my-store", "kamal")
+    assert app.self_describing?
+
+    assert_equal :no_container, run_in(container("stripped", service: "mystore"), [ "true" ], app: app).status
+  end
+
+  test "a kamal app does not use the container it had as a docker app" do
+    app = make_app("switched", "kamal")
+
+    assert_equal :no_container, run_in(container("old", service: app.resource_key), [ "true" ], app: app).status
+  end
+
+  test "another environment is not used because it is the only one running" do
+    app = make_app("store", "kamal")
+
+    assert_equal :ambiguous, run_in(container("s", service: "store", destination: "staging"), [ "true" ], app: app).status
+    assert_nil @ran_in
+    [ "", "production" ].each do |destination|
+      run_in(container("p#{destination}", service: "store", destination: destination), [ "true" ], app: app)
+      assert_equal id_of("p#{destination}"), @ran_in
+    end
+  end
+
   test "refuses to choose between two environments of one service" do
     app = make_app("store", "kamal")
     result = run_in([ container("s", service: "store", destination: "staging"), container("p", service: "store", destination: "production") ],
@@ -269,7 +314,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     RemoteAppCommand.new(@app, ssh: ssh, mask: AppSecretMask.new(secrets)).run([ "true" ], timeout: 100)
   end
 
-  def listed = { success: true, exit_code: 0, stdout: "#{RemoteAppCommand::LISTED}\n#{live}\n", stderr: "" }
+  def listed = { success: true, exit_code: 0, stdout: "#{RemoteAppCommand::LISTED}\n#{live}\n#{RemoteAppCommand::LIST_ENDED}\n", stderr: "" }
 
   test "a server that cannot be reached means nothing ran" do
     result = scripted({ success: false, exit_code: 1, stdout: "", stderr: "", error: "Connection refused: no" })
@@ -291,6 +336,34 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     assert_equal :not_started, result.status
   end
 
+  test "a list that did not arrive whole is not chosen from" do
+    whole = listed[:stdout]
+    row_end = whole.index(RemoteAppCommand::LIST_ENDED)
+
+    [ whole.index("\n") + 1, whole.index("\n") + 20, row_end, row_end + 5 ].each do |length|
+      assert_equal :not_started, scripted(listed.merge(stdout: whole.first(length))).status, "cut after #{length}"
+    end
+  end
+
+  test "nothing runs when the app moved or changed form during the lookup" do
+    changes = [ { infra_revision: @app.infra_revision + 1 }, { deploy_method: "kamal" }, { server_id: nil } ]
+    changes.each do |change|
+      before = App.where(id: @app.id).pick(*change.keys)
+      ssh, app, reply, asked = Object.new, @app, listed, 0
+      ssh.define_singleton_method(:execute_with_status) { |*, **| asked += 1; App.where(id: app.id).update_all(change); reply }
+
+      assert_equal :not_started, RemoteAppCommand.new(@app, ssh: ssh, mask: AppSecretMask.new([])).run([ "true" ], timeout: 100).status
+      assert_equal 1, asked, change.inspect
+      App.where(id: @app.id).update_all(change.keys.first => before)
+    end
+  end
+
+  test "an error that was cut in the middle of a secret hides the piece that arrived" do
+    cut = { success: false, exit_code: nil, timed_out: true, stdout: "", stderr: "refused for stored-sec" }
+
+    assert_equal "refused for [HIDDEN]", scripted(cut, secrets: [ "stored-secret" ]).error
+  end
+
   test "a secret in an error is hidden" do
     refused = { success: false, exit_code: 1, stdout: "", stderr: "", error: "no entry for stored-secret" }
     lost = { success: false, exit_code: 1, stdout: "", stderr: "bad stored-secret" }
@@ -300,12 +373,13 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "the time that finding the container took is taken from the command's" do
-    { [ 100, 15 ] => [ 20, 85 ], [ 5, 0 ] => [ 5, 5 ], [ 100, 120 ] => [ 20, 1 ] }.each do |(limit, lookup), expected|
+    { [ 100, 15 ] => [ 20, 85 ], [ 5, 0 ] => [ 5, 5 ], [ 100, 100 ] => [ 20 ], [ 100, 120 ] => [ 20 ] }.each do |(limit, lookup), expected|
       timeouts, replies, clock = [], [ listed, { success: true, exit_code: 0, stdout: RemoteAppCommand::STARTED, stderr: "" } ], [ 0, lookup ]
       ssh = Object.new
       ssh.define_singleton_method(:execute_with_status) { |*, timeout:| timeouts << timeout; replies.shift }
       command = RemoteAppCommand.new(@app, ssh: ssh, mask: AppSecretMask.new([]))
       command.stub(:monotonic_now, -> { clock.shift }) { command.run([ "true" ], timeout: limit) }
+        .then { |result| assert_equal expected.one?, result.status == :not_started }
 
       assert_equal expected, timeouts
     end
