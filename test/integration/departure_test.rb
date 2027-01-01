@@ -39,6 +39,7 @@ class DepartureTest < ActionDispatch::IntegrationTest
     ApiToken.generate(user: user, name: "t", organization: org)
     script = org.scripts.create!(name: "s", body: "true", script_type: "provision")
     ScriptRun.new(script: script, server: server, user: user).save!(validate: false)
+    AppCommandRun.create!(organization: org, app: app, app_name: app.name, server: server, user: user, command: [ "true" ])
     { CronJob => { server: server, app: app, name: "c", command: "true", cron_expression: "0 * * * *", schedule: "hourly" },
       DatabasePull => { server: server, app: app, user: user }, McpCall => { user: user, tool_name: "x" },
       AppTransfer => { app: app, target_server: server, source_server: server }, Decommission => { app: app, server: server },

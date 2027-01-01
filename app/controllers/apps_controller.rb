@@ -22,6 +22,7 @@ class AppsController < ApplicationController
     # see that a migrator credential exists without the runtime list implying the
     # app is given it.
     @env_variables = @app.env_variables.order(:key) + @app.migration_env_variables.order(:key)
+    @command_runs = @app.command_runs.recent.includes(:user).limit(10) if current_can?(:execute)
     @preflight = DeployPreflight.new(@app).check if @app.deployable?
   end
 

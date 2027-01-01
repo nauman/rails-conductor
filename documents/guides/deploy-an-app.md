@@ -124,6 +124,47 @@ Set per-app env in Conductor (UI, or `set_env_variable`). For **kamal** apps, Co
 
 Conductor reflects the live container state — `fleet_status` (and the dashboard) show each app as `running` / `stopped`. For Kamal apps it detects the container by its `service` label; trigger a check with `sync_app_status`.
 
+## Run a one-off command
+
+An owner can run any program in an app's running container, over [MCP](mcp). The app can be written in anything; it has to be a **docker** or **kamal** app.
+
+```json
+{"name":"conductor_app","input":{
+  "action":"runner","app_name":"My App",
+  "command":["node","scripts/reindex.js","--all"]}}
+```
+
+- `command` is a list: the program, then each argument. They arrive as you wrote them. There is no shell, so `|`, `>` and `$NAME` mean nothing.
+- If you need a shell, name it: `["sh", "-c", "echo $LOG_LEVEL | wc -c"]`. It runs inside the container, and only if the image has one.
+- The container already has the app's settings. Use `$NAME` inside `sh -c`, and never type a secret into the command: the server's process list shows it while it runs.
+- Rails apps can also use `ruby` or `task` instead of `command`. What follows about secrets and the record is for `command` only: a `ruby` or `task` run returns its output as it is, and the [audit log](mcp) keeps it.
+
+**Who.** Owners only. A new account can use it once the account is trusted.
+
+**Which container.** The newest running one with the app's label on the app's server, and the web one if there are several. Nothing runs when there is none, or when Conductor cannot tell whose it is.
+
+**Time.** Conductor waits up to 100 seconds. After that it answers `timed_out`, and **the command may still be running** in the container. Check what it did before you run it again. The same goes for the status `unknown`: the connection was lost after the command was sent, so it may have run.
+
+**Output.** The first 16,000 bytes come back; `truncated` says that there was more, or that the rest did not arrive.
+
+**Secrets.** Conductor replaces the app's stored secrets with `[HIDDEN]` in the output and in the record. It finds exact values of 4 bytes or more. **It cannot hide a secret it does not know**, one that is printed in another form, such as base64, or a short line of a longer secret on its own.
+
+**Record.** Each run is saved before it starts: who, when, the command and how it ended. Owners see the last ten under **Recent commands** on the app's page. The output is not saved there. A chat in Conductor keeps the answers it showed you, as it does for every tool.
+
+### Apps started by Compose
+
+An app that Compose starts can be used too, if it has a record in Conductor as a docker app and its main service has these labels:
+
+```yaml
+services:
+  web:
+    labels:
+      service: app-<id>   # the app's id in Conductor
+      role: web
+```
+
+Conductor reaches that one service. The others need labels and records of their own. Without the label it answers that it found no container; it does not guess by name.
+
 ## Rolling back
 
 Kamal retains prior image versions (`kamal rollback`); native release-dir rollback is on the [roadmap](/docs). Until then, redeploy a known-good commit.

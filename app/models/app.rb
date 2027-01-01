@@ -34,6 +34,7 @@ class App < ApplicationRecord
   has_many :migration_env_variables, -> { where(scope: EnvVariable::MIGRATION) },
            class_name: "EnvVariable", dependent: :destroy
   has_many :deployments, dependent: :destroy
+  has_many :command_runs, class_name: "AppCommandRun", dependent: :nullify
   has_many :seed_applications, dependent: :destroy
   has_many :site_checks, dependent: :destroy
   # Legacy rows remain for the historical backfill and rollback audit. Product

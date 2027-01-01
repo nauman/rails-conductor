@@ -131,6 +131,10 @@
         <% end %>
       <% end %>
 
+      <% if @command_runs.present? %>
+        <%= render "command_runs", runs: @command_runs %>
+      <% end %>
+
       <div id="env-vars">
         <%= render layout: "shared/panel",
               locals: { title: "Environment", flush: true,

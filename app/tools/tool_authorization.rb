@@ -40,7 +40,7 @@ module ToolAuthorization
     "conductor_app" => {
       # Removes an app from a box / moves it between boxes.
       "retire" => :destroy, "transfer" => :destroy,
-      # `rails runner` with arbitrary Ruby inside the live production container.
+      # Arbitrary Ruby, or any program, inside the live production container.
       "runner" => :execute,
       # Edge route changes, maintenance, live cutover, and redeploy are
       # production traffic/deployment mutations. Keep them owner-only so an
@@ -124,12 +124,14 @@ module ToolAuthorization
   # action name — an editor who can deploy should be able to ask whether
   # migrations are pending.
   #
-  # Both conditions are required: no `ruby` payload at all, AND the task is on
+  # Both conditions are required: no `ruby` or `command` at all, AND the task is on
   # the allowlist. Passing both is rejected by the tool itself, but this must not
   # depend on that.
   def read_only_task_run?(tool_name, action, input)
     return false unless tool_name == "conductor_app" && action == "runner"
     return false if input["ruby"].to_s.strip.present?
+    # Whatever it holds: `command` runs any program, and the task next to it none of that.
+    return false unless input["command"].nil?
 
     ReadOnlyRailsTasks.allow?(input["task"])
   end

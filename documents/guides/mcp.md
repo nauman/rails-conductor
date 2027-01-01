@@ -142,7 +142,7 @@ The surface is **eight flat tools**, each taking an `action` (fewer tools keeps 
 | Tool | Actions |
 |------|---------|
 | `conductor_read` | `fleet_status`, `situation`, `logs`, `deployment`, `cloudflare` (read-only) |
-| `conductor_app` | `create`, `update`, `deploy`, `rollback`, `sync_status`, `transfer_plan` (read-only dry-run of moving an app to another server) |
+| `conductor_app` | `create`, `update`, `deploy`, `rollback`, `sync_status`, `transfer_plan` (read-only dry-run of moving an app to another server), `runner` (a [one-off command](deploy-an-app#run-a-one-off-command) in the running container) |
 | `conductor_app_config` | `set_env`, `gen_deploy_key` |
 | `conductor_server` | `register`, `update`, `add_ssh_key`, `test_connection`, `audit`, `apply_updates`, `install_packages`, `run_script` |
 | `conductor_database` | `register_cluster`, `provision`, `backup_now`, `backup_config`, `backup_verify` |
@@ -283,4 +283,4 @@ Mint one self-serve in the **Tokens** page (top nav → *Tokens*, or `/mcp_token
 
 (Console equivalent: `ApiToken.generate(user:, name:, organization:, scope: "deploy")`.)
 
-**Audit log.** Every call (tool, args, the real user + affected org behind the token, duration) is recorded; secret values are redacted.
+**Audit log.** Every call (tool, args, the real user + affected org behind the token, duration) is recorded; secret values are redacted. A `runner` call with `command` is the exception: the log leaves out the command and its output, and gives the `command_run_id` of the record shown on the app's page.
