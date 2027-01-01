@@ -36,6 +36,14 @@ class AppCommandRun < ApplicationRecord
     update!(status: status, exit_code: exit_code, finished_at: Time.current)
   end
 
+  # Conductor failed along the way. That may be the database, so this must not fail too: a
+  # run that stays "running" is shown as unknown after LOST_AFTER.
+  def lost!
+    update_columns(status: "unknown", exit_code: nil, finished_at: Time.current)
+  rescue StandardError => e
+    Rails.logger.error("AppCommandRun #{id} could not be marked as unknown: #{e.class}")
+  end
+
   def outcome
     return "ended with exit #{exit_code}" if status == "failed"
     return "result unknown" if status == "running" && created_at < LOST_AFTER.ago

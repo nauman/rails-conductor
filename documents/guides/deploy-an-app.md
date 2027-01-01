@@ -141,7 +141,7 @@ An owner can run any program in an app's running container, over [MCP](mcp). The
 
 **Who.** Owners only. A new account can use it once the account is trusted.
 
-**Which container.** The newest running one with the app's label on the app's server, and the web one if there are several. Nothing runs when there is none, when Conductor cannot tell whose it is or which of several roles is meant, or when only an environment other than `production` runs there.
+**Which container.** The newest running one with the app's label on the app's server, and the web one if there are several. Nothing runs when there is none, when Conductor cannot tell whose it is or which of several roles is meant, or when only another environment than the one Conductor deploys runs there.
 
 **Time.** Conductor waits up to 100 seconds. After that it answers `timed_out`, and **the command may still be running** in the container. Check what it did before you run it again. The same goes for the status `unknown`: the connection was lost after the command was sent, so it may have run.
 

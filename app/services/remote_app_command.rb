@@ -127,12 +127,20 @@ class RemoteAppCommand
     if environments.many?
       return "#{@app.name} runs here in more than one environment (#{environments.map { |name| name.presence || 'none' }.to_sentence}), so Conductor cannot tell which one is meant."
     end
-    unless [ "", KamalConfig::DESTINATION ].include?(environments.first)
-      return "Only the environment #{environments.first} of #{@app.name} runs here, and Conductor runs commands in #{KamalConfig::DESTINATION} only."
+    unless expected_environments.include?(environments.first)
+      return "Only the environment #{environments.first.presence || 'none'} of #{@app.name} runs here, and Conductor deploys #{expected_environments.first.presence || 'none'}."
     end
 
     roles = containers.map(&:role).uniq
     "#{@app.name} has no web container here and several others (#{roles.to_sentence}), so Conductor cannot tell which one is meant." if roles.many? && roles.exclude?("web")
+  end
+
+  # What Conductor deploys: a Kamal config it wrote has an environment, one from the app's
+  # repository is used without. For docker the label says nothing that Conductor set.
+  def expected_environments
+    return [ KamalConfig::DESTINATION, "" ] unless @app.kamal?
+
+    [ @app.self_describing? ? KamalConfig::DESTINATION : "" ]
   end
 
   # A container from before the app changed form runs old code. One without the label was
@@ -165,26 +173,27 @@ class RemoteAppCommand
 
   def read(reply, container)
     before, started, encoded = reply[:stdout].to_s.partition(STARTED)
-    answer = { container: container.id, **(started.present? ? output(encoded) : {}) }
+    nothing = { container: container.id }
+    answer = { **nothing, **(started.present? ? output(encoded) : { truncated: true }) }
 
     if reply[:timed_out] then outcome(:timed_out, **answer)
-    elsif reply[:error].to_s.start_with?(NO_SESSION) then outcome(:not_started, error: reply[:error], **answer)
+    elsif reply[:error].to_s.start_with?(NO_SESSION) then outcome(:not_started, error: reply[:error], **nothing)
     elsif reply[:error].present? || reply[:exit_code].nil? then outcome(:unknown, error: reply[:error], **answer)
     elsif started.empty?
       # Only the server's own refusal proves that nothing ran. Otherwise the marker may
       # have been lost on the way, and the program's output with it.
       _, refused, why = before.partition(REFUSED)
-      refused.present? ? outcome(:not_started, error: why.strip, **answer) : outcome(:unknown, error: reply[:stderr].presence, cut: true, **answer)
+      refused.present? ? outcome(:not_started, error: why.strip, **nothing) : outcome(:unknown, error: reply[:stderr].presence, cut: true, **answer)
     else outcome(reply[:exit_code].zero? ? :succeeded : :failed, exit_code: reply[:exit_code], **answer)
     end
   end
 
   # The cut first, then the hiding, which is told about the cut: a secret across it is
   # hidden as far as it can be seen. Output that stopped arriving is cut somewhere too.
+  # The marker starts with a sign that base64 lacks; its letters would be read as output.
   def output(reply)
-    encoded, ended, = reply.partition(ENDED)
-    bytes = encoded.unpack1("m")
-    truncated = ended.empty? || bytes.bytesize > MAX_OUTPUT
+    bytes = reply[/\A[^_]*/].unpack1("m")
+    truncated = reply.exclude?(ENDED) || bytes.bytesize > MAX_OUTPUT
     { output: @mask.mask(bytes.byteslice(0, MAX_OUTPUT), cut: truncated), truncated: truncated }
   end
 

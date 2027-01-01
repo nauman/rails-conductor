@@ -143,7 +143,8 @@ class RunAppRunnerTool
     doubt = record ? "Conductor failed while it ran the command, which may have run. Check its effect before trying again." : "Nothing ran."
     Result.fail("#{doubt} #{mask&.mask(e.message)}".strip)
   ensure
-    record.finish!(:unknown) if record&.status == "running"
+    # Changed but not saved: the result came and could not be written down.
+    record.lost! if record && (record.status == "running" || record.changed?)
   end
 
   def command_message(app, res)

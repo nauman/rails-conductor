@@ -197,7 +197,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "a kamal app is found under its service name" do
-    run_in(container("k", service: "my-shop"), [ "true" ], app: make_app("my-shop", "kamal"))
+    run_in(container("k", service: "my-shop", destination: "production"), [ "true" ], app: make_app("my-shop", "kamal"))
     assert_equal id_of("k"), @ran_in
 
     run_in(container("older", service: "oldshop"), [ "true" ], app: make_older_kamal_app("old-shop"))
@@ -287,13 +287,15 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "another environment is not used because it is the only one running" do
-    app = make_app("store", "kamal")
-
-    assert_equal :ambiguous, run_in(container("s", service: "store", destination: "staging"), [ "true" ], app: app).status
-    assert_nil @ran_in
-    [ "", "production" ].each do |destination|
-      run_in(container("p#{destination}", service: "store", destination: destination), [ "true" ], app: app)
-      assert_equal id_of("p#{destination}"), @ran_in
+    # What Conductor deploys: production with a config of its own, no environment with the repository's.
+    { make_app("store", "kamal") => "production", make_older_kamal_app("depot") => "" }.each do |app, deployed|
+      ([ "", "production", "staging" ] - [ deployed ]).each do |other|
+        @ran_in = nil
+        assert_equal :ambiguous, run_in(container("o", service: app.slug, destination: other), [ "true" ], app: app).status
+        assert_nil @ran_in
+      end
+      run_in(container(app.slug, service: app.slug, destination: deployed), [ "true" ], app: app)
+      assert_equal id_of(app.slug), @ran_in
     end
   end
 
@@ -387,6 +389,18 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "a slow check of the app counts towards the time limit" do
+    clock, asked, reply = 0, 0, listed
+    ssh = Object.new
+    ssh.define_singleton_method(:execute_with_status) { |*, **| asked += 1; reply }
+    command = RemoteAppCommand.new(@app, ssh: ssh, mask: AppSecretMask.new([]))
+    result = command.stub(:monotonic_now, -> { clock }) do
+      command.stub(:changed?, -> { clock = 101; false }) { command.run([ "true" ], timeout: 100) }
+    end
+
+    assert_equal [ :not_started, 1 ], [ result.status, asked ]
+  end
+
   test "a server without docker means nothing ran" do
     result = run_in(live, [ "true" ], script: "#!/bin/sh\necho 'docker is broken' >&2; exit 1\n")
 
@@ -417,6 +431,16 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "a closing marker that did not arrive whole adds nothing to the output" do
+    sent = "#{RemoteAppCommand::STARTED}#{Base64.encode64('key: stored-sec')}"
+
+    (0...RemoteAppCommand::ENDED.length).each do |arrived|
+      result = scripted(listed, { success: false, exit_code: nil, timed_out: true, stderr: "", stdout: sent + RemoteAppCommand::ENDED.first(arrived) },
+                        secrets: [ "stored-secret" ])
+      assert_equal [ "key: [HIDDEN]", true ], [ result.output, result.truncated ], "with #{arrived} characters of the marker"
+    end
+  end
+
   test "a server's own words do not make a command that started one that did not" do
     result = scripted(listed, { success: false, exit_code: 1, stdout: "", stderr: "", error: "SSH error: the command was not started" })
 
@@ -431,7 +455,8 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
 
   test "an answer without the start marker is unknown, whatever it says it ended with" do
     [ 0, 1, 92 ].each do |code|
-      assert_equal :unknown, scripted(listed, { success: code.zero?, exit_code: code, stdout: "", stderr: "" }).status
+      result = scripted(listed, { success: code.zero?, exit_code: code, stdout: "", stderr: "" })
+      assert_equal [ :unknown, true ], [ result.status, result.truncated ]
     end
   end
 

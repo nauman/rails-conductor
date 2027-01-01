@@ -234,6 +234,22 @@ class RunAppCommandTest < ActiveSupport::TestCase
     assert_equal "unknown", AppCommandRun.sole.status
   end
 
+  test "a result that cannot be saved still says that the command may have run" do
+    create = AppCommandRun.method(:create!)
+
+    # The command crashes or ends well; the database is away for a moment or for longer.
+    [ -> { raise "boom" }, -> { result } ].product([ %i[update!], %i[update! update_columns] ]).each do |ending, broken|
+      unsaved = lambda do |**attributes|
+        create.call(**attributes).tap { |record| broken.each { |name| record.define_singleton_method(name) { |*, **| raise ActiveRecord::ConnectionNotEstablished } } }
+      end
+      res = with_server(ending) { AppCommandRun.stub(:create!, unsaved) { call(command: [ "true" ]) } }
+
+      assert res.failure?
+      assert_match(/may have run/, res.error)
+      assert_equal broken.one? ? "unknown" : "running", AppCommandRun.order(:id).last.status
+    end
+  end
+
   test "a secret in the message of a crash is hidden" do
     @app.env_variables.create!(key: "API_TOKEN", value: "stored-secret-1", secret: true)
 
@@ -337,6 +353,8 @@ class RunAppCommandTest < ActiveSupport::TestCase
       message = call(app_id: kamal.id, command: [ "true" ]).value[:message]
       assert_includes message, "service=my-kshop"
       refute_includes message, kamal.resource_key
+      kamal.update_columns(self_describing: false)
+      assert_includes call(app_id: kamal.id, command: [ "true" ]).value[:message], "service=my-kshop or service=mykshop"
     end
   end
 

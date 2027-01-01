@@ -13,17 +13,24 @@ class AppSecretMask
   SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn|auth|signature|salt/i
   # What a setting such as AUTH_ENABLED holds. Hidden, it would be gone from every text.
   EVERYDAY = /\A(true|false|none|null)\z/i
+  # TOKEN_TTL, PASSWORD_MIN_LENGTH: a number there is a measure, not a password.
+  MEASURE_NAME = /_(ttl|timeout|expiry|expiration|expires_in|length|size|count|limit|port|days|hours|minutes|seconds)\z/i
   USER_IN_URL = %r{://[^/?#\s:@]*:}n
   PASSWORD_PARAMETER = /(?:\A|[?&;\s])(?:password|passwd|pwd)=([^&;\s]+)/in
 
   def self.for(app)
     settings = app.env_variables.to_a + app.migration_env_variables.to_a
-    secret, plain = settings.partition { |setting| setting.secret? || (setting.key.match?(SECRET_NAME) && !setting.value.to_s.match?(EVERYDAY)) }
+    secret, plain = settings.partition { |setting| setting.secret? || secret_by_name?(setting.key, setting.value.to_s) }
     values = secret.map(&:value) + app.derived_database_urls.values + app.databases.map(&:password) +
              app.inherited_registry_pairs.map(&:last) + [ app.webhook_secret, app.deploy_key&.private_key ]
 
     new(values + passwords_in(values + plain.map(&:value)))
   end
+
+  def self.secret_by_name?(name, value)
+    name.match?(SECRET_NAME) && !value.match?(EVERYDAY) && !(name.match?(MEASURE_NAME) && value.match?(/\A\d+\z/))
+  end
+  private_class_method :secret_by_name?
 
   def self.passwords_in(values)
     passwords = values.compact.flat_map { |value| value.b.lines(chomp: true) }.flat_map { |line| line.scan(PASSWORD_PARAMETER).flatten + passwords_in_addresses(line) }

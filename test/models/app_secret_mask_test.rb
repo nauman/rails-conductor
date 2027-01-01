@@ -121,7 +121,9 @@ class AppSecretMaskTest < ActiveSupport::TestCase
       @app.env_variables.create!(key: "AUTH_ENABLED", value: "true", secret: false)
       @app.env_variables.create!(key: "SMTP_PASSWORD", value: "48213", secret: false)
 
-      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] [HIDDEN] true", masked("admin-login sig-value salt-value 48213 true")
+      @app.env_variables.create!(key: "TOKEN_TTL", value: "3600", secret: false)
+
+      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] [HIDDEN] true 3600", masked("admin-login sig-value salt-value 48213 true 3600")
     end
 
     test "knows the app's webhook secret and deploy key" do
