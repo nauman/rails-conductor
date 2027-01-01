@@ -12,7 +12,7 @@ class AppSecretMask
   SHORTEST_LINE = 16
   SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn|auth|signature|salt/i
   # What a setting such as AUTH_ENABLED holds. Hidden, it would be gone from every text.
-  EVERYDAY = /\A(true|false|none|null|\d{1,5})\z/i
+  EVERYDAY = /\A(true|false|none|null)\z/i
   USER_IN_URL = %r{://[^/?#\s:@]*:}n
   PASSWORD_PARAMETER = /(?:\A|[?&;\s])(?:password|passwd|pwd)=([^&;\s]+)/in
 

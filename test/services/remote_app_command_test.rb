@@ -346,7 +346,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "nothing runs when the app moved or changed form during the lookup" do
-    changes = [ { infra_revision: @app.infra_revision + 1 }, { deploy_method: "kamal" }, { server_id: nil } ]
+    changes = [ { infra_revision: @app.infra_revision + 1 }, { deploy_method: "kamal" }, { server_id: nil }, { slug: "renamed" }, { self_describing: true } ]
     changes.each do |change|
       before = App.where(id: @app.id).pick(*change.keys)
       ssh, app, reply, asked = Object.new, @app, listed, 0
@@ -359,9 +359,11 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "an error that was cut in the middle of a secret hides the piece that arrived" do
-    cut = { success: false, exit_code: nil, timed_out: true, stdout: "", stderr: "refused for stored-sec" }
+    cut = { success: false, stdout: "", stderr: "refused for stored-sec" }
 
-    assert_equal "refused for [HIDDEN]", scripted(cut, secrets: [ "stored-secret" ]).error
+    [ { exit_code: nil, timed_out: true }, { exit_code: 1 } ].each do |ending|
+      assert_equal "refused for [HIDDEN]", scripted(cut.merge(ending), secrets: [ "stored-secret" ]).error
+    end
   end
 
   test "a secret in an error is hidden" do

@@ -39,6 +39,16 @@ class RemoteAppCommand
     def ok? = status == :succeeded
   end
 
+  # The service labels an app's containers can have, the surest first. Labels only: the
+  # container's name follows the app's name, which another app may have had.
+  # A Kamal config that Conductor wrote says the app's own service name. One from the app's
+  # repository may say it without separators.
+  def self.service_names(app)
+    return [ app.resource_key ] unless app.kamal?
+
+    app.self_describing? ? [ app.kamal_service ] : app.kamal_service_candidates
+  end
+
   def initialize(app, ssh: nil, mask: nil)
     @app = app
     @ssh = ssh || SshConnection.new(app.server)
@@ -51,9 +61,9 @@ class RemoteAppCommand
     container, problem = find_container([ LOOKUP_BUDGET, timeout ].min)
     return problem if problem
 
+    return outcome(:not_started, error: "#{@app.name} was moved or changed while its container was looked up. Try again.") if changed?
     left = timeout - (monotonic_now - started)
     return outcome(:not_started, error: "Finding the container took all the time there was.") unless left.positive?
-    return outcome(:not_started, error: "#{@app.name} was moved or changed while its container was looked up. Try again.") if changed?
 
     read(@ssh.execute_with_status(exec_command(container.id, argv), timeout: left), container)
   end
@@ -62,7 +72,7 @@ class RemoteAppCommand
 
   # The container was looked for on the server, and by the labels, that the app had then.
   def changed?
-    form = %i[server_id deploy_method infra_revision]
+    form = %i[server_id deploy_method infra_revision slug self_describing]
     App.where(id: @app.id).pick(*form) != form.map { |name| @app.public_send(name) }
   end
 
@@ -77,7 +87,7 @@ class RemoteAppCommand
     format = "[#{[ '{{json .ID}}', *labels ].join(',')}]"
     reply = @ssh.execute_with_status("echo #{LISTED}; docker ps --no-trunc --format #{Shellwords.escape(format)} && echo #{LIST_ENDED}", timeout: timeout)
     unless reply[:success]
-      return nil, outcome(:not_started, error: reply[:error].presence || reply[:stderr].presence || "The server did not answer in time.", cut: reply[:timed_out])
+      return nil, outcome(:not_started, error: reply[:error].presence || reply[:stderr].presence || "The server did not answer in time.", cut: reply[:error].blank?)
     end
 
     *containers, last = reply[:stdout].to_s.partition("#{LISTED}\n").last.lines(chomp: true)
@@ -92,7 +102,7 @@ class RemoteAppCommand
   # the new one is asked.
   def choose(running)
     current = running.select { |container| current?(container) }
-    mine = service_names.lazy.map { |name| current.select { |container| container.service == name && app_container?(container) } }.find(&:any?)
+    mine = self.class.service_names(@app).lazy.map { |name| current.select { |container| container.service == name && app_container?(container) } }.find(&:any?)
     return nil, outcome(:no_container) unless mine
 
     if (doubt = doubt_about(mine))
@@ -105,16 +115,6 @@ class RemoteAppCommand
     end
     return nil, outcome(:not_started, error: "The server gave a container id that is not one.") unless container.id.to_s.match?(CONTAINER_ID)
     [ container, nil ]
-  end
-
-  # The service labels this app's containers can have, the surest first. Labels only: the
-  # container's name follows the app's name, which another app may have had.
-  # A Kamal config that Conductor wrote says the app's own service name. One from the app's
-  # repository may say it without separators.
-  def service_names
-    return [ @app.resource_key ] unless @app.kamal?
-
-    @app.self_describing? ? [ @app.kamal_service ] : @app.kamal_service_candidates
   end
 
   # Kamal gives every container of an app a role, and none to an accessory: another app's

@@ -119,8 +119,9 @@ class AppSecretMaskTest < ActiveSupport::TestCase
     test "hides settings that other logs treat as secret, but not an everyday value" do
       { "BASIC_AUTH" => "admin-login", "WEBHOOK_SIGNATURE" => "sig-value", "PASSWORD_SALT" => "salt-value" }.each { |key, value| @app.env_variables.create!(key: key, value: value, secret: false) }
       @app.env_variables.create!(key: "AUTH_ENABLED", value: "true", secret: false)
+      @app.env_variables.create!(key: "SMTP_PASSWORD", value: "48213", secret: false)
 
-      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] true", masked("admin-login sig-value salt-value true")
+      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] [HIDDEN] true", masked("admin-login sig-value salt-value 48213 true")
     end
 
     test "knows the app's webhook secret and deploy key" do

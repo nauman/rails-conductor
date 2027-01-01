@@ -329,6 +329,17 @@ class RunAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "a missing container is explained with the labels that were looked for" do
+    kamal = make_app(@org, "my-kshop", method: "kamal")
+
+    with_server(result(status: :no_container, exit_code: nil, output: "")) do
+      assert_includes call(command: [ "true" ]).value[:message], "service=#{@app.resource_key}"
+      message = call(app_id: kamal.id, command: [ "true" ]).value[:message]
+      assert_includes message, "service=my-kshop"
+      refute_includes message, kamal.resource_key
+    end
+  end
+
   test "a failed command and a cut output are both reported" do
     with_server(result(status: :failed, exit_code: 127, truncated: true)) do
       res = call(command: [ "nope" ])

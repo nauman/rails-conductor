@@ -157,7 +157,7 @@ class RunAppRunnerTool
         "in #{app.name}'s container, and some of its output may be missing. Check its effect before trying again."
     when :no_container
       "No running container of #{app.name}'s current setup was found, so nothing ran. Conductor looks for the label " \
-        "service=#{app.resource_key}#{" or service=#{app.kamal_service}" if app.kamal?}."
+        "#{RemoteAppCommand.service_names(app).map { |name| "service=#{name}" }.join(' or ')}."
     when :ambiguous, :not_started then "Nothing ran. #{res.error}"
     else
       "Conductor sent the command and did not learn how it ended. It may have run. Check its effect before trying again. #{res.error}"
