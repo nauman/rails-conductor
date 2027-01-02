@@ -42,11 +42,19 @@ class RemoteAppCommand
   # The service labels an app's containers can have, the surest first. Labels only: the
   # container's name follows the app's name, which another app may have had.
   # A Kamal config that Conductor wrote says the app's own service name. One from the app's
-  # repository may say it without separators.
+  # repository may say any: the last deploy noted it, and until then there are only guesses.
   def self.service_names(app)
     return [ app.resource_key ] unless app.kamal?
+    return [ app.kamal_service ] if app.self_describing?
 
-    app.self_describing? ? [ app.kamal_service ] : app.kamal_service_candidates
+    app.kamal_service_name.present? ? [ app.kamal_service_name ] : app.kamal_service_candidates
+  end
+
+  # Every label a container of this app can have, in any form the app has had.
+  def self.claimed_names(app)
+    return [ app.resource_key, *app.kamal_service_candidates ] if app.kamal_service_name.blank?
+
+    [ app.resource_key, app.kamal_service, app.kamal_service_name ]
   end
 
   def initialize(app, ssh: nil, mask: nil)
@@ -72,7 +80,7 @@ class RemoteAppCommand
 
   # The container was looked for on the server, and by the labels, that the app had then.
   def changed?
-    form = %i[server_id deploy_method infra_revision slug self_describing]
+    form = %i[server_id deploy_method infra_revision slug self_describing kamal_service_name]
     App.where(id: @app.id).pick(*form) != form.map { |name| @app.public_send(name) }
   end
 
@@ -151,7 +159,7 @@ class RemoteAppCommand
   # container here. So every app of the organization counts, by any label it can have had.
   def also_claimed_by(service)
     App.where(server_id: @app.server_id).or(App.where(organization_id: @app.organization_id)).where.not(id: @app.id)
-       .find { |app| [ app.resource_key, *app.kamal_service_candidates ].include?(service) }
+       .find { |app| self.class.claimed_names(app).include?(service) }
   end
 
   # ---- the command --------------------------------------------------------
