@@ -11,6 +11,8 @@ class AppSecretMask
   # A line of a longer secret, such as a private key, that is worth hiding on its own.
   SHORTEST_LINE = 16
   SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn|auth|signature|salt/i
+  # The setting is the secret itself, whatever it holds: DB_PASSWORD, but not AUTH_ENABLED.
+  CREDENTIAL_NAME = /(pass|password|passwd|passphrase|secret|token|key|credentials?|signature|salt)\z/i
   # What a setting such as AUTH_ENABLED holds. Hidden, it would be gone from every text.
   EVERYDAY = /\A(true|false|none|null)\z/i
   # TOKEN_TTL, PASSWORD_MIN_LENGTH: a number there is a measure, not a password.
@@ -28,6 +30,8 @@ class AppSecretMask
   end
 
   def self.secret_by_name?(name, value)
+    return true if name.match?(CREDENTIAL_NAME)
+
     name.match?(SECRET_NAME) && !value.match?(EVERYDAY) && !(name.match?(MEASURE_NAME) && value.match?(/\A\d+\z/))
   end
   private_class_method :secret_by_name?
@@ -54,26 +58,37 @@ class AppSecretMask
                       .reject { |secret| secret.bytesize < SHORTEST }.uniq
   end
 
-  # A command's parts. A secret with a space in it may have been typed as several of them;
-  # then they are kept as one, because they are shown next to each other.
+  # A command's parts, as many as there were. They are shown next to each other, so a
+  # secret with a space in it that was typed as several of them is hidden in each.
   def mask_parts(parts)
-    masked = parts.map { |part| mask(part) }
-    line = masked.join(" ")
-    hidden = mask(line)
-    hidden == line ? masked : [ hidden ]
+    hidden = hidden_places(parts.map(&:b).join(" ".b))
+    start = 0
+    parts.map do |part|
+      from, to = start, start + part.bytesize
+      start = to + 1
+      within = hidden.filter_map { |first, last| [ [ first, from ].max - from, [ last, to ].min - from ] if first < to && last > from }
+      hide(part.b, within)
+    end
   end
 
   # `cut:` says that the text was cut off, so that its end may be the start of a secret.
   def mask(text, cut: false)
     bytes = text.to_s.b
-    found = @secrets.flat_map { |secret| places(bytes, secret) }
-    found << split_by_cut(bytes) if cut
-
-    merged(found.compact).reverse_each { |from, to| bytes[from...to] = HIDDEN.b }
-    bytes.force_encoding(Encoding::UTF_8).scrub("?")
+    hide(bytes, hidden_places(bytes, cut: cut))
   end
 
   private
+
+  def hidden_places(bytes, cut: false)
+    found = @secrets.flat_map { |secret| places(bytes, secret) }
+    found << split_by_cut(bytes) if cut
+    merged(found.compact)
+  end
+
+  def hide(bytes, places)
+    places.reverse_each { |from, to| bytes[from...to] = HIDDEN.b }
+    bytes.force_encoding(Encoding::UTF_8).scrub("?")
+  end
 
   # As it was saved and without the space around it, since a line break at the end is often
   # saved and seldom printed; with either kind of line break; as JSON prints it; and each

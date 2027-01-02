@@ -76,6 +76,14 @@ class AppSecretMaskTest < ActiveSupport::TestCase
     assert_equal "a short-line", mask("a short-line", "0123456789abcdefghij\nshort-line")
   end
 
+  test "a command keeps its parts when a secret is spread over several of them" do
+    mask = AppSecretMask.new([ "correct horse", "hunter22" ])
+
+    assert_equal [ "unlock", "--with=[HIDDEN]", "[HIDDEN]!", "now" ], mask.mask_parts([ "unlock", "--with=correct", "horse!", "now" ])
+    assert_equal [ "a b", "[HIDDEN]", "" ], mask.mask_parts([ "a b", "hunter22", "" ])
+    assert_equal [ "é", "x" ], mask.mask_parts([ "é", "x" ])
+  end
+
   class StoredSecrets < ActiveSupport::TestCase
     setup do
       @org = Organization.create!(name: "Acme")
@@ -124,6 +132,12 @@ class AppSecretMaskTest < ActiveSupport::TestCase
       @app.env_variables.create!(key: "TOKEN_TTL", value: "3600", secret: false)
 
       assert_equal "[HIDDEN] [HIDDEN] [HIDDEN] [HIDDEN] true 3600", masked("admin-login sig-value salt-value 48213 true 3600")
+    end
+
+    test "hides a password that is an everyday word" do
+      { "DB_PASSWORD" => "none", "API_TOKEN" => "null", "APP_SECRET" => "true" }.each { |key, value| @app.env_variables.create!(key: key, value: value, secret: false) }
+
+      assert_equal "[HIDDEN] [HIDDEN] [HIDDEN]", masked("none null true")
     end
 
     test "knows the app's webhook secret and deploy key" do
