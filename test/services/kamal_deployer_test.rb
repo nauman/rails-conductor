@@ -287,6 +287,61 @@ class KamalDeployerTest < ActiveSupport::TestCase
     assert_equal "abc123def456", @deployment.reload.release_version
   end
 
+  # Answers `kamal config` as Kamal does, and everything else with success.
+  class ConfigShell < FakeShell
+    def initialize(config, fails: nil) = (super(); @config, @fails = config, fails)
+
+    def run(*command, chdir: nil, env: {})
+      result = super
+      return LocalShell::Result.new(success: false, exit_code: 1, output: "") if @fails && command.last.to_s.include?(@fails)
+      return result unless command.last.to_s.match?(/kamal config\b/)
+      raise "no shell" if @config == :crash
+
+      LocalShell::Result.new(success: @config.present?, exit_code: @config ? 0 : 1, output: @config.to_s)
+    end
+  end
+
+  def reported(service, version: "abc123") = "a warning\n---\n:version: #{version}\n:service_with_version: #{service}-#{version}\n"
+
+  test "a deploy and a rollback note the service name that the repository's config gives the app" do
+    @app.update_columns(self_describing: false)
+    deploy_with(ConfigShell.new(reported("my-store")))
+    assert_equal "my-store", @app.reload.kamal_service_name
+
+    rollback_with(ConfigShell.new(reported("store_2")))
+    assert_equal "store_2", @app.reload.kamal_service_name
+
+    rollback_with(ConfigShell.new(reported("shop-v1-web", version: "v1")))
+    assert_equal "shop-v1-web", @app.reload.kamal_service_name
+  end
+
+  test "a service name that cannot be read changes nothing and fails no deploy" do
+    @app.update_columns(self_describing: false, kamal_service_name: "known")
+
+    [ nil, :crash, "---\n- a list\n", "--- [broken", reported("two words"), reported(""), "---\n:service_with_version: store-abc\n", "---\n:version: other\n:service_with_version: store-abc\n" ].each do |config|
+      assert deploy_with(ConfigShell.new(config)) && @deployment.reload.status == "succeeded", config.inspect
+      assert_equal "known", @app.reload.kamal_service_name, config.inspect
+    end
+  end
+
+  test "a note that can be neither saved nor logged leaves a successful deploy successful" do
+    @app.update_columns(self_describing: false)
+    deployer = KamalDeployer.new(@app, @deployment, shell: ConfigShell.new(nil), ssh: FakeSsh.new, allow_self_deploy: true)
+    log = deployer.method(:log)
+    deployer.define_singleton_method(:log) { |line, *rest| line.start_with?("service name") ? raise("log is down") : log.call(line, *rest) }
+
+    assert deployer.deploy!
+    assert_equal "succeeded", @deployment.reload.status
+  end
+
+  test "a failed deploy does not change the noted service name" do
+    @app.update_columns(self_describing: false, kamal_service_name: "known")
+    deploy_with(ConfigShell.new(reported("other"), fails: "kamal deploy"))
+
+    assert_equal "failed", @deployment.reload.status
+    assert_equal "known", @app.reload.kamal_service_name
+  end
+
   test "rollback! fails loud when kamal rollback fails" do
     rollback_with(FailOnShell.new("kamal rollback"))
     assert_equal "failed", @deployment.reload.status

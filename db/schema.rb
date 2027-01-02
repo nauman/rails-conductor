@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_063117) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_03_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -108,6 +108,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_063117) do
     t.integer "infra_revision", default: 1, null: false
     t.string "intent", default: "managed", null: false
     t.string "intent_note"
+    t.string "kamal_service_name"
     t.datetime "last_status_check_at"
     t.string "maintenance_message"
     t.boolean "maintenance_mode", default: false, null: false

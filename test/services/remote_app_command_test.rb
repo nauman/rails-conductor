@@ -273,6 +273,33 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "an older kamal app is found by the service name its last deploy reported, and by no other" do
+    app = make_older_kamal_app("my-store")
+    app.update_columns(kamal_service_name: "storefront")
+
+    run_in(container("real", service: "storefront"), [ "true" ], app: app)
+    assert_equal id_of("real"), @ran_in
+    %w[my-store mystore].each do |guess|
+      assert_equal :no_container, run_in(container("other", service: guess), [ "true" ], app: app).status
+    end
+  end
+
+  test "a container under the service name that another app reported is not used" do
+    make_older_kamal_app("elsewhere").update_columns(kamal_service_name: "store")
+    app = make_app("store", "kamal")
+
+    assert_equal :ambiguous, run_in(container("s", service: "store", destination: "production"), [ "true" ], app: app).status
+    assert_nil @ran_in
+  end
+
+  test "an app that reported its service name no longer claims a guessed one" do
+    make_older_kamal_app("my-store").update_columns(kamal_service_name: "storefront")
+    app = make_app("mystore", "kamal")
+    run_in(container("s", service: "mystore", destination: "production"), [ "true" ], app: app)
+
+    assert_equal id_of("s"), @ran_in
+  end
+
   test "the name without separators does not count when Conductor wrote the app's Kamal config" do
     app = make_app("my-store", "kamal")
     assert app.self_describing?
@@ -354,7 +381,7 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
   end
 
   test "nothing runs when the app moved or changed form during the lookup" do
-    changes = [ { infra_revision: @app.infra_revision + 1 }, { deploy_method: "kamal" }, { server_id: nil }, { slug: "renamed" }, { self_describing: true } ]
+    changes = [ { infra_revision: @app.infra_revision + 1 }, { deploy_method: "kamal" }, { server_id: nil }, { slug: "renamed" }, { self_describing: true }, { kamal_service_name: "other" } ]
     changes.each do |change|
       before = App.where(id: @app.id).pick(*change.keys)
       ssh, app, reply, asked = Object.new, @app, listed, 0

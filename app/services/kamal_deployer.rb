@@ -149,6 +149,7 @@ class KamalDeployer
     deployment.succeed!
     log "Kamal deployment completed successfully!"
     broadcast_status("succeeded")
+    note_service_name
     true
   rescue StandardError => e
     fail_with("Unexpected error: #{e.message}")
@@ -196,6 +197,7 @@ class KamalDeployer
     deployment.succeed!
     log "Rollback to #{version} completed successfully!"
     broadcast_status("succeeded")
+    note_service_name
     true
   rescue StandardError => e
     fail_with("Unexpected error: #{e.message}")
@@ -979,15 +981,33 @@ class KamalDeployer
   # it — so the migration runs the code that will serve, never a near-enough tag.
   # The output is parsed, never logged: it describes ssh options and hosts.
   def release_image
+    image = resolved_config[:absolute_image].to_s
+    image.match?(/\A[\w.\-\/:@]+\z/) ? image : nil
+  end
+
+  # What kamal makes of the repository's config, or nothing when it cannot be read.
+  def resolved_config
     command = [ "bash", "-lc", "#{kamal_bin} #{kamal_gateway.resolved_config}" ]
     result = @shell.run(*command, chdir: app_dir, env: deploy_env)
-    return nil unless result.success?
-
-    config = YAML.safe_load(result.output.to_s[/^---.*/m].to_s, permitted_classes: [ Symbol ])
-    image = config.is_a?(Hash) ? config[:absolute_image].to_s : ""
-    image.match?(/\A[\w.\-\/:@]+\z/) ? image : nil
+    config = YAML.safe_load(result.output.to_s[/^---.*/m].to_s, permitted_classes: [ Symbol ]) if result.success?
+    config.is_a?(Hash) ? config : {}
   rescue Psych::Exception
-    nil
+    {}
+  end
+
+  # The service name is the repository's to choose, and kamal labels the containers with
+  # it. Conductor's own config says the app's slug, so there is nothing to note. The
+  # release is out by now: nothing here may fail the deploy, and #log can fail too.
+  def note_service_name
+    return if app.self_describing?
+
+    config = resolved_config
+    service = config[:service_with_version].to_s[/\A([a-z0-9_-]+)-#{Regexp.escape(config[:version].to_s)}\z/i, 1] if config[:version].present?
+    return log("service name: could not be read from `kamal config`") unless service
+
+    app.update_columns(kamal_service_name: service) if app.kamal_service_name != service
+  rescue StandardError => e
+    Rails.logger.warn("service name of app #{app.id} could not be noted: #{e.class}")
   end
 
   def run_kamal_deploy(prebuilt: false)
