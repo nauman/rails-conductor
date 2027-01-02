@@ -238,7 +238,7 @@ class RunAppCommandTest < ActiveSupport::TestCase
     create = AppCommandRun.method(:create!)
 
     # The command crashes or ends well; the database is away for a moment or for longer.
-    [ -> { raise "boom" }, -> { result } ].product([ %i[update!], %i[update! update_columns] ]).each do |ending, broken|
+    [ -> { raise "boom" }, -> { result } ].product([ %i[save!], %i[save! update_columns] ]).each do |ending, broken|
       unsaved = lambda do |**attributes|
         create.call(**attributes).tap { |record| broken.each { |name| record.define_singleton_method(name) { |*, **| raise ActiveRecord::ConnectionNotEstablished } } }
       end

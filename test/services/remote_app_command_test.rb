@@ -299,6 +299,12 @@ class RemoteAppCommandTest < ActiveSupport::TestCase
     end
   end
 
+  test "the environment label means nothing for an app that Kamal does not deploy" do
+    run_in(container("d", service: @app.resource_key, destination: "eu-west"), [ "true" ])
+
+    assert_equal id_of("d"), @ran_in
+  end
+
   test "refuses to choose between two environments of one service" do
     app = make_app("store", "kamal")
     result = run_in([ container("s", service: "store", destination: "staging"), container("p", service: "store", destination: "production") ],

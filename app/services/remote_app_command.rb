@@ -127,21 +127,17 @@ class RemoteAppCommand
     if environments.many?
       return "#{@app.name} runs here in more than one environment (#{environments.map { |name| name.presence || 'none' }.to_sentence}), so Conductor cannot tell which one is meant."
     end
-    unless expected_environments.include?(environments.first)
-      return "Only the environment #{environments.first.presence || 'none'} of #{@app.name} runs here, and Conductor deploys #{expected_environments.first.presence || 'none'}."
+    if @app.kamal? && environments.first != deployed_environment
+      return "Only the environment #{environments.first.presence || 'none'} of #{@app.name} runs here, and Conductor deploys #{deployed_environment.presence || 'none'}."
     end
 
     roles = containers.map(&:role).uniq
     "#{@app.name} has no web container here and several others (#{roles.to_sentence}), so Conductor cannot tell which one is meant." if roles.many? && roles.exclude?("web")
   end
 
-  # What Conductor deploys: a Kamal config it wrote has an environment, one from the app's
-  # repository is used without. For docker the label says nothing that Conductor set.
-  def expected_environments
-    return [ KamalConfig::DESTINATION, "" ] unless @app.kamal?
-
-    [ @app.self_describing? ? KamalConfig::DESTINATION : "" ]
-  end
+  # A Kamal config that Conductor wrote has an environment, one from the app's repository
+  # is used without.
+  def deployed_environment = @app.self_describing? ? KamalConfig::DESTINATION : ""
 
   # A container from before the app changed form runs old code. One without the label was
   # started by something else, such as Compose, and says nothing about it.

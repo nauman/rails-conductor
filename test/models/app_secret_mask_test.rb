@@ -95,7 +95,7 @@ class AppSecretMaskTest < ActiveSupport::TestCase
 
     assert_equal [ "unlock", "--with=[HIDDEN]", "[HIDDEN]!", "now" ], mask.mask_parts([ "unlock", "--with=correct", "horse!", "now" ])
     assert_equal [ "a b", "[HIDDEN]", "" ], mask.mask_parts([ "a b", "hunter22", "" ])
-    assert_equal [ "é", "x" ], mask.mask_parts([ "é", "x" ])
+    assert_equal [ "é", "[HIDDEN]" ], mask.mask_parts([ "é", "hunter22" ])
   end
 
   class StoredSecrets < ActiveSupport::TestCase
@@ -154,6 +154,12 @@ class AppSecretMaskTest < ActiveSupport::TestCase
       assert_equal "[HIDDEN] [HIDDEN] [HIDDEN]", masked("none null true")
     end
 
+    test "a switch is not taken for the secret that its name ends with" do
+      %w[AUTH_BYPASS VERIFY_SIGNATURE CORS_ALLOW_CREDENTIALS REQUIRE_TOKEN].each { |key| @app.env_variables.create!(key: key, value: "false", secret: false) }
+
+      assert_equal "false", masked("false")
+    end
+
     test "knows the app's webhook secret and deploy key" do
       key = valid_private_key
       @app.create_deploy_key!(private_key: key, public_key: "ssh-rsa AAAA")
@@ -178,7 +184,8 @@ class AppSecretMaskTest < ActiveSupport::TestCase
     test "hides a password in an address that should have been encoded and was not" do
       { "redis+tls://default:p?ss/w#rd@redis:6379/0" => "p?ss/w#rd", "postgres://u:plain-pass@db/app?note=a@b" => "plain-pass",
         "postgres://app:abc+def%21@db:5432/prod" => "abc+def!", "postgres://u:two words@db/app" => "two words",
-        "postgres://u:with@sign@db/app" => "with@sign", "postgres://u:sl/ash@db/app?mail=a@b.example" => "sl/ash", "postgres://db/app?user=u&password=in-query" => "in-query",
+        "postgres://u:with@sign@db/app" => "with@sign", "postgres://u:p@ss/word@db/app" => "p@ss/word",
+        "redis://default:my@pass#1@redis:6379/0" => "my@pass#1", "postgres://u:a@b/c?d@db/app?note=x@y" => "a@b/c?d", "postgres://u:sl/ash@db/app?mail=a@b.example" => "sl/ash", "postgres://db/app?user=u&password=in-query" => "in-query",
         "host=db user=u password=in-dsn dbname=app" => "in-dsn" }.each do |url, password|
         @app.env_variables.destroy_all
         @app.env_variables.create!(key: "ADDRESS", value: url, secret: false)
