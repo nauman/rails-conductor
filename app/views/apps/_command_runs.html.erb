@@ -1,0 +1,18 @@
+<%# What owners ran in this app's container. Owners only: a command may say more about the
+    app than an editor sees elsewhere. %>
+<%= render layout: "shared/panel", locals: { title: "Recent commands", flush: true, meta: "last #{runs.size}" } do %>
+  <div class="divide-y divide-border">
+    <% runs.each do |run| %>
+      <div class="flex items-start justify-between gap-4 px-4 py-3">
+        <div class="min-w-0">
+          <code class="block break-all font-mono text-xs text-ink"><%= run.command_line.truncate(300) %></code>
+          <p class="mt-0.5 text-2xs <%= run.succeeded? ? "text-primary" : "text-muted" %>"><%= run.outcome %></p>
+        </div>
+        <div class="shrink-0 text-right font-mono text-2xs text-faint">
+          <div><%= run.created_at.strftime("%b %d, %H:%M") %></div>
+          <div><%= run.user&.email || "unknown" %></div>
+        </div>
+      </div>
+    <% end %>
+  </div>
+<% end %>

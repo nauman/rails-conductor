@@ -42,7 +42,7 @@ class OrganizationDeletion
     servers = Server.where(organization_id: @organization.id)
     backups = Backup.where(organization_id: @organization.id)
 
-    owned(BackupRestore, AppTransfer, Decommission, StorageBucket, DatabasePull, CronJob, Database, DatabaseCluster)
+    owned(AppCommandRun, BackupRestore, AppTransfer, Decommission, StorageBucket, DatabasePull, CronJob, Database, DatabaseCluster)
     BackupRun.where(backup_id: backups.select(:id)).delete_all
     backups.delete_all
 

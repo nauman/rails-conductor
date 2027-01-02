@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_30_090000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_063117) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -35,6 +35,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_30_090000) do
     t.index ["organization_id"], name: "index_api_tokens_on_organization_id"
     t.index ["token_digest"], name: "index_api_tokens_on_token_digest", unique: true
     t.index ["user_id"], name: "index_api_tokens_on_user_id"
+  end
+
+  create_table "app_command_runs", force: :cascade do |t|
+    t.bigint "app_id"
+    t.string "app_name", null: false
+    t.jsonb "command", default: [], null: false
+    t.datetime "created_at", null: false
+    t.integer "exit_code"
+    t.datetime "finished_at"
+    t.bigint "organization_id", null: false
+    t.bigint "server_id"
+    t.string "server_name"
+    t.string "status", default: "running", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id"
+    t.index ["app_id"], name: "index_app_command_runs_on_app_id"
+    t.index ["organization_id"], name: "index_app_command_runs_on_organization_id"
+    t.index ["server_id"], name: "index_app_command_runs_on_server_id"
+    t.index ["user_id"], name: "index_app_command_runs_on_user_id"
   end
 
   create_table "app_transfers", force: :cascade do |t|
@@ -844,6 +863,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_30_090000) do
   add_foreign_key "abuse_flags", "organizations"
   add_foreign_key "api_tokens", "organizations"
   add_foreign_key "api_tokens", "users"
+  add_foreign_key "app_command_runs", "apps", on_delete: :nullify
+  add_foreign_key "app_command_runs", "organizations"
+  add_foreign_key "app_command_runs", "servers", on_delete: :nullify
+  add_foreign_key "app_command_runs", "users", on_delete: :nullify
   add_foreign_key "app_transfers", "apps"
   add_foreign_key "app_transfers", "organizations"
   add_foreign_key "app_transfers", "servers", column: "source_server_id"

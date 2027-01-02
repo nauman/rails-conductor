@@ -26,9 +26,8 @@ class McpCall < ApplicationRecord
   # (nil for admin-global calls that don't act on a single org's resource).
   # Secrets in arguments/result are redacted before they are persisted.
   def self.record(tool_name:, arguments:, result:, duration_ms:, user: nil, organization: nil)
-    arguments ||= {}
-    auditor = auditor_for(tool_name, arguments)
-    arguments = auditor.audit_arguments(arguments) if auditor
+    auditor = auditor_for(tool_name, arguments || {})
+    arguments = auditable_arguments(tool_name, arguments)
     value = result.value if result.success?
     value = auditor.audit_result(value) if auditor && !value.nil?
 
@@ -51,8 +50,15 @@ class McpCall < ApplicationRecord
   # log keeps what the handler's audit_arguments / audit_result return instead
   # (operational metadata, no bodies or query values).
   AUDITORS = {
-    [ "conductor_app", "private_http" ] => "PrivateHttpAppTool"
+    [ "conductor_app", "private_http" ] => "PrivateHttpAppTool",
+    [ "conductor_app", "runner" ] => "RunAppRunnerTool"
   }.freeze
+
+  # A tool call's input as it may be stored, here or with a chat message.
+  def self.auditable_arguments(tool_name, arguments)
+    arguments = (arguments || {}).stringify_keys
+    auditor_for(tool_name, arguments)&.audit_arguments(arguments) || arguments
+  end
 
   def self.auditor_for(tool_name, arguments)
     AUDITORS[[ tool_name.to_s, arguments.stringify_keys["action"].to_s ]]&.constantize

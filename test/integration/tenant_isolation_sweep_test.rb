@@ -117,6 +117,7 @@ class TenantIsolationSweepTest < ActionDispatch::IntegrationTest
   NOT_WEB_ADDRESSABLE = {
     "Invitation"     => "accepted only by its unguessable token",
     "McpCall"        => "listed only on the admin-only MCP call log",
+    "AppCommandRun"  => "reached only through its app (App probes cover it)",
     "AppTransfer"    => "reached only through its app (App probes cover it)",
     "Decommission"   => "reached only through its app (App probes cover it)",
     "StorageBucket"  => "reached only through conductor_storage (MCP sweep covers it)",

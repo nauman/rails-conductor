@@ -7,6 +7,10 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc
 ]
 
+# conductor_app runner's `command` may have a secret typed into it. Its record is
+# AppCommandRun, where stored secrets are hidden.
+Rails.application.config.filter_parameters += [ /(\A|\[|%5B)command(\z|\]|%5D)/i ]
+
 # conductor_app private_http passes a caller's request through: its JSON `body`
 # and the query string of its `path` are the caller's data (an email address to
 # verify, say), not configuration. Filtered on both MCP transports.

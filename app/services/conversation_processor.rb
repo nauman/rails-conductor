@@ -66,7 +66,7 @@ class ConversationProcessor
       execution = ToolExecution.create!(
         message:    @message,
         tool_name:  tc.name,
-        tool_input: tc.arguments,
+        tool_input: McpCall.auditable_arguments(tc.name, tc.arguments),
         status:     'pending'
       )
 
