@@ -11,8 +11,10 @@ class AppSecretMask
   # A line of a longer secret, such as a private key, that is worth hiding on its own.
   SHORTEST_LINE = 16
   SECRET_NAME = /pass|secret|token|key|credential|private|database_url|dsn|auth|signature|salt/i
-  # The setting is the secret itself, whatever it holds: DB_PASSWORD, but not AUTH_ENABLED.
-  CREDENTIAL_NAME = /(pass|password|passwd|passphrase|secret|token|key|credentials?|signature|salt)\z/i
+  # The setting is the secret itself, whatever it holds: DB_PASSWORD, but not AUTH_ENABLED
+  # or AUTH_BYPASS, and not a switch such as REQUIRE_TOKEN.
+  CREDENTIAL_NAME = /(password|passwd|passphrase|(\A|_)(pass|secret|token|key|credentials?|signature|salt))\z/i
+  SWITCH_NAME = /(\A|_)(allow|check|disable|enable|enforce|has|is|require|send|skip|use|validate|verify|with)_/i
   # What a setting such as AUTH_ENABLED holds. Hidden, it would be gone from every text.
   EVERYDAY = /\A(true|false|none|null)\z/i
   # TOKEN_TTL, PASSWORD_MIN_LENGTH: a number there is a measure, not a password.
@@ -30,7 +32,7 @@ class AppSecretMask
   end
 
   def self.secret_by_name?(name, value)
-    return true if name.match?(CREDENTIAL_NAME)
+    return true if name.match?(CREDENTIAL_NAME) && !name.match?(SWITCH_NAME)
 
     name.match?(SECRET_NAME) && !value.match?(EVERYDAY) && !(name.match?(MEASURE_NAME) && value.match?(/\A\d+\z/))
   end
@@ -42,15 +44,15 @@ class AppSecretMask
     passwords + passwords.flat_map { |password| %i[decode_www_form_component decode_uri_component].map { |how| URI.public_send(how, password) rescue password } }
   end
 
-  # The password in scheme://user:password@host. It ends before the first "/", "?" or "#",
-  # as every program reads an address. One that was not encoded as it should be can have "@"
-  # in it, so it may end at each; and if there is none before those signs, it has them too.
+  # The password in scheme://user:password@host. One that was not encoded as it should be
+  # can have any sign in it, "@" too, so it may end at each "@" that follows, up to where
+  # the address has its parameters (?name=).
   def self.passwords_in_addresses(line)
     _, user, rest = line.partition(USER_IN_URL)
     return [] if user.empty?
 
-    authority = rest[%r{\A[^/?#]*}n]
-    ends = (authority.include?("@") ? authority : rest).enum_for(:scan, "@").map { Regexp.last_match.begin(0) }
+    parameters = rest.index(/\?[\w.-]+=/n, rest.index("@") || 0) || rest.bytesize
+    ends = rest.byteslice(0, parameters).enum_for(:scan, "@").map { Regexp.last_match.begin(0) }
     ends.first(8).map { |at| rest.byteslice(0, at) } + passwords_in_addresses(rest)
   end
   private_class_method :passwords_in_addresses
