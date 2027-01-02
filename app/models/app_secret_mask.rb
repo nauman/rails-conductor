@@ -42,13 +42,15 @@ class AppSecretMask
     passwords + passwords.flat_map { |password| %i[decode_www_form_component decode_uri_component].map { |how| URI.public_send(how, password) rescue password } }
   end
 
-  # The password in scheme://user:password@host. One that was not encoded as it should be
-  # can have any sign in it, "@" too, so it may end at each "@" that follows.
+  # The password in scheme://user:password@host. It ends before the first "/", "?" or "#",
+  # as every program reads an address. One that was not encoded as it should be can have "@"
+  # in it, so it may end at each; and if there is none before those signs, it has them too.
   def self.passwords_in_addresses(line)
     _, user, rest = line.partition(USER_IN_URL)
     return [] if user.empty?
 
-    ends = rest.enum_for(:scan, "@").map { Regexp.last_match.begin(0) }
+    authority = rest[%r{\A[^/?#]*}n]
+    ends = (authority.include?("@") ? authority : rest).enum_for(:scan, "@").map { Regexp.last_match.begin(0) }
     ends.first(8).map { |at| rest.byteslice(0, at) } + passwords_in_addresses(rest)
   end
   private_class_method :passwords_in_addresses
@@ -116,13 +118,19 @@ class AppSecretMask
   end
 
   def split_by_cut(bytes)
-    last = bytes.getbyte(-1)
-    longest = @secrets.filter_map { |secret|
-      [ secret.bytesize - 1, bytes.bytesize ].min.downto(1).find { |size|
-        secret.getbyte(size - 1) == last && bytes.end_with?(secret.byteslice(0, size))
-      }
-    }.max
+    longest = @secrets.filter_map { |secret| start_at_the_end(bytes, secret) }.max
     [ bytes.bytesize - longest, bytes.bytesize ] if longest
+  end
+
+  # How much of the secret's start the text ends with. Looks for its first bytes instead of
+  # trying every length: there may be many secrets of thousands of bytes.
+  def start_at_the_end(bytes, secret)
+    head, from = secret.byteslice(0, SHORTEST), [ bytes.bytesize - secret.bytesize + 1, 0 ].max
+    while (at = bytes.index(head, from))
+      return bytes.bytesize - at if secret.start_with?(bytes.byteslice(at..))
+      from = at + 1
+    end
+    (SHORTEST - 1).downto(1).find { |size| bytes.end_with?(secret.byteslice(0, size)) }
   end
 
   # Secrets may overlap in the text. Replacing them one by one would leave the rest of one visible.

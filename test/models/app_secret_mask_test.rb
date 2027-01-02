@@ -31,6 +31,20 @@ class AppSecretMaskTest < ActiveSupport::TestCase
     end
   end
 
+  test "finds the longest start of a secret at a cut, also when the secret repeats itself" do
+    random = Random.new(1)
+    some = ->(most) { Array.new(random.rand(4..most)) { %w[a b].sample(random: random) }.join }
+
+    300.times do
+      secrets, text = [ some.(9), some.(9) ], some.(12)
+      left = secrets.flat_map { |secret| (1...secret.size).select { |size| text.end_with?(secret.first(size)) } }.max.to_i
+      # Whole secrets are another test's matter.
+      next if secrets.any? { |secret| text.include?(secret) }
+
+      assert_equal text.first(text.size - left) + ("[HIDDEN]" if left.positive?).to_s, mask(text, *secrets, cut: true), [ text, secrets ].inspect
+    end
+  end
+
   test "does not touch the end of output that was not cut" do
     assert_equal "log: s", mask("log: s", "s3cr3t-value")
   end
@@ -154,10 +168,17 @@ class AppSecretMaskTest < ActiveSupport::TestCase
       assert_equal "[HIDDEN] [HIDDEN]", masked("pass%FFword pass\xFFword".b)
     end
 
+    test "the rest of an address stays readable when its query has an address in it" do
+      url = "postgres://u:plain-pass@db.internal:5432/app?note=a@b.example"
+      @app.env_variables.create!(key: "ADDRESS", value: url, secret: false)
+
+      assert_equal url.sub("plain-pass", "[HIDDEN]"), masked(url)
+    end
+
     test "hides a password in an address that should have been encoded and was not" do
       { "redis+tls://default:p?ss/w#rd@redis:6379/0" => "p?ss/w#rd", "postgres://u:plain-pass@db/app?note=a@b" => "plain-pass",
         "postgres://app:abc+def%21@db:5432/prod" => "abc+def!", "postgres://u:two words@db/app" => "two words",
-        "postgres://u:sl/ash@db/app?mail=a@b.example" => "sl/ash", "postgres://db/app?user=u&password=in-query" => "in-query",
+        "postgres://u:with@sign@db/app" => "with@sign", "postgres://u:sl/ash@db/app?mail=a@b.example" => "sl/ash", "postgres://db/app?user=u&password=in-query" => "in-query",
         "host=db user=u password=in-dsn dbname=app" => "in-dsn" }.each do |url, password|
         @app.env_variables.destroy_all
         @app.env_variables.create!(key: "ADDRESS", value: url, secret: false)
